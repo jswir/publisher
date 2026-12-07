@@ -76,6 +76,17 @@ class Credible(unittest.TestCase):
         compute, storage = cm.credible_usd(free, read_ms=3.6e6, write_ms=0, stored_bytes=3e9)
         self.assertAlmostEqual((compute, storage), (0.0, 2 * 0.10 / 30))
 
+    def test_an_unset_compute_price_is_unknown_and_a_zero_one_is_zero(self):
+        compute, _ = cm.credible_usd({}, read_ms=3.6e6, write_ms=0, stored_bytes=0)
+        self.assertIsNone(compute)
+        compute, _ = cm.credible_usd({"credible_usd_per_compute_hour": 0.0}, read_ms=3.6e6,
+                                     write_ms=0, stored_bytes=0)
+        self.assertEqual(compute, 0.0)
+        # No lake work costs nothing whatever the rate.
+        self.assertEqual(cm.credible_usd({}, read_ms=0, write_ms=0, stored_bytes=0)[0], 0.0)
+        self.assertIsNone(cm.query_usd("credible", 1000, None, {}))
+        self.assertEqual(cm.query_usd("credible", 1000, None, {"credible_usd_per_compute_hour": 0}), 0.0)
+
 
 class Forecast(unittest.TestCase):
     OBJ = {"table_read_ms": 50.0, "table_read_band": (36.0, 150.0)}

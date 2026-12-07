@@ -101,7 +101,7 @@ def query_usd_sql(ran_on: str, ms: str, scanned: str, p: str = "p") -> str:
     scan = (f"(case when {scanned} is null then null when {scanned} = 0 then 0.0 "
             f"else greatest({scanned}, coalesce({p}.min_bytes_per_query, {MIN_BYTES})) * {per} end)")
     return (f"(case when {ran_on} = 'credible' "
-            f"then coalesce({ms}, 0) / 3600000.0 * coalesce({p}.credible_usd_per_compute_hour, 0) "
+            f"then coalesce({ms}, 0) / 3600000.0 * {p}.credible_usd_per_compute_hour "
             f"when {billing} = 'bytes' then {scan} "
             f"when {billing} = 'time' then coalesce({ms}, 0) / 3600000.0 * {p}.usd_per_compute_hour "
             f"when {billing} = 'fixed' then 0.0 end)")
@@ -114,7 +114,9 @@ def query_usd(ran_on: str, ms: float | None, scanned: float | None,
     fixed-cost database. None on a warehouse billed by uptime, where one
     query has no cost of its own (see warehouse_usd)."""
     if ran_on == "credible":
-        return (ms or 0) / 3.6e6 * (obj.get("credible_usd_per_compute_hour") or 0.0)
+        # An unset rate is unknown, not $0.
+        rate = obj.get("credible_usd_per_compute_hour")
+        return None if rate is None else (ms or 0) / 3.6e6 * rate
     b = billing(obj)
     if b == "bytes":
         return scan_usd(scanned, obj)
@@ -188,17 +190,20 @@ def warehouse_usd(obj: dict[str, Any], live: list[dict[str, Any]],
 
 
 def credible_usd(obj: dict[str, Any], read_ms: float, write_ms: float,
-                 stored_bytes: float) -> tuple[float, float]:
+                 stored_bytes: float) -> tuple[float | None, float]:
     """(compute, storage) dollars a day on Credible: reads and build writes at
     `credible_usd_per_compute_hour`, stored bytes at `credible_usd_per_gb_month`.
+    Compute is None (unknown) when there are compute hours to pay for and
+    the rate is unset; a rate of 0 set on purpose prices them at $0.
     A monthly free allowance (`credible_free_compute_hours_per_month`,
     `credible_free_storage_gb`) comes off first, spread over 30 days; it is
     the organization's, so leave it unset unless this package is all it runs."""
-    rate = obj.get("credible_usd_per_compute_hour") or 0.0
+    rate = obj.get("credible_usd_per_compute_hour")
     hours = (read_ms + write_ms) / 3.6e6
     hours = max(0.0, hours - (obj.get("credible_free_compute_hours_per_month") or 0) / 30)
     gb = max(0.0, stored_bytes / 1e9 - (obj.get("credible_free_storage_gb") or 0))
-    return hours * rate, gb * (obj.get("credible_usd_per_gb_month") or 0.0) / 30
+    compute = 0.0 if not hours else None if rate is None else hours * rate
+    return compute, gb * (obj.get("credible_usd_per_gb_month") or 0.0) / 30
 
 
 # ------------------------------------------------------------------ read forecast

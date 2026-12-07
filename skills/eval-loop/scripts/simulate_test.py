@@ -1367,3 +1367,23 @@ class LocalRunBugs(unittest.TestCase):
         self.assertEqual(sim.join_aliases(d), {"turns": {"users": "users"}, "recent": {"users": "users"}})
         self.assertEqual(sim.model_extends(d), {"recent": "turns"})
         self.assertEqual(set(sim.extracts.read_model(d)["joins"]["turns"]), {"users"})
+
+    def test_an_unset_credible_price_is_unknown_not_zero_dollars(self):
+        lake = {**OBJ, "table_storage": "credible", "max_staleness_hours": 24.0,
+                "usd_per_tb_scanned": 5.0, "warehouse_billing": "bytes"}
+        q = row("q", ["category"], ["total_sales"], 3000, count=10)
+        copy = {"kind": "materialized", "source": "order_items", "name": "copy", "grain": [],
+                "measures": [], "tier": "hand", "rows": 1000, "build_ms": 4000.0, "bytes": 1e9}
+        opt, _ = sim.score([{**q, "query_cost_bytes": 1e9}], [copy], lake, "o")
+        self.assertIsNone(opt["credible_usd_per_day"])
+        self.assertIsNone(opt["usd_per_day"])
+        self.assertIsNone(opt["build_usd_per_day"])
+        text = sim.report({"options": [opt], "predictions": [], "objective": lake, "assumptions": [],
+                           "unmergeable": [], "label": "x", "tier": "hand", "from": "r",
+                           "packageErrors": []})
+        self.assertIn("Credible unknown: credible_usd_per_compute_hour is unset", text)
+        # Set to 0 on purpose, it stays $0.
+        opt, _ = sim.score([{**q, "query_cost_bytes": 1e9}], [copy],
+                           {**lake, "credible_usd_per_compute_hour": 0.0}, "o")
+        self.assertEqual(opt["credible_usd_per_day"], 0.0)
+        self.assertIsNotNone(opt["usd_per_day"])

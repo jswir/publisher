@@ -1187,7 +1187,8 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     wh_usd, wh_how = costmodel.warehouse_usd(obj, live, builds, per_day)
     cr_compute, cr_storage = costmodel.credible_usd(obj, lake_read_ms, lake_build_day, lake_stored)
     wh_storage = (stored_bytes - lake_stored) / 1e9 * (obj.get("usd_per_gb_month") or 0) / 30
-    usd = None if wh_usd is None else round(wh_usd + cr_compute + cr_storage + wh_storage, 4)
+    usd = (None if wh_usd is None or cr_compute is None
+           else round(wh_usd + cr_compute + cr_storage + wh_storage, 4))
     # Bytes a day, None when any query or build it adds up did not report
     # its bytes: a sum missing some would read as the whole. Then
     # `bytes_unreported` counts what was missing.
@@ -1198,6 +1199,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                         + sum(1 for b in builds if b["bytes"] is None))
     bytes_day = round(sum(known)) if not bytes_unreported else None
     build_only, _ = costmodel.warehouse_usd(obj, [], builds, per_day)
+    lake_build_usd = costmodel.credible_usd(obj, 0, lake_build_day, 0)[0]
     # In bytes BigQuery scans (not bills): queries still run in the
     # warehouse, and builds. None when any count is unknown.
     live_scan = (None if any(q["bytes"] is None for q in live)
@@ -1295,14 +1297,16 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         "bytes_basis": {
             "queries": count_by(p["bytes_basis"] or "unknown" for p in preds if p["ran_on"] == WAREHOUSE),
             "builds": count_by(b["bytes_basis"] or "unknown" for b in builds)},
-        "build_usd_per_day": None if build_only is None else round(
-            build_only + costmodel.credible_usd(obj, 0, lake_build_day, 0)[0], 4),
+        "build_usd_per_day": None if build_only is None or lake_build_usd is None else round(
+            build_only + lake_build_usd, 4),
         "storage_usd_per_day": round(cr_storage + wh_storage, 4) if stored_bytes else None,
         "stored_bytes": round(stored_bytes) if stored_bytes else None,
         "staleness_hours": round(24 / per_day, 2),
         "usd_per_day": usd,
         "warehouse_usd_per_day": None if wh_usd is None else round(wh_usd, 4),
-        "credible_usd_per_day": round(cr_compute, 4),
+        # None when the lake does work and credible_usd_per_compute_hour is
+        # unset: unknown, never $0.
+        "credible_usd_per_day": None if cr_compute is None else round(cr_compute, 4),
         "cost_method": wh_how,
         "feasible": not why_not,
         "why_not": "; ".join(why_not) or None,
@@ -1942,6 +1946,11 @@ def report(sim: dict[str, Any]) -> str:
                f"Credible ${x['credible_usd_per_day']:.4g}"
                + (f", storage ${x['storage_usd_per_day']:.4g}" if x.get("storage_usd_per_day") else "")
                + ")")
+        if x["usd_per_day"] is None and x.get("credible_usd_per_day", 0) is None:
+            usd = (", cost unknown/day (warehouse "
+                   + ("unknown" if x.get("warehouse_usd_per_day") is None
+                      else f"${x['warehouse_usd_per_day']:.4g}")
+                   + ", Credible unknown: credible_usd_per_compute_hour is unset)")
         gb = (f", bytes scanned not reported ({x.get('bytes_unreported')} queries or builds)"
               if x.get("warehouse_bytes_per_day") is None
               else f", {x['warehouse_bytes_per_day'] / 1e9:,.0f} GB/day scanned")
@@ -2100,8 +2109,9 @@ def assumptions(obj: dict[str, Any], tier: str) -> list[str]:
             "A stored copy lives in the lake: live queries and every build's query run on the "
             "warehouse, and the lake answers from the copy and writes it for the whole build, at "
             + (f"credible_usd_per_compute_hour = {obj['credible_usd_per_compute_hour']:g}"
-               if obj.get("credible_usd_per_compute_hour")
-               else "no price (credible_usd_per_compute_hour is unset, so $0)"))),
+               if obj.get("credible_usd_per_compute_hour") is not None
+               else "no price (credible_usd_per_compute_hour is unset, so the lake's cost is "
+                    "unknown)"))),
         *(["Credible's free allowance comes off first (credible_free_*): it is the organization's, "
            "so this is right only when this package is all it runs"]
           if obj.get("credible_free_compute_hours_per_month") or obj.get("credible_free_storage_gb")
