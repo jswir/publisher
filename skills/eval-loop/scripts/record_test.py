@@ -2488,9 +2488,144 @@ class NamesTest(unittest.TestCase):
         names += [record.table_name("candidate_target", cid), record.table_name("answer_override", f"{wf}_ov99_r0a1b")]
         names += [record.table_name("check_run", record.check_batch(wf, 12, "confirm", 3, "unverified"))]
         names += [record.table_name(t, f"{record.slug(TARGET)}_seed_0123abcd") for t in ("case", "golden", "set_meta")]
+        names.append(record.table_name("target", record.target_batch("e" * 128, "p" * 128, 9_999_999_999)))
         for n in names:
             self.assertLessEqual(len(n), 63, n)
         self.assertEqual({n.split("__")[0][4:] for n in names}, set(record.SCHEMA))
+
+
+def two_target_rows(d: pathlib.Path) -> None:
+    """Stored rows for two targets that share question ids (q1, q2) and
+    differ in every number, so a source that mixes them shows it: alpha's
+    questions pass, beta's fail, and beta ran later. Written as record.py's
+    batch CSVs into `d`."""
+    for target, wf, day, ok, tokens in (("alpha", "261201090000_aaaaaa", "2026-12-01", True, 100),
+                                        ("beta", "261202090000_bbbbbb", "2026-12-02", False, 900)):
+        at = f"{day}T09:00:00+00:00"
+        later = f"{day}T09:30:00+00:00"
+        base = {"workflow_run_id": wf, "target": target}
+        w = lambda table, batch, rows: record.write(d, table, f"{wf}_{batch}", rows)  # noqa: E731
+        w("workflow", "w", [{**base, "origin": "hosted", "started_at": at}])
+        w("step", "s", [{**base, "seq": 1, "task": "improve-quality", "kind": "improve_quality", "event": "started",
+                         "at": at, "command": False},
+                        {**base, "seq": 1, "task": "improve-quality", "kind": "improve_quality", "event": "ended",
+                         "at": later, "status": "done", "command": False}])
+        w("case", "c", [{"target": target, "qid": q, "revision": 1, "workflow_run_id": wf, "at": at,
+                         "question": f"{target} question {q}", "split": "test", "state": "selected"}
+                        for q in ("q1", "q2")])
+        w("golden", "g", [{"target": target, "qid": q, "revision": 1, "workflow_run_id": wf, "at": at,
+                           "kind": "scalar", "status": "verified" if ok else "needs_review", "value_json": "1"}
+                          for q in ("q1", "q2")])
+        sample = f"{wf}_ask"
+        w("log_sample", "l", [{**base, "sample_id": sample, "log_kind": "questions", "question_source": "logs",
+                               "window_start": f"{day}T00:00:00+00:00", "window_end": at, "asks": 7 if ok else 3}])
+        w("case_ask", "k", [{"target": target, "qid": q, "sample_id": sample, "workflow_run_id": wf,
+                             "asks": 5 if ok else 1, "users": 2, "first_seen": at, "last_seen": at}
+                            for q in ("q1", "q2")])
+        cid = record.candidate_id(wf, 1)
+        w("candidate", "cd", [{**base, "candidate_id": cid, "kind": "quality", "n": 1, "title": f"{target} edit"}])
+        w("candidate_event", "ce", [{**base, "candidate_id": cid, "at": later, "event": "kept" if ok else "rejected"}])
+        w("candidate_target", "ct", [{**base, "candidate_id": cid, "qid": "q1"}])
+        for role, side_ok, n in (("baseline", not ok, 1), ("candidate", ok, 2)):
+            for side in ("a", "b"):
+                run = f"{wf}_{role}_{side}"
+                w("measurement", f"m_{role}_{side}", [{**base, "run_id": run, "kind": "quality", "role": role,
+                                                     "candidate_id": cid if role == "candidate" else "",
+                                                     "check_n": n, "side": side, "set_sha": f"set_{target}",
+                                                     "content_hash": f"model_{target}_{role}", "started_at": at,
+                                                     "ended_at": later}])
+                w("answer", f"a_{role}_{side}", [{**base, "run_id": run, "qid": q, "attempt": 0, "split": "test",
+                                                 "verdict": "match" if side_ok else "no_match", "passed": side_ok,
+                                                 "outcome": "pass" if side_ok else "fail",
+                                                 "input_tokens": tokens * (2 if role == "candidate" else 1),
+                                                 "output_tokens": 10, "turns": 3,
+                                                 "entities_required": "dimension:src:f",
+                                                 "entities_delivered": "dimension:src:f" if ok else ""}
+                                                for q in ("q1", "q2")])
+                w("check_run", f"cr_{role}_{side}", [{**base, "check_n": n, "side": side, "position": 0, "run_id": run}])
+                w("candidate_run", f"r_{role}_{side}", [{**base, "candidate_id": cid, "run_id": run, "role": role}])
+                w("check_split", f"cs_{role}_{side}", [{**base, "check_n": n, "side": side, "split": sp,
+                                                       "passed": 2 if side_ok else 0, "scored": 2}
+                                                      for sp in ("all", "test")])
+            w("check", f"k_{role}", [{**base, "check_n": n, "role": role, "candidate_id": cid if role == "candidate" else "",
+                                      "verdict": "VALID", "cases": 2, "compared": 2, "flips": 0,
+                                      "passed_a": 2 if side_ok else 0, "passed_b": 2 if side_ok else 0, "at": later}])
+        w("decision_question", "dq", [{**base, "candidate_id": cid, "round": 1, "qid": q, "split": "test",
+                                       "role": "target" if q == "q1" else "held", "base_failed": 2 if ok else 0,
+                                       "base_attempts": 2, "candidate_failed": 0 if ok else 2, "candidate_attempts": 2}
+                                      for q in ("q1", "q2")])
+        w("decision", "d", [{**base, "candidate_id": cid, "round": 1, "at": later, "rule": "fisher_one_sided",
+                             "result": "kept" if ok else "rejected"}])
+        lat = f"{wf}_latency"
+        w("measurement", "m_lat", [{**base, "run_id": lat, "kind": "latency", "role": "", "started_at": later}])
+        w("timing", "t", [{**base, "run_id": lat, "query_id": "x1", "source_name": "src",
+                           "median_ms": 100 if ok else 9000, "bytes": 10 ** 9, "times_run": 4}])
+        w("flip", "f", [{**base, "check_n": 1, "run_a": f"{wf}_baseline_a", "run_b": f"{wf}_baseline_b", "qid": "q2",
+                         "split": "test", "verdict_a": "match", "verdict_b": "no_match", "cause": "answerer_slip"}])
+    record.write(d, "target", "t_alpha", [{"environment": "demo", "target": "alpha", "revision": 1, "workflow_run_id": "",
+                                           "quality": True, "latency": True, "removed": False}])
+    record.write(d, "target", "t_beta", [{"environment": "demo", "target": "beta", "revision": 1, "workflow_run_id": "",
+                                          "quality": True, "latency": False, "removed": False}])
+
+
+class TwoTargetTest(unittest.TestCase):
+    """One model reads every target. Two targets share question ids, so a join
+    or a window on a question id alone mixes them: every source filtered to
+    one target must equal the model built for that target alone."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not shutil.which("duckdb"):
+            raise unittest.SkipTest("no DuckDB CLI")
+        cls.d = pathlib.Path(tempfile.mkdtemp())
+        with contextlib.redirect_stdout(io.StringIO()):
+            two_target_rows(cls.d)
+        cls.parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(cls.d.glob(f"opt_{t}__*.csv"))]
+                     for t in record.SCHEMA}
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.d, ignore_errors=True)
+
+    def rows(self, sql: str, where: str = "") -> list[str]:
+        """Each row as one JSON object, sorted: every value as DuckDB writes it in CSV."""
+        r = subprocess.run(["duckdb", "-csv", "-c", f"select * from ({sql}) x {where}"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[:500])
+        return sorted(json.dumps(row, sort_keys=True) for row in csv.DictReader(io.StringIO(r.stdout)))
+
+    def test_each_source_filtered_to_one_target_equals_that_targets_own_model(self):
+        shared = history_model.sources(self.parts)
+        checked = 0
+        for target in ("alpha", "beta"):
+            own = history_model.sources(self.parts, target)
+            for name, sql in shared.items():
+                cols = subprocess.run(["duckdb", "-csv", "-c", f"select * from ({sql}) x limit 0"],
+                                      capture_output=True, text=True)
+                self.assertEqual(cols.returncode, 0, f"{name}: {cols.stderr[:400]}")
+                if "target" not in next(csv.reader([cols.stdout.splitlines()[0]])):
+                    continue
+                checked += 1
+                self.assertEqual(self.rows(sql, f"where target = '{target}'"), self.rows(own[name]), f"{name} ({target})")
+        self.assertGreater(checked, 40)
+
+    def test_the_numbers_that_used_to_mix_are_each_targets_own(self):
+        shared = history_model.sources(self.parts)
+        q = sorted((r["target"], int(r["answers_right"]), int(r["asks"])) for r in map(json.loads, self.rows(
+            shared["question_status"], "where qid = 'q1'")))
+        # q1 passed twice for each (the candidate's two tries); asked 5 times of alpha and once of beta
+        self.assertEqual(q, [("alpha", 2, 5), ("beta", 2, 1)])
+        latest = [json.loads(r) for r in self.rows(shared["timing_detail"])]
+        self.assertTrue(all(r["in_latest_replay"] == "true" for r in latest), latest)
+        att = [json.loads(r) for r in self.rows(shared["attention"], "where what = 'keys'")]
+        self.assertEqual(sorted((r["target"], int(r["n"])) for r in att), [("alpha", 0), ("beta", 2)])
+
+    def test_the_target_list_and_whose_turn_is_next(self):
+        shared = history_model.sources(self.parts)
+        t = {json.loads(r)["target"]: json.loads(r) for r in self.rows(shared["targets"])}
+        self.assertEqual(set(t), {"alpha", "beta"})
+        self.assertEqual((t["alpha"]["latency_on"], t["beta"]["latency_on"]), ("true", "false"))
+        # alpha's quality loop ran a day before beta's: it is next
+        self.assertLess(t["alpha"]["quality_turn_at"], t["beta"]["quality_turn_at"])
 
 
 class CandidateOutcomeTest(unittest.TestCase):

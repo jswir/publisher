@@ -32,6 +32,10 @@ into <out> and prints one JSON line per CSV, to load into storage.
   R reject --reason no_table_serves|worse_than_predicted|constraint|other [--note "..."]
   R redact --target T --qid Q | --run R [--rows DIR]
                     store the answers again with their text blank
+  R target --add PKG --environment E [--loops quality,latency] | --remove PKG --environment E
+                    the list of targets: which packages the loops optimize,
+                    and which loops are on; a scheduled run that names no
+                    target takes the one whose loop ran longest ago
   R override --run R --qid Q --outcome pass|fail --reviewer P --why "..."
                     a person's correction of one verdict; the judge's row stays
   R pr --url U [--number N]
@@ -620,7 +624,23 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     "set_meta": (("target",), [
         ("target", "varchar", V), ("revision", "integer", V), ("workflow_run_id", "varchar", V),
         ("at", "timestamp", V), ("set_json", "varchar", V)]),
+    # The list of targets (`R target`): each package the loops optimize, in
+    # its environment, and which loops are on for it. A change is a new
+    # revision; readers take the highest. When each loop last ran is read
+    # from the runs, never stored here. `workflow_run_id` is empty: a person
+    # changes the list, not a run.
+    "target": (("environment", "target"), [
+        ("environment", "varchar", V), ("target", "varchar", V), ("revision", "integer", V),
+        ("workflow_run_id", "varchar", V), ("at", "timestamp", V),
+        ("quality", "boolean", V), ("latency", "boolean", V), ("removed", "boolean", V),
+        ("changed_by", "varchar", V)]),
 }
+
+# The package that holds every target's history in an environment: the
+# history model over these tables, its app, and each quality target's frozen
+# truth model under truth/<target>/. One per environment, readable by
+# modelers only. It is never a target and never served to an answerer.
+HISTORY_PACKAGE = "optimization"
 
 
 # The text columns of a run's rows, and the most characters each holds. A
@@ -3422,6 +3442,45 @@ def cmd_review(a) -> int:
     return 0
 
 
+LOOPS = ("quality", "latency")
+
+
+def cmd_target(a) -> int:
+    """Add a target to the list, change which loops are on, or remove it: one
+    `target` row, the next revision. Needs no workflow run. The revision is
+    the time in whole seconds, so a later change always wins."""
+    import time
+    if not a.environment:
+        raise Refused("a target is named with its environment.", "R target --add <package> --environment <env>")
+    name = a.add or a.remove
+    if not name or not NAME_TARGET.match(name):
+        raise Refused(f"Invalid target {name!r}: expected a package name (letters, digits, - _ .).",
+                      "R target --add feederwatch --environment demo")
+    if name == HISTORY_PACKAGE:
+        raise Refused(f"{HISTORY_PACKAGE} holds every target's answer keys: it is never a target.",
+                      "name the package to optimize")
+    loops = [x.strip() for x in (a.loops or ",".join(LOOPS)).split(",") if x.strip()]
+    bad = [x for x in loops if x not in LOOPS]
+    if bad:
+        raise Refused(f"Invalid --loops: expected {', '.join(LOOPS)}, got {', '.join(bad)}.", "--loops quality,latency")
+    row = {"environment": a.environment, "target": name, "revision": int(time.time()), "workflow_run_id": "",
+           "at": now(), "quality": bool(a.add) and "quality" in loops, "latency": bool(a.add) and "latency" in loops,
+           "removed": bool(a.remove), "changed_by": a.by or ""}
+    write(a.out, "target", target_batch(a.environment, name, row["revision"]), [row])
+    what = "removed" if a.remove else "loops on: " + (", ".join(l for l in LOOPS if row[l]) or "none")
+    print(f"# {a.environment}/{name}: {what}. Load the CSV into {KEYED_SCHEMA}.target.", file=sys.stderr)
+    return 0
+
+
+NAME_TARGET = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
+
+
+def target_batch(environment: str, name: str, revision: int) -> str:
+    """A list change's batch: its revision and a hash of the environment and
+    package, so the longest package name still fits a table name."""
+    return f"t{revision}_{hashlib.sha256(f'{environment}|{name}'.encode()).hexdigest()[:8]}"
+
+
 def cmd_override(a) -> int:
     """A person's correction of one answer's verdict. The judge's row stays;
     an `answer_override` row says what the person decided and why. It
@@ -4257,6 +4316,14 @@ def parser() -> argparse.ArgumentParser:
     rv.add_argument("--select", default=None, help="qids: retired questions to measure again")
     rv.add_argument("--reviewer", default=None, help="who decided")
 
+    tg = P("target", "add a target to the list, change its loops, or remove it (no workflow run needed)")
+    tw = tg.add_mutually_exclusive_group(required=True)
+    tw.add_argument("--add", default=None, metavar="PACKAGE", help="list it, or change its loops")
+    tw.add_argument("--remove", default=None, metavar="PACKAGE", help="take it off the list")
+    tg.add_argument("--environment", default=None, help="the environment the package is in")
+    tg.add_argument("--loops", default=None, help="with --add: quality, latency or both (default both)")
+    tg.add_argument("--by", default=None, help="who changed the list")
+
     rd = P("redact", "store a target's answers again with their text blank (by question or by measurement)")
     rd.add_argument("--target", required=True)
     rd.add_argument("--qid", default=None)
@@ -4316,7 +4383,7 @@ VERBS = {"begin": cmd_begin, "measure": cmd_measure, "check": cmd_check, "candid
          "decide": cmd_decide, "predict": cmd_predict, "reject": cmd_reject, "pr": cmd_pr,
          "candidate-status": cmd_candidate_status, "end": cmd_end, "exec": cmd_exec,
          "sample-logs": cmd_sample_logs, "options": cmd_options, "push": cmd_push,
-         "set-rows": cmd_set_rows, "parquet": cmd_parquet, "review": cmd_review, "override": cmd_override, "redact": cmd_redact, "repair": cmd_repair,
+         "set-rows": cmd_set_rows, "target": cmd_target, "parquet": cmd_parquet, "review": cmd_review, "override": cmd_override, "redact": cmd_redact, "repair": cmd_repair,
          "flush": cmd_flush, "judge-check": cmd_judge_check}
 
 
