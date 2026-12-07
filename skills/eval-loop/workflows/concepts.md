@@ -166,13 +166,20 @@ every golden value of the questions it names replaced with `[golden]`. Read
 only those. Never open a run's `artifacts/` folder: it holds the agents'
 transcripts, goldens included.
 
-**The rule is checked.** `R end` and `R decide` read your session's
-transcript since the run began (`scripts/key_audit.py`). A tool call that
-reads a place a key lives, or a key's text in anything you received (a tool
-result, a message from a person or another agent), voids every candidate of
+**The rule is checked.** `R end` and `R decide` read your own transcript
+since the run began (`scripts/key_audit.py`). They find it by the mark `R
+begin` prints as its last line, so let `R begin` print in full: never send
+its output to `/dev/null`. Your caller's transcript and the repair agent's
+are not yours and are not read. A tool call that reads a place a key lives,
+or a key's text in anything you received (a tool result, a message from a
+person or another agent, the repair agent's reply), voids every candidate of
 the run: `R decide` refuses, and the app shows the candidate as void, naming
 the agent and the call. `R end` refuses too and ends the step as stopped,
-`key_read`, whether or not the run has a candidate. Your own `R` and `eval.py` commands are not counted.
+`key_read`, whether or not the run has a candidate. The read stays in your
+transcript, so a new run in the same session is void too: start again from
+a fresh session that has never read a key. Your own `R` and `eval.py`
+commands are not counted. When the audit cannot find your transcript, it
+decides nothing and says how to fix it (`R begin --mark`).
 `../reference/recording.md`, "The key audit", says what it catches and what
 it cannot.
 

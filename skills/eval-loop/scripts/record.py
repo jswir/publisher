@@ -8,7 +8,10 @@ into <out> and prints one JSON line per CSV, to load into storage.
   R begin --task T --target X [--origin local|hosted] [--base-version V]
           [--request "..."] [--agents-version V] [--new]
                     open a workflow run and its step (or a new step in the
-                    current run, when the last task leads into this one)
+                    current run, when the last task leads into this one).
+                    Every begin prints a key-audit mark last: the audit
+                    reads the transcript of the agent that got it back
+  R begin --mark    a new mark for the open run, for the agent conducting it now
   R begin --resume W --rows DIR | --print-queries
                     rebuild state from the run's stored rows (DIR holds them,
                     one file or folder per table); --print-queries names the
@@ -83,8 +86,9 @@ into <out> and prints one JSON line per CSV, to load into storage.
 
 Every verb takes --out (/tmp/opt), --set (/tmp/set), --workdir (from the
 set's eval.toml), --env-file (/tmp/eval-env.sh) and --transcript (what the key
-audit in `end` and `decide` reads; default $R_TRANSCRIPT, else this Claude
-Code session's transcript).
+audit in `end` and `decide` searches for the conductor's own, by the marks
+`begin` printed; default $R_TRANSCRIPT, else this Claude Code session's
+transcript and its sub-agents').
 
 Exit 0 done, 1 refused or failed, 3 when a command stopped for the turn and
 continues next turn (the step stays open).
@@ -1220,6 +1224,11 @@ def repo_guard(a) -> None:
 
 
 def cmd_begin(a) -> int:
+    if a.mark:
+        st = State.load(a.out)
+        st.wf
+        issue_mark(st)
+        return 0
     if a.task and not a.resume:
         repo_guard(a)
         watch_guard(a)
@@ -1246,6 +1255,7 @@ def cmd_begin(a) -> int:
         st.save()
         write_step(a, st, seq, "started", a.task)
         print(f"# workflow {st.wf}: step {seq} {a.task} started", file=sys.stderr)
+        issue_mark(st)
         return 0
     if not a.target:
         raise Refused("no workflow run to continue.", "R begin --task <task> --target <target>")
@@ -1272,7 +1282,21 @@ def cmd_begin(a) -> int:
     print(f"# workflow {wf}: step {seq} {a.task} started; this run's own asks in the logs are "
           f"those since @{run_started(wf)} (UTC)", file=sys.stderr)
     storage_note(a)
+    issue_mark(st)
     return 0
+
+
+def issue_mark(st: State) -> None:
+    """Print a new key-audit mark and keep it. The audit finds the
+    conductor's own transcript as the one where an R command got this mark
+    back (key_audit.conductor_files), so it is printed last, where a
+    truncated output still shows it."""
+    import key_audit
+    m = key_audit.new_mark()
+    st["audit_marks"] = [*st.get("audit_marks", []), {"mark": m, "at": now()}]
+    st.save()
+    print(f"# key audit mark {m}: the key audit reads the transcript of the agent that sees this line",
+          file=sys.stderr)
 
 
 def storage_note(a) -> None:
@@ -1508,6 +1532,7 @@ def resume(a) -> int:
     print("# rebuilt: " + json.dumps(summary), file=sys.stderr)
     print("# local run folders are not rebuilt: a verb that needs one that is gone says so.",
           file=sys.stderr)
+    issue_mark(st)
     return 0
 
 
@@ -1577,9 +1602,13 @@ def cmd_end(a) -> int:
     # Audited before the step is written, so a key read is recorded on the
     # step itself: a run with no candidate has no candidate event to carry it,
     # and the audit file alone let `R end` exit 0 on a void run.
-    strong = key_audit_gate(a, st)
-    status = "stopped" if strong else a.status
-    reason = "key_read" if strong else reason
+    try:
+        strong = key_audit_gate(a, st)
+        unaudited = None
+    except AuditUnavailable as exc:
+        strong, unaudited = [], exc
+    status = "stopped" if strong or unaudited else a.status
+    reason = "key_read" if strong else "key_audit_failed" if unaudited else reason
     write_step(a, st, step["seq"], "ended", step["task"], status=status, reason=reason)
     st["step"] = None
     st.save()
@@ -1590,9 +1619,26 @@ def cmd_end(a) -> int:
     if strong:
         raise Refused("an agent of this run read an answer key, so the run is void. The step is "
                       "ended as stopped, key_read.",
-                      f"see {a.out / 'audit' / (st.wf + '.json')}; start the workflow again in a new "
-                      f"run, and keep every agent but the scripts' own away from keys")
+                      f"see {a.out / 'audit' / (st.wf + '.json')}; {FRESH_SESSION}")
+    if unaudited:
+        raise Refused(f"the key audit could not run, so nothing shows this run kept the blind rule: "
+                      f"{unaudited} The step is ended as stopped, key_audit_failed.", unaudited.fix)
     return 0
+
+
+# Where a key read is in the conductor's own transcript, a new run in the same
+# agent is void too: the read is still in the transcript it audits.
+FRESH_SESSION = ("start the run again from a fresh agent session that has never read a key (not a new "
+                 "run in this one, which reads the same transcript), and keep every agent but the "
+                 "scripts' own and the repair agent away from keys")
+
+
+class AuditUnavailable(Exception):
+    """The conductor's transcript could not be found among those searched."""
+
+    def __init__(self, msg: str, fix: str):
+        super().__init__(msg)
+        self.fix = fix
 
 
 def audit_transcripts(a) -> list[str]:
@@ -1616,16 +1662,24 @@ def key_audit_gate(a, st: State) -> list[dict]:
         return []
     paths = audit_transcripts(a)
     if not paths:
-        print("# key audit: no transcript to read. Run inside Claude Code, or pass --transcript "
-              "(or set R_TRANSCRIPT) on a host that keeps it elsewhere.", file=sys.stderr)
+        print("# key audit: no transcript to read, so nothing is audited. Run inside Claude Code, or "
+              "pass --transcript (or set R_TRANSCRIPT) on a host that keeps it elsewhere.", file=sys.stderr)
         return []
     import key_audit
     since = key_audit.parse_time(st.get("started_at") or run_started(st.wf))
+    marks = [m["mark"] for m in st.get("audit_marks") or [] if m.get("mark")]
     try:
-        hits = key_audit.audit(a.set_dir, key_audit.transcript_files(paths), since)
+        own = key_audit.conductor_files(key_audit.transcript_files(paths), marks)
+        print("# key audit reads the conductor's own transcript: "
+              + ", ".join(f.name for f in own if "tool-results" not in f.parts), file=sys.stderr)
+        hits = key_audit.audit(a.set_dir, own, since, scoped=True)
+    except key_audit.NotFound as exc:
+        raise AuditUnavailable(
+            f"{exc}.", "run R begin --mark in the agent that conducts this run, with its output shown "
+            "(no 2>/dev/null), so its own transcript holds a mark, then run the command again; never "
+            "from another agent") from exc
     except (OSError, ValueError) as exc:
-        print(f"# key audit could not run: {exc}", file=sys.stderr)
-        return []
+        raise AuditUnavailable(f"{exc}.", "fix what it names and run the command again") from exc
     d = a.out / "audit"
     d.mkdir(parents=True, exist_ok=True)
     (d / f"{st.wf}.json").write_text(json.dumps(hits, indent=1))
@@ -3146,10 +3200,13 @@ def accept_reasons(out: str) -> list[str]:
 def cmd_decide(a) -> int:
     st = State.load(a.out)
     st.wf
-    if key_audit_gate(a, st):
+    try:
+        read = key_audit_gate(a, st)
+    except AuditUnavailable as exc:
+        raise Refused(f"the key audit could not run, so no candidate is decided: {exc}", exc.fix) from exc
+    if read:
         raise Refused("an agent of this run read an answer key, so its candidates are void.",
-                      "see <out>/audit/<workflow>.json; start the improvement again in a new run, "
-                      "and keep every agent but the scripts' own away from keys")
+                      f"see <out>/audit/<workflow>.json; {FRESH_SESSION}")
     oc = st.open_candidate()
     cf = st.get("confirm") or {}
     if not oc and cf and not cf.get("decided"):
@@ -4454,8 +4511,8 @@ def parser() -> argparse.ArgumentParser:
                         help="where eval runs go; default: the set's eval.toml, else /tmp/eval-work")
     common.add_argument("--env-file", type=pathlib.Path, default=pathlib.Path("/tmp/eval-env.sh"))
     common.add_argument("--transcript", action="append", default=[],
-                        help="a transcript the key audit reads (repeatable); default: $R_TRANSCRIPT, "
-                             "else this Claude Code session's")
+                        help="a transcript the key audit searches for the conductor's own (repeatable); "
+                             "default: $R_TRANSCRIPT, else this Claude Code session's and its sub-agents'")
     P = lambda name, h: sub.add_parser(name, parents=[common], help=h)  # noqa: E731
 
     b = P("begin", "open a workflow run, a step in it, or resume one")
@@ -4467,6 +4524,8 @@ def parser() -> argparse.ArgumentParser:
     b.add_argument("--request", default="")
     b.add_argument("--agents-version", default="")
     b.add_argument("--new", action="store_true", help="always a new workflow run")
+    b.add_argument("--mark", action="store_true",
+                   help="print a new key-audit mark for the open run, in the agent conducting it now")
     b.set_defaults(database=None)
     b.add_argument("--resume", metavar="WORKFLOW")
     b.add_argument("--print-queries", action="store_true",

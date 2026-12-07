@@ -169,5 +169,129 @@ class AuditTest(unittest.TestCase):
             os.environ.update(old)
 
 
+MARK = "ka-0123456789ab"
+
+
+def begin(i="b", mark=MARK, cmd="R begin --task improve-quality --target t"):
+    """R begin, run by this agent's own shell, and the mark it printed."""
+    return [tool_use(i, "Bash", {"command": cmd}),
+            tool_result(i, f"# workflow w: step 1 started\n# key audit mark {mark}: ...")]
+
+
+class ConductorScopeTest(unittest.TestCase):
+    """The audit reads only the transcript of the agent that ran R begin,
+    laid out as Claude Code keeps a session: <session>.jsonl for the main
+    agent, <session>/subagents/agent-<id>.jsonl for each sub-agent, and
+    <session>/tool-results/ for long tool results."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.set = self.tmp / "set"
+        self.set.mkdir()
+        (self.set / "cases.jsonl").write_text(json.dumps(CASE) + "\n")
+        self.main = self.tmp / "projects" / "p" / "s1.jsonl"
+        self.subs = self.main.with_suffix("") / "subagents"
+        self.subs.mkdir(parents=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def write(self, path, entries):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps(e) + "\n" for e in entries))
+
+    def key_read(self, i="k"):
+        return tool_use(i, "Read", {"file_path": str(self.set / "cases.jsonl")})
+
+    def spawn(self, i, report):
+        """The caller starts a sub-agent; its reply comes back as an Agent tool result."""
+        return [tool_use(i, "Agent", {"prompt": "run the improve-quality workflow"}), tool_result(i, report)]
+
+    def audit(self, marks=(MARK,)):
+        files = key_audit.transcript_files([str(self.main)])
+        return key_audit.audit(self.set, files, marks=list(marks))
+
+    def test_a_caller_that_read_keys_does_not_void_its_conductor(self):
+        # The caller wrote the set, so it read the key, and its untimed
+        # request copies hold the key's text. It starts the conductor, whose
+        # reply quotes the mark: an Agent result, not its own R command.
+        self.write(self.main, [self.key_read(), {"type": "api-request-blob", "message": f"{QUERY}"},
+                               *self.spawn("a", f"done; mark was {MARK}")])
+        self.write(self.subs / "agent-c.jsonl", [*begin(), tool_use(2, "Bash", {"command": "R measure"})])
+        self.assertEqual(self.audit(), [])
+        # Without the mark, the whole session is read, as before: the caller's reads count.
+        self.assertTrue(any(h["strength"] == "strong" for h in
+                            key_audit.audit(self.set, key_audit.transcript_files([str(self.main)]))))
+
+    def test_a_conductor_sub_agent_that_read_a_key_is_caught(self):
+        self.write(self.main, self.spawn("a", "done"))
+        self.write(self.subs / "agent-c.jsonl", [*begin(), self.key_read()])
+        [h] = self.audit()
+        self.assertEqual((h["agent"], pathlib.Path(h["file"]).name, h["tool_use_id"]),
+                         ("conductor", "agent-c.jsonl", "toolu_k"))
+
+    def test_the_repair_agents_own_reads_are_not_the_conductors(self):
+        # The conductor is the main agent here; the repair agent it starts
+        # reads keys by design, in its own file.
+        self.write(self.main, [*begin(), *self.spawn("r", "q-7: rubric repaired; the key reads [golden]")])
+        self.write(self.subs / "agent-r.jsonl", [self.key_read(), tool_result("k", f"{RUBRIC}")])
+        self.assertEqual(self.audit(), [])
+
+    def test_a_repair_reply_that_carries_key_text_is_caught(self):
+        self.write(self.main, [*begin(), *self.spawn("r", f"repaired: the rubric is now {RUBRIC}")])
+        [h] = self.audit()
+        self.assertEqual((h["check"], h["qid"], h["what"], h["agent"]), ("content", "q-7", ["rubric"], "conductor"))
+
+    def test_a_saved_tool_result_counts_only_for_the_agent_that_named_it(self):
+        saved = self.main.with_suffix("") / "tool-results"
+        saved.mkdir()
+        (saved / "mine.txt").write_text(f"rows: {QUERY}")
+        (saved / "theirs.txt").write_text(f"rows: {QUERY}")
+        self.write(self.main, [tool_result("x", f"saved to {saved / 'theirs.txt'}")])
+        self.write(self.subs / "agent-c.jsonl", [*begin(), tool_result(3, f"output saved to {saved / 'mine.txt'}")])
+        [h] = self.audit()
+        self.assertEqual((pathlib.Path(h["file"]).name, h["agent"]), ("mine.txt", "conductor (a saved tool result)"))
+
+    def test_no_transcript_with_the_newest_mark_could_not_audit(self):
+        # Only the caller holds the mark, quoted in its sub-agent's reply.
+        self.write(self.main, [self.key_read(), *self.spawn("a", f"mark {MARK}")])
+        self.write(self.subs / "agent-c.jsonl", [*begin(mark="ka-ffffffffffff")])
+        with self.assertRaises(key_audit.NotFound):
+            self.audit()
+        with self.assertRaises(key_audit.NotFound):
+            self.audit(marks=[])
+        # An older mark found is not enough: the newest names who conducts now.
+        with self.assertRaises(key_audit.NotFound):
+            self.audit(marks=["ka-ffffffffffff", MARK])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            rc = key_audit.main(["--set", str(self.set), "--transcript", str(self.main), "--mark", MARK])
+        self.assertEqual(rc, 3)
+        self.assertIn("could not audit", err.getvalue())
+
+    def test_a_mark_in_a_non_harness_command_does_not_count(self):
+        # `cat` of another agent's transcript shows its mark: that does not
+        # make this agent the conductor.
+        self.write(self.main, begin(cmd=f"cat {self.subs}/agent-c.jsonl"))
+        with self.assertRaises(key_audit.NotFound):
+            self.audit()
+
+    def test_the_session_is_found_from_the_environment_with_a_mark(self):
+        import os
+        old = dict(os.environ)
+        try:
+            os.environ["CLAUDE_CONFIG_DIR"] = str(self.tmp)
+            os.environ["CLAUDE_CODE_SESSION_ID"] = "s1"
+            self.write(self.main, [self.key_read(), *self.spawn("a", "done")])
+            self.write(self.subs / "agent-c.jsonl", begin())
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(key_audit.main(["--set", str(self.set), "--mark", MARK]), 0)
+                # With no mark and no transcript, it will not guess whose transcript to read.
+                self.assertEqual(key_audit.main(["--set", str(self.set)]), 2)
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
+
+
 if __name__ == "__main__":
     unittest.main()

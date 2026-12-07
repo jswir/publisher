@@ -554,8 +554,18 @@ class ImproveQualityTest(Base):
 class KeyAuditTest(Base):
     """R end and R decide read the run's transcript for reads of a key."""
 
-    def transcript(self, *entries):
+    def transcript(self, *entries, mark=True):
+        """A transcript of the conductor: it ran R begin and got the newest
+        mark back, as the audit finds it (key_audit.conductor_files)."""
         f = self.tmp / "session.jsonl"
+        if mark:
+            m = self.state()["audit_marks"][-1]["mark"]
+            entries = (
+                {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_b", "name": "Bash",
+                                                               "input": {"command": "R begin --task x"}}]}},
+                {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_b",
+                                                          "content": f"# key audit mark {m}: ..."}]}},
+                *entries)
         f.write_text("".join(json.dumps(e) + "\n" for e in entries))
         return str(f)
 
@@ -603,6 +613,37 @@ class KeyAuditTest(Base):
         self.assertEqual(self.state()["candidates"]["1"]["last"], "open")
         self.R("end") if self.state().get("step") else None
         self.assertNotIn("key_read", [r["event"] for r in self.rows("opt_candidate_event__")])
+
+    def test_begin_prints_a_mark_and_keeps_it(self):
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        [m] = self.state()["audit_marks"]
+        self.assertIn(f"key audit mark {m['mark']}", self.err.splitlines()[-1])
+        self.R("begin", "--mark")
+        self.assertEqual(len(self.state()["audit_marks"]), 2)
+        self.assertIn(self.state()["audit_marks"][-1]["mark"], self.err)
+
+    def test_no_transcript_holding_the_mark_decides_nothing(self):
+        # A transcript that never got this run's mark is another agent's: the
+        # audit says it could not run, rather than audit it.
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.R("measure"), self.R("measure"), self.R("check")
+        t = self.transcript(mark=False)
+        msg = self.refused("decide", "--transcript", t)
+        self.assertIn("could not run", msg)
+        self.assertIn("R begin --mark", msg)
+        self.assertEqual(self.state()["candidates"]["1"]["last"], "open")
+        self.assertIn("could not run", self.refused("end", "--transcript", t))
+        [ended] = [r for r in self.rows("opt_step__") if r["event"] == "ended" and r["command"] != "True"
+                   and r["reason"] == "key_audit_failed"]
+        self.assertEqual(ended["status"], "stopped")
+        self.assertNotIn("key_read", [r["event"] for r in self.rows("opt_candidate_event__")])
+
+    def test_a_key_read_says_to_start_from_a_fresh_session(self):
+        self.baseline(task="measure-quality")
+        later = (record.utcnow() + datetime.timedelta(minutes=1)).isoformat()
+        t = self.transcript(self.read_of(str(self.set / "cases.jsonl"), later))
+        self.assertIn("fresh agent session that has never read a key", self.refused("end", "--transcript", t))
 
 
 class RerunTest(Base):

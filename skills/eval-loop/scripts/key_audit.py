@@ -1,15 +1,33 @@
 #!/usr/bin/env python3
 """Check whether an agent read an answer key. Stdlib only.
 
-  python3 key_audit.py --set evals/<set> --transcript <file or dir> [--transcript ...]
+  python3 key_audit.py --set evals/<set> --mark ka-<hex> [--mark ...]
+                       [--transcript <file or dir> ...]
                        [--since 2026-12-06T10:00:00Z] [--until ...] [--json]
 
 The blind rule (`../workflows/concepts.md`) is an instruction to the agent
-that runs and improves the loop. This is how a run finds out whether it was
-followed. It reads the agent's own session transcript: Claude Code writes
-every tool call's input, every tool result, and every message the agent
-received to `<config>/projects/<cwd>/<session>.jsonl`, with sub-agents under
-`<session>/subagents/` and large tool results under `<session>/tool-results/`.
+that runs and improves the loop (the conductor). This is how a run finds out
+whether it was followed. It reads the conductor's own transcript: Claude
+Code writes every tool call's input, every tool result, and every message an
+agent received to `<config>/projects/<cwd>/<session>.jsonl`. A sub-agent's
+are in a file of its own, `<session>/subagents/agent-<id>.jsonl`, and a long
+tool result is saved under `<session>/tool-results/`, named in the
+transcript that received it.
+
+**Whose transcript.** The conductor is often a sub-agent, so the session's
+own file is its caller's, which may have read keys legitimately (it wrote
+the set). And the repair agent reads keys by design. So the audit reads only
+the transcripts of the agent that ran `R begin`: each `R begin` prints a
+mark (`ka-<hex>`), and the conductor's transcript is the file where a harness
+command of its own got that mark back. `--mark` names the marks; the files
+searched are `--transcript`'s, else this Claude Code session's main file and
+its sub-agents. With no file holding the newest mark, it says it could not
+audit and exits 3: it never audits another agent's transcript instead.
+Without `--mark` it audits every `--transcript` given, whole.
+
+What the conductor received from a sub-agent it started (the repair
+agent's reply included) is in the conductor's own transcript, so the
+content check covers it. A sub-agent's own tool calls are not audited.
 
 Two checks:
 
@@ -33,7 +51,8 @@ derived from it; a key that is only numbers; text an agent was told to
 paraphrase. A hosted transcript is mirrored only up to 50 MiB, so run this
 on the machine the agent ran on.
 
-Exit 0 when there is no strong hit, 3 when there is one, 2 on bad input.
+Exit 0 when there is no strong hit, 3 when there is one or when it could not
+find the conductor's transcript, 2 on bad input.
 """
 from __future__ import annotations
 
@@ -43,6 +62,7 @@ import json
 import os
 import pathlib
 import re
+import secrets
 import sys
 from typing import Any, Iterable, Iterator
 
@@ -203,6 +223,80 @@ def session_transcript(session_id: str | None = None) -> pathlib.Path | None:
     return found[0] if found else None
 
 
+MARK = re.compile(r"\bka-[0-9a-f]{12}\b")
+
+
+def new_mark() -> str:
+    """A mark `R begin` prints, so the audit can tell the conductor's transcript."""
+    return "ka-" + secrets.token_hex(6)
+
+
+def result_text(block: dict) -> str:
+    return " ".join(strings(block.get("content")))
+
+
+def marks_received(f: pathlib.Path, marks: Iterable[str]) -> set[str]:
+    """The marks this transcript got back from a harness command it ran
+    itself: a tool result whose call, in the same file, is a shell command
+    running `R` or record.py. A sub-agent's reply that quotes a mark comes
+    back to its caller as an Agent tool result, which is not a shell command,
+    so it does not make the caller the conductor."""
+    marks = set(marks)
+    shell: set[str] = set()
+    got: dict[str, set[str]] = {}
+    with f.open(errors="replace") as h:
+        for line in h:
+            if "tool_use" not in line and "ka-" not in line:
+                continue
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(e, dict):
+                continue
+            if e.get("type") == "assistant":
+                for b in tool_uses(e):
+                    i = b.get("input") if isinstance(b.get("input"), dict) else {}
+                    cmd = i.get("command")
+                    if isinstance(cmd, str) and HARNESS.search(cmd):
+                        shell.add(str(b.get("id")))
+                continue
+            msg = e.get("message") or {}
+            c = msg.get("content") if isinstance(msg, dict) else None
+            for b in c if isinstance(c, list) else []:
+                if isinstance(b, dict) and b.get("type") == "tool_result":
+                    found = set(MARK.findall(result_text(b))) & marks
+                    if found:
+                        got.setdefault(str(b.get("tool_use_id")), set()).update(found)
+    return set().union(*(m for k, m in got.items() if k in shell)) if got else set()
+
+
+class NotFound(Exception):
+    """The conductor's transcript is not among the files searched."""
+
+
+def conductor_files(files: list[pathlib.Path], marks: list[str]) -> list[pathlib.Path]:
+    """The files to audit: every transcript that got one of `marks` back from
+    its own harness command, and the saved tool results they name. `marks`
+    is oldest first; the newest must be found, since it was printed to the
+    agent conducting now. Raises NotFound otherwise."""
+    if not marks:
+        raise NotFound("this run has no mark: run R begin (or R begin --resume <W>) in the conducting agent")
+    got = {f: marks_received(f, marks) for f in files
+           if f.suffix == ".jsonl" and "tool-results" not in f.parts}
+    own = [f for f, m in got.items() if m]
+    if not any(marks[-1] in m for m in got.values()):
+        raise NotFound(f"no transcript among the {len([f for f in files if f.suffix == '.jsonl'])} searched "
+                       f"holds {marks[-1]} in the output of an R command it ran, so the conductor's own "
+                       f"transcript is not known")
+    saved = [f for f in files if "tool-results" in f.parts]
+    named: list[pathlib.Path] = []
+    if saved:
+        text = "\n".join(f.read_text(errors="replace") for f in own)
+        named = [f for f in saved if f"tool-results/{f.name}" in text]  # as Claude Code's pointer spells it
+    return own + named
+
+
 def parse_time(s: str | None) -> datetime.datetime | None:
     if not s:
         return None
@@ -213,7 +307,9 @@ def parse_time(s: str | None) -> datetime.datetime | None:
     return t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)
 
 
-def agent_of(f: pathlib.Path) -> str:
+def agent_of(f: pathlib.Path, conductor: set[pathlib.Path] | None = None) -> str:
+    if conductor is not None and f in conductor:
+        return "conductor"
     if "subagents" in f.parts:
         return f"sub-agent {f.stem}"
     if "tool-results" in f.parts:
@@ -248,8 +344,17 @@ def what_it_reads(b: dict) -> str:
     return ""  # Write, Edit, a message or a prompt: it names a place, it reads nothing
 
 
-def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=None) -> list[dict]:
+def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=None,
+          marks: list[str] | None = None, scoped: bool = False) -> list[dict]:
+    """With `marks`, audit only the conductor's files among `files`
+    (`conductor_files`; raises NotFound); with `scoped`, `files` are already
+    those; otherwise every file."""
     fps = fingerprints(set_dir)
+    conductor = None
+    if marks is not None:
+        files = conductor_files(files, marks)
+    if marks is not None or scoped:
+        conductor = {f for f in files if "tool-results" not in f.parts}
     given = (set_dir / "cases.jsonl").absolute()
     set_cases = (given, given.resolve())
     hits: list[dict] = []
@@ -284,7 +389,7 @@ def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=No
                             named.append("the set's cases.jsonl")
                         if named and not harness:
                             hits.append({"strength": "strong", "check": "inputs", "qid": None,
-                                         "what": sorted(set(named)), "agent": agent_of(f), "file": str(f),
+                                         "what": sorted(set(named)), "agent": agent_of(f, conductor), "file": str(f),
                                          "line": n, "tool": b.get("name"), "tool_use_id": b.get("id")})
                     continue
                 text = norm(" ".join(strings(e)))
@@ -296,12 +401,13 @@ def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=No
                 fields = sorted({fld for fld, p in fp["pieces"] if p in text})
                 if fields:
                     hits.append({"strength": "strong", "check": "content", "qid": qid, "what": fields,
-                                 "agent": agent_of(f), "file": str(f), "line": n, "tool": None,
+                                 "agent": agent_of(f, conductor), "file": str(f), "line": n, "tool": None,
                                  "tool_use_id": None})
                     continue
                 if fp["numbers"] and any(re.search(rf"(?<![\d.,]){re.escape(s)}(?![\d]|,\d)", text) for s in fp["numbers"]):
                     hits.append({"strength": "weak", "check": "content", "qid": qid, "what": ["a number of the key"],
-                                 "agent": agent_of(f), "file": str(f), "line": n, "tool": None, "tool_use_id": None})
+                                 "agent": agent_of(f, conductor), "file": str(f), "line": n, "tool": None,
+                                 "tool_use_id": None})
         if not whole_file:
             lines.close()  # type: ignore[union-attr]
     return hits
@@ -329,17 +435,28 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--set", dest="set_dir", type=pathlib.Path, required=True)
     ap.add_argument("--transcript", action="append", default=[],
-                    help="a transcript file or folder; default: this Claude Code session's")
+                    help="a transcript file or folder; default with --mark: this Claude Code session's")
+    ap.add_argument("--mark", action="append", default=[],
+                    help="a mark R begin printed, oldest first: audit only the transcript that got it")
     ap.add_argument("--since", default=None)
     ap.add_argument("--until", default=None)
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
+    if not a.transcript and not a.mark:
+        print("key audit: say whose transcript: --mark <the mark R begin printed>, or --transcript <file>.",
+              file=sys.stderr)
+        return 2
     paths = a.transcript or [str(p) for p in [session_transcript()] if p]
     if not paths:
-        print("key audit: no transcript. Pass --transcript, or run inside Claude Code.", file=sys.stderr)
-        return 2
+        print("key audit: could not audit: no transcript. Pass --transcript, or run inside Claude Code.",
+              file=sys.stderr)
+        return 3
     try:
-        hits = audit(a.set_dir, transcript_files(paths), parse_time(a.since), parse_time(a.until))
+        hits = audit(a.set_dir, transcript_files(paths), parse_time(a.since), parse_time(a.until),
+                     a.mark or None)
+    except NotFound as exc:
+        print(f"key audit: could not audit: {exc}", file=sys.stderr)
+        return 3
     except (OSError, ValueError) as exc:
         print(f"key audit: {exc}", file=sys.stderr)
         return 2

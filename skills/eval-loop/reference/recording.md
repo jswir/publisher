@@ -143,17 +143,39 @@ that cannot be finished is dropped with `R check --abandon`.
 `python3 record.py --help` lists every verb and flag.
 
 **The key audit.** `R end` and `R decide` run `scripts/key_audit.py` over the
-transcripts of the run since it began, and write what it found to
+conductor's own transcript since the run began, and write what it found to
 `<out>/audit/<workflow>.json`. A strong hit writes a `key_read` event for each
 candidate of the run, which voids it; `R decide` then refuses. `R end` refuses
 too (exit 1) and ends the step as stopped with reason `key_read`, so a run
 with no candidate, such as a measurement, still records the key read.
 
-- **Which transcripts.** `--transcript <file or folder>` (repeatable), else
-  `$R_TRANSCRIPT` (paths split by `:`), else the running Claude Code session's
-  own: `<config>/projects/<folder>/<$CLAUDE_CODE_SESSION_ID>.jsonl`, with its
-  sub-agents under `<session>/subagents/` and long tool results under
-  `<session>/tool-results/`. With none, `R` says so and audits nothing.
+- **Whose transcript.** Only the conductor's: the agent that ran `R begin`.
+  Every `R begin` prints a mark as its last line (`# key audit mark
+  ka-<hex>`) and keeps it in the run's state. The audit reads the transcript
+  where an `R` command the agent ran itself got the newest mark back. That
+  leaves out two transcripts that may hold keys legitimately: the caller
+  that started the conductor (it may have written the set), and the repair
+  agent, which reads keys by design. Each is a transcript of its own.
+  Claude Code keeps the main agent at
+  `<config>/projects/<folder>/<$CLAUDE_CODE_SESSION_ID>.jsonl` and each
+  sub-agent at `<session>/subagents/agent-<id>.jsonl`; a long tool result is
+  saved under `<session>/tool-results/` and counts for the transcript that
+  names it. The audit searches those files, or `--transcript <file or
+  folder>` (repeatable), or `$R_TRANSCRIPT` (paths split by `:`).
+- **Could not audit.** When no transcript searched holds the newest mark,
+  `R decide` refuses and decides nothing, and `R end` refuses and ends the
+  step as stopped with reason `key_audit_failed`. It never audits another
+  agent's transcript instead. Fix: run `R begin --mark` in the agent
+  conducting the run, with its output shown (no `2>/dev/null`), then run the
+  command again. With no transcript at all (no Claude Code session and no
+  `--transcript`), `R` says so and audits nothing.
+- **What a sub-agent returns counts.** A sub-agent's reply, the repair
+  agent's included, is a tool result in the conductor's transcript, so the
+  content check reads it: a reply that carries a key's text voids the run.
+  The sub-agent's own tool calls are not audited.
+- **A key read voids the session, not only the run.** The read stays in the
+  conductor's transcript, so a new run in the same agent is void too. Start
+  again from a fresh session that has never read a key.
 - **What it checks.** Inputs: a call to a tool that reads (`Read`, a search's
   path, a shell command, an MCP query) naming a place a key lives, as the
   blind rule lists them, or the stored `golden`, `answer` and `answer_text` or
@@ -168,5 +190,5 @@ with no candidate, such as a measurement, still records the key read.
   while searching code (`grep judge_reason *.py`) counts as a read.
 - **On a hosted agent computer**, the chat keeps a copy of the transcript
   only up to 50 MiB, so the audit runs on the box, in the same turn as
-  `R end`, where the session's own file is whole.
+  `R end`, where the session's own files are whole.
 

@@ -102,4 +102,9 @@ what you stored (`repaired`, `reworded`, `held`) and why, in one sentence;
 and, for a model finding, what is wrong in the model and the query that shows
 it, so the conductor can open a candidate for it. Write `[golden]` wherever a
 value, a row or a figure from the key or the rubric would go. Never send a
-key's value to the conductor.
+key's value to the conductor, nor its query or its rubric's wording.
+
+Your reply lands in the conductor's transcript, and the key audit reads it
+there (`recording.md`, "The key audit"): a key's query, rubric or text value
+in it voids the whole run. Your own reads of keys are in your own
+transcript, which the audit does not read.
