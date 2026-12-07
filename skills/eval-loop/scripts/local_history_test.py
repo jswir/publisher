@@ -27,9 +27,16 @@ class Rows(unittest.TestCase):
                           r["bytes_scanned"], r["execution_ms"]),
                          ("rollup", "t9", "credible", "k1", "STATE", 2048, 35))
 
+    def test_a_database_table_ran_in_the_warehouse_and_an_extract_in_the_lake(self):
+        db = lh.query_row({**REC, "path": {"servedBy": {"kind": "rollup", "tableId": "t9",
+                                                         "tier": "database"}}}, "t")
+        self.assertEqual((db["served_by"], db["engine"]), ("rollup", "warehouse"))
+        ex = lh.query_row({**REC, "path": {"servedBy": {"kind": "extract"}}}, "t")
+        self.assertEqual((ex["served_by"], ex["engine"]), ("extract", "credible"))
+
     def test_a_live_record_with_no_path_is_live(self):
         r = lh.query_row({**REC, "path": None, "servedFrom": None}, "t")
-        self.assertEqual((r["served_by"], r["engine"]), ("live", None))
+        self.assertEqual((r["served_by"], r["engine"]), ("live", "warehouse"))
 
 
 class Log(unittest.TestCase):

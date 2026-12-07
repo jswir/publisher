@@ -2391,7 +2391,8 @@ def without_flags(words: list[str], flags: tuple[str, ...]) -> list[str]:
 def storage_answered(run: pathlib.Path) -> tuple[int, bool]:
     """How many queries of a replay a stored table answered, and whether the
     host said what answered any of them. A row says so in `served_from`
-    (servedFrom: "storage") or in `served_by` (the path report's kind); a
+    (servedFrom: `database`, `extract`, or `storage` on an older server) or in
+    `served_by` (the path report's kind); a
     host that reports neither leaves both empty."""
     stored, told = 0, False
     try:
@@ -2407,7 +2408,8 @@ def storage_answered(run: pathlib.Path) -> tuple[int, bool]:
         kind = (r.get("served_by") or {}).get("kind")
         froms = [f for f in r.get("served_from") or [] if f not in (None, "none")]
         told = told or kind is not None or bool(froms)
-        stored += bool(kind not in (None, "live") or "storage" in froms)
+        stored += bool(kind not in (None, "live") or any(f in ("storage", "extract", "database")
+                                                          for f in froms))
     return stored, told
 
 

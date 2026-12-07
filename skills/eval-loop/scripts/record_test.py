@@ -248,6 +248,19 @@ class Base(unittest.TestCase):
         return self.R("check")
 
 
+class StorageAnsweredTest(unittest.TestCase):
+    def test_every_tier_that_names_a_table_counts_as_a_table_that_answered(self):
+        import tempfile as _t
+        d = pathlib.Path(_t.mkdtemp())
+        rows = [{"qid": "a", "served_by": {}, "served_from": ["extract"]},
+                {"qid": "b", "served_by": {}, "served_from": ["database"]},
+                {"qid": "c", "served_by": {}, "served_from": ["storage"]},
+                {"qid": "d", "served_by": {"kind": "live"}, "served_from": ["none"]},
+                {"qid": "e", "served_by": {"kind": "extract"}, "served_from": []}]
+        (d / "results.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+        self.assertEqual(record.storage_answered(d), (4, True))
+
+
 class ImproveQualityTest(Base):
     def test_dry_walk_kept_then_pr(self):
         self.baseline()

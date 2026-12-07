@@ -174,6 +174,18 @@ class Timing(unittest.TestCase):
         self.assertEqual({c.args[4] for c in tq.call_args_list}, {"run: a -> b"})
         self.assertEqual(row["timing"], "server")
 
+    def test_each_timed_call_keeps_its_correlation_id_and_the_warm_up_its_own(self):
+        ids = iter(["w", "c1", "c2", "c3"])
+        calls = lambda *a, **k: {"rows": [{"n": 1}], "error": None, "executionTimeMs": 5,
+                                 "servedFrom": None, "queryCostBytes": 1000, "roundTripMs": 9,
+                                 "queryCorrelationId": next(ids)}
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=calls):
+            row = qr.time_one({"qid": "q", "query": "run: a -> b", "modelPath": "m"}, self.a(), None)
+        # In the order of cost_bytes_calls, so a reconcile pairs each id with its bytes.
+        self.assertEqual(row["correlation_ids"], ["c1", "c2", "c3"])
+        self.assertEqual(row["cost_bytes_calls"], [1000] * 3)
+        self.assertEqual(row["warmup_correlation_id"], "w")
+
     def test_the_warm_up_is_dropped_and_the_median_kept(self):
         times = iter([900, 10, 30, 20])
         calls = lambda *a, **k: {"rows": [{"n": 1}], "error": None, "executionTimeMs": next(times),
@@ -286,6 +298,12 @@ class PathReport(unittest.TestCase):
         self.assertEqual(s["answered_by"], {"live": 1, "rollup": 1, "unknown": 1})
         self.assertEqual(s["by_source"]["oi"]["weighted_ms"], 257)
         self.assertEqual(s["by_source"]["oi"]["live_weighted_ms"], 200)
+        # A rollup is a table in the warehouse; the lake answered nothing here.
+        self.assertEqual(s["served_from_storage"], 0)
+        extract = {"qid": "d", "source": "oi", "median_ms": 7, "count": 1,
+                   "served_by": {"kind": "extract"}, "served_from": ["extract"]}
+        old = {**extract, "qid": "e", "served_by": {"kind": "materialized"}, "served_from": ["storage"]}
+        self.assertEqual(qr.summarize(rows + [extract, old], None)["served_from_storage"], 2)
 
 
 # A path report as simulated materialization returns it (docs/materialization.md,
@@ -514,6 +532,9 @@ class Replay(unittest.TestCase):
         self.assertEqual(meta["packageVersion"]["id"], "1.0.0")
         # What the server says it served, for a later run to compare with.
         self.assertEqual(meta["packageSha"], "s1")
+        # The stub has no status route, so the release is unknown, not guessed.
+        self.assertIn("publisherVersion", meta)
+        self.assertIsNone(meta["publisherVersion"])
         self.assertEqual(StubPublisher.bodies[-1]["versionId"], "1.0.0")
         rows = [json.loads(x) for x in (d / "results.jsonl").read_text().splitlines()]
         self.assertEqual([r["qid"] for r in rows], ["q1", "q2"])

@@ -82,17 +82,30 @@ class Options(unittest.TestCase):
         self.assertLess(opt["usd_per_day"], base["usd_per_day"])
         self.assertEqual(opt["usd_per_day"],
                          round(opt["warehouse_usd_per_day"] + opt["credible_usd_per_day"], 4))
-        # A warehouse table is read on the warehouse; a Credible one at
-        # Credible's rate, when one is given.
+        # A rollup lives in the warehouse whatever table_storage says, so the
+        # lake bills nothing for it.
         self.assertEqual(opt["credible_usd_per_day"], 0.0)
+        self.assertEqual(opt["locations"], {sim.table_name(t): "warehouse"})
         on = {**OBJ, "table_storage": "credible", "credible_usd_per_compute_hour": 3.0}
-        dear, _ = sim.score(ROWS, [t], on, "x")
-        cheap, _ = sim.score(ROWS, [t], {**on, "credible_usd_per_compute_hour": 0.01}, "x")
+        same, _ = sim.score(ROWS, [t], on, "x")
+        self.assertEqual((same["credible_usd_per_day"], same["usd_per_day"]),
+                         (0.0, opt["usd_per_day"]))
+        # A stored copy lives in the lake when table_storage allows it, and is
+        # read and written at the lake's rate.
+        copy = {"kind": "materialized", "source": "order_items", "grain": [], "measures": [],
+                "tier": "estimate", "rows": 1000}
+        dear, _ = sim.score(ROWS, [copy], on, "x")
+        cheap, _ = sim.score(ROWS, [copy], {**on, "credible_usd_per_compute_hour": 0.01}, "x")
         self.assertLess(cheap["credible_usd_per_day"], dear["credible_usd_per_day"])
         self.assertLess(cheap["warehouse_usd_per_day"], opt["warehouse_usd_per_day"])
-        either, _ = sim.score(ROWS, [t], {**on, "table_storage": "either",
-                                          "credible_usd_per_compute_hour": 0.01}, "x")
+        self.assertEqual(cheap["locations"], {"materialized of order_items by -": "lake"})
+        either, _ = sim.score(ROWS, [copy], {**on, "table_storage": "either",
+                                             "credible_usd_per_compute_hour": 0.01}, "x")
         self.assertEqual(either["usd_per_day"], cheap["usd_per_day"])
+        # One option, two tables, two places: each priced where it lives.
+        both, _ = sim.score(ROWS, [t, copy], on, "x")
+        self.assertEqual(sorted(both["locations"].values()), ["lake", "warehouse"])
+        self.assertEqual(sorted(b["location"] for b in both["builds"]), ["lake", "warehouse"])
         self.assertEqual({p["qid"]: p["predicted_ms"] for p in preds}["by_category"], 10.0)
 
     def test_a_limit_makes_an_option_infeasible_and_says_why(self):
@@ -1072,9 +1085,16 @@ class Bytes(unittest.TestCase):
         t = {"kind": "rollup", "source": "order_items", "grain": ["category"],
              "measures": ["total_sales"], "tier": "estimate"}
         opt, _ = sim.score(rows, [t], obj, "x")
-        # "a" is answered by the table; the build reads the source once a week.
+        # "a" is answered by the rollup, which lives in the warehouse: its read
+        # scans the table, whose size nobody counted, so the day's bytes are
+        # unknown, never a free read.
+        self.assertIsNone(opt["warehouse_bytes_per_day"])
+        self.assertEqual(opt["bytes_unreported"], 1)
+        # Counted, each read is billed at least BigQuery's 10 MiB; the build
+        # reads the source once a week.
+        opt, _ = sim.score(rows, [{**t, "rows": 500}], obj, "x")
         self.assertEqual(opt["refreshes_per_day"], 1 / 7)
-        self.assertEqual(opt["warehouse_bytes_per_day"], round(5e9 + 2e9 / 7))
+        self.assertEqual(opt["warehouse_bytes_per_day"], round(10 * 10 * 2 ** 20 + 5e9 + 2e9 / 7))
 
     def test_a_stored_copy_on_credible_prices_its_full_read_its_write_and_its_storage(self):
         rows = [{**row("a", ["category"], ["total_sales"], 100, count=10), "query_cost_bytes": 2e9},

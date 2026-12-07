@@ -75,7 +75,7 @@ def query_row(r: dict[str, Any]) -> dict[str, Any]:
         "bytes_scanned": r.get("scanned_bytes"),
         "row_count": r.get("row_count"),
         "status": r.get("outcome"),
-        "engine": None if tier is None else ("credible" if tier == "storage" else "warehouse"),
+        "engine": rules.ran_on(rules.answered_by_hosted(r), tier),
         "shape_key": r.get("shape_key"),
         "given_names": names(r.get("given_names_json")),
     }

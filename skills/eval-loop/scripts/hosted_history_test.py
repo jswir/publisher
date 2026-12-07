@@ -31,9 +31,15 @@ class Rows(unittest.TestCase):
         self.assertNotEqual(a["execution_id"], b["execution_id"])
         self.assertEqual(a["execution_id"], hh.query_row(ACCESS)["execution_id"])
 
+    def test_a_database_table_ran_in_the_warehouse_and_an_extract_in_the_lake(self):
+        db = hh.query_row({**ACCESS, "served_by_tier": "database"})
+        self.assertEqual((db["served_by"], db["engine"]), ("rollup", "warehouse"))
+        ex = hh.query_row({**ACCESS, "served_by_kind": "extract", "served_by_tier": None})
+        self.assertEqual((ex["served_by"], ex["engine"]), ("extract", "credible"))
+
     def test_a_live_query_reads_live(self):
         r = hh.query_row({**ACCESS, "served_by_kind": None, "served_by_tier": None})
-        self.assertEqual((r["served_by"], r["engine"]), ("live", None))
+        self.assertEqual((r["served_by"], r["engine"]), ("live", "warehouse"))
 
     def test_a_build_starts_its_duration_before_it_ended_and_a_reported_zero_stays_zero(self):
         r = hh.build_row(BUILD)

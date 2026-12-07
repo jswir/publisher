@@ -909,17 +909,39 @@ def table_bytes(t: dict[str, Any], obj: dict[str, Any]) -> float | None:
     return None
 
 
+WAREHOUSE, LAKE = "warehouse", "lake"
+
+
+def table_location(t: dict[str, Any], obj: dict[str, Any]) -> str:
+    """Where one table lives, so it is priced there: `warehouse` (the source's
+    own database, billed by the warehouse's price) or `lake` (the managed
+    DuckLake, billed as compute time and GB stored). A table that says its
+    own `location` keeps it. Otherwise:
+
+    - a rollup lives in the warehouse. Provisional: from docs/extracts.md,
+      not run against a built extract. With extracts, a `#(rollup)`
+      loses its `storage=` (with a warning) and is built in the warehouse;
+    - a stored copy of a source, or a stored answer, lives in the lake when
+      `table_storage` allows it (`credible` or `either`), else in the
+      warehouse."""
+    if t.get("location") in (WAREHOUSE, LAKE):
+        return t["location"]
+    if t.get("kind") == "rollup":
+        return WAREHOUSE
+    return LAKE if obj.get("table_storage") in ("credible", "either") else WAREHOUSE
+
+
 def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
           obj: dict[str, Any], label: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """One option: these tables added. Its predicted time and cost, and per
-    query the predicted time with its band and how it was forecast."""
+    query the predicted time with its band and how it was forecast. Each
+    table is priced where it lives (table_location)."""
     cache_ms = obj.get("cache_ms") or 250.0
     serving = [t for t in tables if t.get("verdict") not in ("live", "refused")]
     stored = {t["source"] for t in serving if t["kind"] == "materialized"}
-    on_credible = obj.get("table_storage") in ("credible", "either")
     preds: list[dict[str, Any]] = []
     before, after, low, high = [], [], [], []
-    saved = credible_read_ms = 0.0
+    saved = lake_read_ms = 0.0
     live: list[dict[str, Any]] = []
     for r in rows:
         count = r.get("count") or 1
@@ -954,20 +976,32 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             new = lo = hi = was
             method = "measured: already answered by a table" if already else "measured live"
         saved += (was - new) * count
-        if hit or already:
-            if on_credible:
-                credible_read_ms += new * count
-            else:
-                live.append({"count": count, "ms": new, "bytes": 0, "cache": 0.0})
+        # Where the query runs: where its table lives, else the warehouse.
+        if already:
+            sb = r.get("served_by") or {}
+            where = (LAKE if rules.ran_on(sb.get("kind"), sb.get("tier"), r.get("served_from")) == rules.LAKE
+                     else WAREHOUSE)
         else:
-            live.append({"count": count, "ms": ms, "bytes": r.get("query_cost_bytes"),
-                         "cache": cache})
+            where = table_location(hit, obj) if hit else WAREHOUSE
+        read_bytes = r.get("query_cost_bytes")
+        if where == LAKE:
+            lake_read_ms += new * count
+            read_bytes = 0
+        elif hit and not already:
+            # A warehouse table's read scans at most the table: its size when
+            # known, else unknown (never 0, which is a cache hit).
+            read_bytes = table_bytes(hit, obj)
+            live.append({"count": count, "ms": new, "bytes": read_bytes, "cache": 0.0})
+        elif already:
+            live.append({"count": count, "ms": new, "bytes": read_bytes, "cache": 0.0})
+        else:
+            live.append({"count": count, "ms": ms, "bytes": read_bytes, "cache": cache})
         before.append((was, count))
         after.append((new, count))
         low.append((lo, count))
         high.append((hi, count))
         preds.append({"option": label, "qid": r["qid"], "source": r.get("source"), "count": count,
-                      "bytes": 0 if (hit or already) else r.get("query_cost_bytes"),
+                      "bytes": read_bytes, "ran_on": where,
                       "cache_hit_rate": cache, "before_ms": round(was, 1),
                       "predicted_ms": round(new, 1), "low_ms": round(lo, 1), "high_ms": round(hi, 1),
                       "method": method, "covered": bool(hit or already),
@@ -997,12 +1031,12 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     # (`source_bytes`); a rollup about the most any one query on its source
     # read; a check's measured bytes beat both.
     builds = []
-    stored_bytes = 0.0
+    stored_bytes = lake_stored = 0.0
     for t in serving:
         on = [r for r in rows if (r.get("shape") or {}).get("sourceName") == t["source"]]
         ms = max((r["median_ms"] for r in on), default=0.0) * (obj.get("build_factor") or 1.0)
-        # Only the bytes a query reported: a null is "not reported" (a proxy
-        # to a host reports none), and then this guess is unknown, not 0.
+        # Only the bytes a query reported: a null is "not reported" (say, a
+        # host too old to report them), and then this guess is unknown, not 0.
         most = max((r["query_cost_bytes"] for r in on
                     if isinstance(r.get("query_cost_bytes"), (int, float))), default=None)
         full = (obj.get("source_bytes") or {}).get(t["source"]) if t["kind"] == "materialized" else None
@@ -1014,21 +1048,23 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         builds.append({"ms": t["build_ms"] if t.get("build_ms") is not None else ms,
                        "bytes": measured if measured is not None else (full or most),
                        "table": table_name(t), "kind": t["kind"], "source": t["source"],
-                       "grain": ",".join(t.get("grain") or [])})
-        stored_bytes += table_bytes(t, obj) or 0.0
+                       "grain": ",".join(t.get("grain") or []),
+                       "location": table_location(t, obj)})
+        size = table_bytes(t, obj) or 0.0
+        stored_bytes += size
+        lake_stored += size if table_location(t, obj) == LAKE else 0.0
     build = sum(b["ms"] for b in builds)
     stale = obj["max_staleness_hours"]
     # Builds a day to keep the data within max_staleness_hours: whole builds
     # when the limit is under a day, a fraction (one a week is 1/7) above it.
     per_day = (math.ceil(24 / stale) if stale < 24 else 24 / stale) if stale else 24
     build_day = round(build * per_day, 1)
+    # The lake writes each table it stores for as long as its build runs, and
+    # answers from it; the warehouse runs every build's query either way.
+    lake_build_day = round(sum(b["ms"] for b in builds if b["location"] == LAKE) * per_day, 1)
     wh_usd, wh_how = costmodel.warehouse_usd(obj, live, builds, per_day)
-    # Credible writes a table it stores for as long as the build runs, and
-    # answers from it; the warehouse runs the build's query either way.
-    cr_compute, cr_storage = costmodel.credible_usd(
-        obj, credible_read_ms, build_day if on_credible else 0.0,
-        stored_bytes if on_credible else 0.0)
-    wh_storage = 0.0 if on_credible else stored_bytes / 1e9 * (obj.get("usd_per_gb_month") or 0) / 30
+    cr_compute, cr_storage = costmodel.credible_usd(obj, lake_read_ms, lake_build_day, lake_stored)
+    wh_storage = (stored_bytes - lake_stored) / 1e9 * (obj.get("usd_per_gb_month") or 0) / 30
     usd = None if wh_usd is None else round(wh_usd + cr_compute + cr_storage + wh_storage, 4)
     # Bytes a day, None when any query or build it adds up did not report
     # its bytes: a sum missing some would read as the whole. Then
@@ -1070,6 +1106,8 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         "measures": "; ".join(",".join(t.get("measures") or []) for t in tables if t["kind"] == "rollup"),
         "tier": ",".join(sorted({t.get("tier") or "hand" for t in tables})) or "baseline",
         "tables": tables,
+        # Where each table lives, so it is priced there (table_location).
+        "locations": {table_name(t): table_location(t, obj) for t in tables},
         "builds": builds,
         "covered": sum(1 for p in preds if p["covered"]),
         "objective_before": objective_value(before),
@@ -1103,7 +1141,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                         else round(sum(b["bytes"] for b in builds))),
         "bytes_unreported": bytes_unreported,
         "build_usd_per_day": None if build_only is None else round(
-            build_only + (costmodel.credible_usd(obj, 0, build_day, 0)[0] if on_credible else 0), 4),
+            build_only + costmodel.credible_usd(obj, 0, lake_build_day, 0)[0], 4),
         "storage_usd_per_day": round(cr_storage + wh_storage, 4) if stored_bytes else None,
         "stored_bytes": round(stored_bytes) if stored_bytes else None,
         "staleness_hours": round(24 / per_day, 2),
@@ -1628,14 +1666,12 @@ def history_rows(sim: dict[str, Any], package: str | None, at: str,
     <simulation>:<option>. The history model reads them with the same
     measures as what happened, so a forecast and its outcome compare in one
     query, and every existing view still reads only `actual` rows."""
-    on_credible = sim["objective"].get("table_storage") in ("credible", "either")
     queries, builds = [], []
     for o in sim["options"]:
         if options is not None and o["option"] not in options:
             continue
         scenario = f"{sim['label']}:{o['option']}"
         for p in (p for p in sim["predictions"] if p["option"] == o["option"]):
-            table = p.get("answered_by") not in (rules.LIVE, None)
             for i in range(int(p.get("count") or 1)):
                 queries.append({
                     "execution_id": f"pred|{scenario}|{p['qid']}|{i}", "at": at,
@@ -1644,7 +1680,8 @@ def history_rows(sim: dict[str, Any], package: str | None, at: str,
                     "duration_ms": p["predicted_ms"], "low_ms": p.get("low_ms"),
                     "high_ms": p.get("high_ms"),
                     "bytes_scanned": p.get("bytes"), "status": "ok",
-                    "engine": "credible" if table and on_credible else "warehouse",
+                    # Where the query ran: where its table lives.
+                    "engine": rules.LAKE if p.get("ran_on") == LAKE else rules.WAREHOUSE,
                     "shape_key": p["qid"], "scenario": scenario})
         per_day = o.get("refreshes_per_day") or 0
         for b in o.get("builds") or []:
@@ -1654,7 +1691,7 @@ def history_rows(sim: dict[str, Any], package: str | None, at: str,
                     "table_id": b["table"], "source": b["source"], "kind": b["kind"],
                     "grain": b["grain"], "started_at": at, "build_ms": b["ms"],
                     "bytes_scanned": b["bytes"], "status": "ok",
-                    "storage_destination": "credible" if on_credible else None,
+                    "storage_destination": rules.LAKE if b.get("location") == LAKE else None,
                     "scenario": scenario})
     return queries, builds
 
@@ -1867,11 +1904,13 @@ def assumptions(obj: dict[str, Any], tier: str) -> list[str]:
         *([f"calibrated from {obj['calibratedFrom']}: table_read_ms and build_factor = "
            f"{obj.get('build_factor', 1):g} are what that check measured"]
           if obj.get("calibratedFrom") else []),
-        (f"table_storage is {obj.get('table_storage') or 'warehouse'}: "
-         + ("table reads and builds run on the warehouse"
+        (f"table_storage is {obj.get('table_storage') or 'warehouse'}: each table is priced where it "
+         "lives. A rollup lives in the warehouse (provisional: with extracts, a rollup's storage= is "
+         "dropped). "
+         + ("A stored copy lives in the warehouse too"
             if obj.get("table_storage") in (None, "warehouse") else
-            "live queries and builds run on the warehouse; Credible answers from its tables and "
-            "writes them for the whole build, at "
+            "A stored copy lives in the lake: live queries and every build's query run on the "
+            "warehouse, and the lake answers from the copy and writes it for the whole build, at "
             + (f"credible_usd_per_compute_hour = {obj['credible_usd_per_compute_hour']:g}"
                if obj.get("credible_usd_per_compute_hour")
                else "no price (credible_usd_per_compute_hour is unset, so $0)"))),

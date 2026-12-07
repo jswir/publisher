@@ -221,7 +221,7 @@ RUN_REQUIRED = {"runId", "target", "answererModel", "phase", "started"}
 RUN_RECOMMENDED = {"judgeModel", "judgeVersion", "datasetVersion", "modelSha",
                    "skillsVersion", "answererManifest"}
 RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
-                "modelGitSha", "modelDir", "mcpUrl", "publisher", "predictionsReExecuted",
+                "modelGitSha", "modelDir", "mcpUrl", "publisher", "publisherVersion", "predictionsReExecuted",
                 # The eval.toml the servers and names were read from, and what
                 # it said, so a run shows where its settings came from.
                 "evalConfig",

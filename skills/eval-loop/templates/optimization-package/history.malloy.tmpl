@@ -145,7 +145,7 @@ source: prices is duckdb.sql("""
   select * from {{read:price_card}}
 """)
 
-#(doc) One query run in production by an agent, a data app or the API: its time, what served it, where it ran, and what it cost there. `engine` is where it ran: `warehouse` (live, or a table kept in the warehouse) or `credible` (a table in Credible's storage); when the log does not say, a live query ran on the warehouse and a table read on Credible. `live_usd` estimates what the same query would have cost run live on the warehouse: its own cost when it ran live, otherwise the median live time of the same query text (or of its source) at the warehouse price.
+#(doc) One query run in production by an agent, a data app or the API: its time, what served it, where it ran, and what it cost there. `engine` is where it ran, read from the tier that answered: `warehouse` (live, a rollup, or any other table kept in the warehouse) or `credible` (the lake: an extract, or a `storage=` table on an older server). When the log does not say, an extract ran in the lake and anything else on the warehouse. `live_usd` estimates what the same query would have cost run live on the warehouse: its own cost when it ran live, otherwise the median live time of the same query text (or of its source) at the warehouse price.
 source: queries is duckdb.sql("""
   with q as (
     select * replace (coalesce(nullif(scenario, ''), 'actual') as scenario),

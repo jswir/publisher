@@ -53,6 +53,32 @@ def kind(row: dict[str, Any]) -> str | None:
     return sb.get("kind") if isinstance(sb, dict) else (sb or None)
 
 
+# Where a query ran, in the spelling of the history tables' `engine` column.
+# `warehouse` is the source's own database: a live query, or a table built
+# there (a rollup, a persisted view, a database copy). LAKE is the managed
+# DuckLake: an extract, or a `storage=` table on a server older than
+# extracts. Its value is the column's existing spelling, kept so stored rows
+# and the price card read the same.
+WAREHOUSE = "warehouse"
+LAKE = "credible"
+# The tiers a path report or `servedFrom` names for the lake: `extract`
+# today, `storage` on an older server.
+LAKE_TIERS = ("extract", "storage")
+
+
+def ran_on(served_kind: str | None, tier: str | None = None,
+           served_from: list[str] | tuple[str, ...] | str | None = None) -> str | None:
+    """Where a query ran: WAREHOUSE or LAKE, read from the tier that answered
+    it, never from whether a table did. A rollup or a database copy answers
+    in the warehouse. None when what answered is unknown."""
+    froms = [served_from] if isinstance(served_from, str) else list(served_from or [])
+    if served_kind == "extract" or tier in LAKE_TIERS or any(f in LAKE_TIERS for f in froms):
+        return LAKE
+    if served_kind is None:
+        return None
+    return WAREHOUSE
+
+
 def percentile(xs: list[float | None], p: float) -> float | None:
     """The p-th percentile (0..1) by linear interpolation between the two
     nearest values; None values are ignored; None for no values."""

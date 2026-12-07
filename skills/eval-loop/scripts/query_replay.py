@@ -482,6 +482,11 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
         # Every call's bytes: a cold replay reads the same bytes on each call,
         # so a spread here means the query is not what was timed.
         cost_bytes_calls=[c.get("queryCostBytes") for c in timed],
+        # Each timed call's id, in the same order. On BigQuery it is the job's
+        # `query_id` label, so a reconcile can find the jobs these bytes came
+        # from. The warm-up's id is apart: its bytes are not in the timing.
+        correlation_ids=[c.get("queryCorrelationId") for c in timed],
+        warmup_correlation_id=calls[0].get("queryCorrelationId"),
         rows_sha=rows_sha(calls[-1]["rows"]),
         n_rows=len(calls[-1]["rows"]),
         # Different rows from the same query on the same model: the query is
@@ -678,7 +683,10 @@ def summarize(rows: list[dict[str, Any]], budget_ms: int | None) -> dict[str, An
         if ok else None,
         "budget_ms": budget_ms,
         "slow": sorted(r["qid"] for r in ok if r.get("slow")),
-        "served_from_storage": sum(1 for r in ok if "storage" in r["served_from"]),
+        # Queries the lake answered: an extract, or a storage= table on an
+        # older server. A table in the warehouse is in `answered_by`.
+        "served_from_storage": sum(1 for r in ok
+                                   if any(f in rules.LAKE_TIERS for f in r["served_from"])),
         # From the path report. `unknown` is a server with no path report.
         "answered_by": {k or "unknown": kinds.count(k) for k in sorted(set(kinds), key=str)},
         "live_fallback": sorted(r["qid"] for r in ok if "live_fallback" in r["served_from"]),
@@ -699,7 +707,7 @@ def summarize(rows: list[dict[str, Any]], budget_ms: int | None) -> dict[str, An
         "cached_every_call": sorted(r["qid"] for r in ok if r.get("result_cache") == "every call"),
         "timed_first_call": sum(1 for r in ok if r.get("result_cache") == "repeats"),
         # Bytes read, over the queries whose bytes the server reported. A
-        # null is "not reported", never 0: a proxy to a host reports none.
+        # null is "not reported", never 0: a host older than 0.18.12 behind a proxy reports none.
         # None when no query reported any, and `cost_bytes_unreported`
         # counts the queries left out, so a partial sum is never the whole.
         "cost_bytes": bytes_total(ok, weighted=False),
@@ -1143,7 +1151,10 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         "workloadSha": hashlib.sha256(pathlib.Path(a.queries).read_bytes()).hexdigest()
         if a.queries and pathlib.Path(a.queries).is_file() else None,
         "environment": a.environment, "package": a.package, "modelPath": default_model,
-        "asOf": getattr(a, "as_of", None), "publisher": a.publisher, "repeats": a.repeats, "cold": getattr(a, "cold", False) is True, "budgetMs": a.budget_ms,
+        "asOf": getattr(a, "as_of", None), "publisher": a.publisher,
+        # The release that answered: a null byte count from an older server
+        # (or a host behind a proxy running one) is traced to it here.
+        "publisherVersion": publisher_rest.server_version(a.publisher), "repeats": a.repeats, "cold": getattr(a, "cold", False) is True, "budgetMs": a.budget_ms,
         "latencyBand": a.band, "materialization": mat,
         "materializationMode": summary["materialization_mode"],
         "harnessVersion": ledger.skills_git_sha(),

@@ -26,9 +26,13 @@ from __future__ import annotations
 
 import csv
 import pathlib
+import sys
 from typing import Any
 
 HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import rules  # noqa: E402
 TEMPLATE = HERE.parent / "templates" / "optimization-package"
 
 # The one definition of every table: its key, its timestamp column, and its
@@ -149,7 +153,7 @@ REBUILT_TYPES: dict[str, dict[str, str]] = {
         "query": "VARCHAR", "median_ms": "DOUBLE", "min_ms": "DOUBLE", "max_ms": "DOUBLE",
         "query_cost_bytes": "BIGINT", "n_rows": "BIGINT", "count": "INTEGER", "error": "VARCHAR",
         "answered_by": "VARCHAR", "table_id": "VARCHAR", "skipped": "VARCHAR",
-        "measures": "VARCHAR",},
+        "measures": "VARCHAR", "engine": "VARCHAR",},
     "options": {
         "simulation": "VARCHAR", "made_at": "TIMESTAMP", "option": "VARCHAR",
         "setpoints": "VARCHAR", "how_found": "VARCHAR", "kind": "VARCHAR", "tables": "VARCHAR",
@@ -201,11 +205,13 @@ def render(text: str) -> str:
     each `{{usd:<ran_on>|<ms>|<bytes>}}` by the cost of one query: the
     pricing rule of costmodel.query_usd, as SQL."""
     import costmodel
-    # Where a query ran, when the log does not say: live on the warehouse, a
-    # table read on Credible.
+    # Where a query ran, when the log does not say: an extract on the lake,
+    # anything else (live, a rollup, a database copy) on the warehouse. Whether
+    # a table answered says nothing about where that table lives
+    # (rules.ran_on is the same rule in Python).
     text = text.replace("{{ran_on}}", (
-        "coalesce(nullif(engine, ''), case when served_by is null or served_by in ('', 'live') "
-        "then 'warehouse' else 'credible' end)"))
+        f"coalesce(nullif(engine, ''), case when served_by = 'extract' then '{rules.LAKE}' "
+        f"else '{rules.WAREHOUSE}' end)"))
     text = USD_PLACEHOLDER.sub(
         lambda m: costmodel.query_usd_sql(*(g.strip() for g in m.groups())), text)
     def one(m: Any) -> str:

@@ -29,6 +29,7 @@ sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 sys.path.insert(0, str(HERE))
 
 import config  # noqa: E402
+import rules  # noqa: E402
 import run_index  # noqa: E402
 import export_run  # noqa: E402
 import score_retrieval  # noqa: E402
@@ -272,7 +273,10 @@ def timing_rows(path: pathlib.Path, meta: dict[str, Any]) -> list[dict[str, Any]
                     "skipped": "; ".join(sorted({f"{k.get('reason')}: {k.get('detail') or ''}".strip(": ")
                                                 for k in x.get("skipped") or []})) or None,
                     "measures": ", ".join(shape.get("measures") or []) or None,
-                    "count": x.get("count") or 1})
+                    "count": x.get("count") or 1,
+                    # Where it ran, from the tier that answered: a rollup is
+                    # in the warehouse, an extract in the lake.
+                    "engine": rules.ran_on(sb.get("kind"), sb.get("tier"), x.get("served_from"))})
     return out
 
 

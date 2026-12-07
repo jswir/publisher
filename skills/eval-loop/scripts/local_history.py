@@ -78,7 +78,7 @@ def query_row(record: dict[str, Any], at: str, rid: str | None = None) -> dict[s
         "bytes_scanned": record.get("scannedBytes"),
         "row_count": record.get("rowCount"),
         "status": record.get("outcome"),
-        "engine": None if sb.get("tier") is None else ("credible" if sb["tier"] == "storage" else "warehouse"),
+        "engine": rules.ran_on(rules.answered_by_record(record), sb.get("tier")),
         "shape_key": shape.get("key"),
         "given_names": ",".join(sorted(record.get("givenNames") or [])) or None,
     }

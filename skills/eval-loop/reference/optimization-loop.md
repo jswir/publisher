@@ -346,25 +346,7 @@ baseline replay, build it on a draft, replay that, and compare
 (`--check <sim> --against <replay> --option <name>`). The check says how many
 table reads landed warm inside their band, and lists the rest.
 
-**What a day costs.** `[performance] warehouse_billing` says how the source
-warehouse bills, and `simulate` prices each option to match:
-
-| Billing | Warehouses | What it costs | Set |
-|---|---|---|---|
-| `bytes` | BigQuery on demand | Bytes scanned, at least 10 MiB a query; a cached run is free; a query that reports no bytes is priced at $0 and counted in the price note | `usd_per_tib_scanned` (6.25), `min_bytes_per_query`. `usd_per_tb_scanned` is per 10^12 bytes; set one, not both |
-| `time` | BigQuery editions, MotherDuck Pulse | Seconds each query and build runs | `usd_per_compute_hour` |
-| `uptime` | Snowflake, Databricks SQL, a MotherDuck instance | Seconds the warehouse runs: each resume bills at least a minute, and it stays up until it suspends | `usd_per_compute_hour` (credits an hour times the credit price), `auto_suspend_seconds`, `min_resume_seconds`, `active_hours_per_day` |
-| `fixed` | Postgres, MySQL, SQL Server, self-hosted Trino | Nothing a query; report the load it takes off, in ms | nothing |
-
-On a warehouse billed by `uptime`, a table saves money only when it lets the
-warehouse stay suspended: moving one query out of a busy hour saves nothing,
-and moving the only query in an idle hour saves the whole wake-up. An
-always-on warehouse saves nothing until someone shrinks it. Credible bills
-`credible_usd_per_compute_hour` while it answers from or writes a table it
-stores, and `credible_usd_per_gb_month` for storage; a query the warehouse
-answers costs nothing on Credible. `cache_hit_rate = { dashboard = 0.2 }`
-says what share of a tag's runs the warehouse's result cache answers: free,
-in `cache_ms`.
+**What a day costs**, and where each table is priced: `reference/cost-model.md`.
 
 **The goal and its limits.** By default (`objective = "latency"`) the goal is
 each query's latency: the share of runs over `slow_query_ms`, then the p95,
@@ -425,15 +407,7 @@ cred add table history <optimization package>/export-history/*.csv --replace
 cd <optimization package>-hosted && cred publish
 ```
 
-**What Credible saved.** `prod_queries.engine` says where a query ran
-(`warehouse` or `credible`; empty means live ran on the warehouse and a table
-read on Credible). The history model prices each where it ran
-(`usd_per_compute_hour` or `usd_per_tib_scanned` with `bytes_scanned` on the
-warehouse, `credible_usd_per_compute_hour` on Credible) and estimates what each
-table-served query would have cost live, from the same query's live runs or
-its source's. Saved is that live cost, less what serving cost, less the
-warehouse cost of the builds and the cost of storing the tables
-(`credible_usd_per_gb_month`). `simulate` prices an option the same way.
+**What the tables saved** is in `reference/cost-model.md` too.
 
 What the host's log skill must write, learned on real logs:
 

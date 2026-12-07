@@ -49,6 +49,21 @@ class Passed(unittest.TestCase):
             self.assertIsNone(flip_table.passed(v))
 
 
+class RanOn(unittest.TestCase):
+    def test_where_a_query_ran_is_the_tier_that_answered_not_whether_a_table_did(self):
+        # A rollup and a database copy are tables in the warehouse.
+        self.assertEqual(rules.ran_on("rollup"), rules.WAREHOUSE)
+        self.assertEqual(rules.ran_on("materialized", "database", ["database"]), rules.WAREHOUSE)
+        self.assertEqual(rules.ran_on("live"), rules.WAREHOUSE)
+        # An extract, or an older server's storage= table, is in the lake.
+        self.assertEqual(rules.ran_on("extract"), rules.LAKE)
+        self.assertEqual(rules.ran_on("materialized", "storage"), rules.LAKE)
+        self.assertEqual(rules.ran_on("rollup", None, ["extract"]), rules.LAKE)
+        self.assertEqual(rules.ran_on("materialized", None, "storage"), rules.LAKE)
+        # Unknown stays unknown.
+        self.assertIsNone(rules.ran_on(None))
+
+
 class UnknownIsNotLive(unittest.TestCase):
     def test_simulate_leaves_out_a_query_with_no_answerer(self):
         import json, tempfile, contextlib, io

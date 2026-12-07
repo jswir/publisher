@@ -164,15 +164,18 @@ def timed_query(base: str, environment: str, package: str, model: str,
     """Run a Malloy query and keep what the server says about how it ran. Never raises.
 
     `{"rows", "error", "executionTimeMs", "servedFrom", "queryCostBytes",
-    "path", "roundTripMs"}`. `executionTimeMs` is the server's own figure:
+    "path", "queryCorrelationId", "roundTripMs"}`. `executionTimeMs` is the server's own figure:
     compile, authorize, routing and the warehouse round trip, without
     serialization or transport. `roundTripMs` is what this caller waited, so it
     reads higher. `path` is the server's path report (0.13 and later): which
     table answered (`servedBy`, kind `live` for none), each table it passed
     over and why (`considered`), and the query's shape (`query`: source,
     grouped-by and filtered-by fields, measures). It is the only per-query
-    proof that a table answered; `servedFrom` names only the tier (`storage`,
-    `database`, `live_fallback`), and is null on an older server.
+    proof that a table answered; `servedFrom` names only the tier (`database`,
+    `extract`, `live_fallback`; `storage` on an older server), and is null
+    for a live answer. `queryCorrelationId` is the id Publisher gives the
+    query; on BigQuery it is the job's `query_id` label, which ties the call
+    to its job in INFORMATION_SCHEMA.JOBS.
 
     `version` pins a published package version (`versionId` on the request),
     which REST can do and the MCP tools cannot.
@@ -188,7 +191,7 @@ def timed_query(base: str, environment: str, package: str, model: str,
         headers={"Content-Type": "application/json", **auth_headers()})
     out: dict[str, Any] = {"rows": [], "error": None, "executionTimeMs": None,
                            "servedFrom": None, "queryCostBytes": None, "path": None,
-                           "roundTripMs": None}
+                           "queryCorrelationId": None, "roundTripMs": None}
     t0 = time.perf_counter()
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -205,9 +208,21 @@ def timed_query(base: str, environment: str, package: str, model: str,
     except (ValueError, TypeError) as exc:
         out["error"] = f"unreadable result: {exc}"[:300]
     if isinstance(payload, dict):
-        for k in ("executionTimeMs", "servedFrom", "queryCostBytes", "path"):
+        for k in ("executionTimeMs", "servedFrom", "queryCostBytes", "path", "queryCorrelationId"):
             out[k] = payload.get(k)
     return out
+
+
+def server_version(base: str) -> str | None:
+    """The Publisher release answering at `base`, from `GET /api/v0/status`.
+    None when the server does not say or cannot be reached. Never raises.
+    Kept beside a replay so a byte count the server left null can be traced
+    to a server too old to report it."""
+    try:
+        v = get_json(base, "api/v0/status").get("version")
+    except Exception:                                   # noqa: BLE001
+        return None
+    return v if isinstance(v, str) else None
 
 
 def materialization_state(base: str, environment: str, package: str,

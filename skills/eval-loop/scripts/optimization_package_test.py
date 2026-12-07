@@ -15,6 +15,7 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import optimization_package as op  # noqa: E402
+import rules  # noqa: E402
 
 READ = re.compile(r"read_csv\('data/(\w+)\.csv'[^)]*?columns\s*=\s*\{(.*?)\}\)", re.S)
 
@@ -69,7 +70,9 @@ class PricingParity(unittest.TestCase):
         self.assertEqual(got.returncode, 0, got.stderr)
         by = {r["execution_id"]: r for r in json.loads(got.stdout)}
         for r in rows:
-            ran_on = "warehouse" if r["served_by"] in ("", "live") else "credible"
+            # Where it ran is the tier that answered: an extract on the lake,
+            # a rollup (a table in the warehouse) on the warehouse.
+            ran_on = rules.ran_on(r["served_by"] or "live")
             want = costmodel.query_usd(ran_on, float(r["duration_ms"]),
                                        None if r["bytes_scanned"] == "" else float(r["bytes_scanned"]), prices)
             with self.subTest(row=r["execution_id"]):
@@ -90,6 +93,8 @@ class PricingParity(unittest.TestCase):
          "bytes_scanned": "", "shape_key": "k3", "source": "s"},
         {"execution_id": "table", "at": "2026-11-29 10:00:00", "served_by": "rollup", "duration_ms": "40",
          "bytes_scanned": "", "shape_key": "k2", "source": "s"},
+        {"execution_id": "extract", "at": "2026-11-29 10:00:00", "served_by": "extract", "duration_ms": "40",
+         "bytes_scanned": "", "shape_key": "k2", "source": "s"},
     ]
 
     def test_bigquery_by_bytes(self):
@@ -97,6 +102,10 @@ class PricingParity(unittest.TestCase):
         self.assertAlmostEqual(by["big"]["serve_usd"], 6.25)
         # A query a table answered costs, live, what its own shape scanned live.
         self.assertAlmostEqual(by["table"]["live_usd"], by["small"]["serve_usd"])
+        # A rollup is in the warehouse: its unreported bytes leave its cost
+        # unknown, not priced as lake time. An extract is lake time.
+        self.assertIsNone(by["table"]["serve_usd"])
+        self.assertAlmostEqual(by["extract"]["serve_usd"], 40 / 3.6e6 * 2.4)
 
     def test_a_warehouse_billed_by_time(self):
         self.price({"usd_per_compute_hour": 3.6, "credible_usd_per_compute_hour": 2.4}, self.ROWS)
@@ -159,11 +168,11 @@ class Scenarios(unittest.TestCase):
                   [dict(live, execution_id="a1"), dict(live, execution_id="a2")])
         sim = {"label": "sim-1", "objective": {"table_storage": "credible"},
                "options": [{"option": "A", "refreshes_per_day": 1,
-                            "builds": [{"table": "t1", "kind": "rollup", "source": "s", "grain": "g",
-                                        "ms": 1000, "bytes": 2 ** 40}]}],
+                            "builds": [{"table": "t1", "kind": "materialized", "source": "s", "grain": "",
+                                        "ms": 1000, "bytes": 2 ** 40, "location": "lake"}]}],
                "predictions": [{"option": "A", "qid": "q1", "source": "s", "count": 2, "bytes": 0,
                                 "predicted_ms": 50, "low_ms": 40, "high_ms": 80,
-                                "answered_by": "rollup", "table": "t1"}]}
+                                "answered_by": "materialized", "table": "t1", "ran_on": "lake"}]}
         q, b = simulate.history_rows(sim, "pkg", "2026-11-29 00:00:00")
         self.assertEqual([r["scenario"] for r in q + b], ["sim-1:A"] * 3)
         op.append(data / "prod_queries.csv", op.APPENDED["prod_queries"][2], q)
@@ -179,8 +188,8 @@ class Scenarios(unittest.TestCase):
         self.assertAlmostEqual(a["total_usd"], 12.5)
         self.assertEqual((f["query_count"], f["serve_seconds"], f["serve_seconds_high"]), (2, 0.1, 0.16))
         self.assertEqual((f["table_share"], f["build_count"]), (1.0, 1))
-        # Two table reads on Credible plus one build: 1 TiB scanned on the
-        # warehouse and its second on Credible.
+        # Two reads of a copy in the lake plus one build: 1 TiB scanned on
+        # the warehouse and its second of writing in the lake.
         self.assertAlmostEqual(f["build_usd"], 6.25 + 1.0 / 3600 * 3.6)
         self.assertAlmostEqual(f["total_usd"], f["build_usd"] + 2 * 0.05 / 3600 * 3.6)
 

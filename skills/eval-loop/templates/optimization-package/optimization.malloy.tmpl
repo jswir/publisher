@@ -296,7 +296,7 @@ source: timings is duckdb.sql("""
   with t as (
     select * exclude ("count"), coalesce("count", 1) as runs_a_day,
            {{ran_on}} as ran_on
-    from (select *, null as engine, answered_by as served_by from {{read:timings}})),
+    from (select *, answered_by as served_by from {{read:timings}})),
   w as (
     select run_id, md5(string_agg(qid, ',' order by qid)) as workload, count(*) as workload_size,
            count(*) = max(count(*)) over () as main_workload

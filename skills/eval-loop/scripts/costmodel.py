@@ -153,7 +153,7 @@ def warehouse_usd(obj: dict[str, Any], live: list[dict[str, Any]],
         unpriced = (sum(1 for q in live if q["bytes"] is None),
                     sum(1 for t in builds if t["bytes"] is None))
         if any(unpriced):
-            # A null is "not reported" (a proxy to a host reports no bytes),
+            # A null is "not reported" (a host older than 0.18.12 behind a proxy reports none),
             # never 0: a bill by bytes missing some of them is not known.
             return None, (f"billed by bytes at {unit}, and {unpriced[0]} queries and {unpriced[1]} "
                           f"builds report no bytes, so the cost is not known")
