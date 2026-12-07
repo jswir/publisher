@@ -385,7 +385,6 @@ def source_distinct_needs(repo: pathlib.Path | None) -> dict[str, dict[str, set[
     """distinct_needs for each source, from its own measures."""
     return {s: needs_of({n: e.split("\n")[0] for n, e in d.items()})
             for s, d in source_measure_defs(repo).items()}
-TAGGED_SOURCE = re.compile(r"((?:^[ \t]*#[^\n]*\n)+)[ \t]*source:\s*(\w+)\s+is\b", re.M)
 ROLLUP_TAG = re.compile(r"#\(rollup\)[^\n]*?grain\s*=\s*\[([^\]]*)\]")
 
 
@@ -400,12 +399,11 @@ def declared_tables(repo: pathlib.Path | None) -> dict[str, Any]:
     if not repo or not repo.is_dir():
         return out
     for f in config.malloy_files(repo):
+        for a in rules.table_annotations(f.read_text()):
+            if a["on"] == "source" and a["tag"] in ("#(materialize)", "#@ persist"):
+                st = re.search(r"""storage\s*=\s*["']?([\w.-]+)""", a["tags"])
+                out["materialized"][a["name"]] = st.group(1) if st else ""
         text = re.sub(r"//[^\n]*", "", f.read_text())
-        for m in TAGGED_SOURCE.finditer(text):
-            tags = m.group(1)
-            if re.search(r"#\(materialize\b|#@\s*persist\b", tags):
-                st = re.search(r"""storage\s*=\s*["']?([\w.-]+)""", tags)
-                out["materialized"][m.group(2)] = st.group(1) if st else ""
         sources = [(m.start(), m.group(1)) for m in SOURCE_DEF.finditer(text)]
         for m in ROLLUP_TAG.finditer(text):
             src = next((n for at, n in reversed(sources) if at < m.start()), None)
@@ -413,6 +411,13 @@ def declared_tables(repo: pathlib.Path | None) -> dict[str, Any]:
             if src and (src, tuple(grain)) not in out["rollups"]:
                 out["rollups"].append((src, tuple(grain)))
     return out
+
+
+def model_text(repo: pathlib.Path | None) -> str:
+    """Every .malloy file of a package, as one text, for rules.check_annotations."""
+    if not repo or not repo.is_dir():
+        return ""
+    return "\n".join(f.read_text() for f in config.malloy_files(repo))
 
 
 def model_extends(repo: pathlib.Path | None) -> dict[str, str]:
@@ -735,11 +740,16 @@ def with_version(location: pathlib.Path) -> pathlib.Path:
     return copy
 
 
-def dry_run_tables(base: str, environment: str, name: str,
-                   location: pathlib.Path) -> tuple[list[dict[str, Any]], list[str]]:
+# Dry-run warnings that say an annotation is an old form the server rewrote:
+# the server's word on it, beside the text check in rules.check_annotations.
+OLD_FORM_WARNINGS = ("storage-rewritten", "deprecated-preaggregate-annotation")
+
+
+def dry_run_tables(base: str, environment: str, name: str, location: pathlib.Path
+                   ) -> tuple[list[dict[str, Any]], list[str], list[str]]:
     """The tables an edited package would build, from a dry-run publish: each
     with its grain, measures and serve verdict. Nothing is built. Returns
-    (tables, the package's error warnings)."""
+    (tables, the package's error warnings, its OLD_FORM_WARNINGS)."""
     location = with_version(location)
     url = f"{base.rstrip('/')}/api/v0/environments/{environment}/packages?dryRun=true"
     req = urllib.request.Request(url, data=json.dumps({"name": name, "location": str(location)}).encode(),
@@ -753,7 +763,7 @@ def dry_run_tables(base: str, environment: str, name: str,
         body = e.read().decode()[:600]
         return [{"name": str(location.name), "kind": "refused", "source": "(package)",
                  "grain": [], "measures": [], "tier": "dry-run", "verdict": "refused",
-                 "verdict_message": f"the package does not load (HTTP {e.code}): {body}"}], []
+                 "verdict_message": f"the package does not load (HTTP {e.code}): {body}"}], [], []
     verdicts = {v.get("sourceName"): v for v in d.get("serveVerdicts") or []}
     tables = []
     plan = d.get("buildPlan") or {}
@@ -787,8 +797,12 @@ def dry_run_tables(base: str, environment: str, name: str,
                        "verdict_message": f"{str(name).split('@')[0]} is refused"
                                           + (f" ({reason})" if reason else "") + f": {said}"})
     apply_summary(tables, d.get("materializationSummary"))
-    errors = [w.get("message") for w in d.get("warnings") or [] if w.get("severity") == "error"]
-    return tables, errors
+    warnings = d.get("warnings") or []
+    errors = [w.get("message") for w in warnings if w.get("severity") == "error"]
+    old = [w.get("message") for w in warnings if w.get("severity") != "error"
+           and (w.get("code") in OLD_FORM_WARNINGS
+                or any(f"[{c}]" in str(w.get("message")) for c in OLD_FORM_WARNINGS))]
+    return tables, errors, old
 
 
 NUMBER = re.compile(r"-?\d[\d,]*(?:\.\d+)?(?:[eE][+-]?\d+)?")
@@ -1869,6 +1883,10 @@ def report(sim: dict[str, Any]) -> str:
                      f"tableName), or dry-run the build SQL, and set source_bytes = {{ {src} = <bytes> }}")
     for t in sim.get("predicted_refusals") or []:
         lines.append(f"predicted refusal ({t['code']}): {t['why']}")
+    for w in sim.get("oldFormWarnings") or []:
+        lines.append(f"dry run warns: {w}")
+    for w in sim.get("legacyAnnotations") or []:
+        lines.append(f"old form, already in the model: {w}")
     lines += dry_run_lines(sim.get("dry_run_bytes"))
     for src, b in (sim.get("gate_blocked") or {}).items():
         lines.append(f"{rules.STRING_GATE_SAYS}: {src} ({b['reason']} on {', '.join(map(str, b['qids'][:5]))}"
@@ -2304,6 +2322,18 @@ def main(argv: list[str] | None = None) -> int:
               "set it to read which cannot (distinct counts, averages)", file=sys.stderr)
     classify_rows(rows, pathlib.Path(repo) if repo else None, obj)
     errors: list[str] = []
+    old_forms: list[str] = []
+    legacy: list[str] = []
+    if a.candidate:
+        # The edit is the candidate against the model it was copied from.
+        # An annotation it adds that is never allowed stops here; one the
+        # model already had is reported, not refused.
+        checked = rules.check_annotations(model_text(pathlib.Path(repo) if repo else None),
+                                          model_text(a.candidate))
+        if checked["refused"]:
+            raise SystemExit(f"Invalid --candidate {a.candidate}: " + " ".join(checked["refused"])
+                             + " (an annotation is added when [model] repo does not hold it)")
+        legacy = checked["legacy"]
     if a.candidate and not local_server(cfg.model_publisher()):
         raise SystemExit(
             f"--candidate dry-runs a publish of the directory by its path, which only a server on "
@@ -2312,8 +2342,9 @@ def main(argv: list[str] | None = None) -> int:
             f"build, and replay it with --package or --target-version; or dry-run against a local "
             f"Publisher serving the same model")
     if a.candidate:
-        tables, errors = dry_run_tables(cfg.model_publisher(), cfg.get("model", "environment"),
-                                        f"{cfg.get('model', 'package')}-sim", a.candidate.resolve())
+        tables, errors, old_forms = dry_run_tables(
+            cfg.model_publisher(), cfg.get("model", "environment"),
+            f"{cfg.get('model', 'package')}-sim", a.candidate.resolve())
     elif a.tables:
         tables = hand_tables(json.loads(a.tables.read_text()))
     else:
@@ -2382,7 +2413,8 @@ def main(argv: list[str] | None = None) -> int:
            # when its workload named one (rules.by_surface).
            "weighted_ms_by_surface": rules.by_surface(rows),
            "tier": tier, "objective": obj, "assumptions": assumptions(obj, tier),
-           "packageErrors": errors, "options": opts, "predictions": preds,
+           "packageErrors": errors, "oldFormWarnings": old_forms, "legacyAnnotations": legacy,
+           "options": opts, "predictions": preds,
            "gate_blocked": blocked,
            # What BigQuery's dry runs said, or why none ran (--dry-run-bytes).
            "dry_run_bytes": dry,

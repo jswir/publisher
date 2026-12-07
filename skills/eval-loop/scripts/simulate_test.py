@@ -529,20 +529,24 @@ class DryRun(unittest.TestCase):
                         "reason": "join_not_in_grain",
                         "message": "it aggregates through join `products`"}}},
                 "serveVerdicts": [{"sourceName": "r", "verdict": "awaiting_build", "message": "m"}],
-                "warnings": [{"severity": "error", "message": "bad drill"}]}
+                "warnings": [{"severity": "error", "message": "bad drill"},
+                             {"severity": "warning", "code": "deprecated-preaggregate-annotation",
+                              "message": "m.malloy:3: #@ preaggregate is read as #(rollup)"},
+                             {"severity": "warning", "code": "unrelated", "message": "x"}]}
         with unittest.mock.patch.object(sim.urllib.request, "urlopen", return_value=self.reply(body)):
-            tables, errors = sim.dry_run_tables("http://h", "e", "p-sim", pathlib.Path("/c"))
+            tables, errors, old = sim.dry_run_tables("http://h", "e", "p-sim", pathlib.Path("/c"))
         self.assertEqual((tables[0]["grain"], tables[0]["verdict"]),
                          (["category", "region"], "awaiting_build"))
         self.assertEqual(tables[1]["verdict"], "refused")
         self.assertIn("(join_not_in_grain): it aggregates through join", tables[1]["verdict_message"])
         self.assertEqual(errors, ["bad drill"])
+        self.assertEqual(old, ["m.malloy:3: #@ preaggregate is read as #(rollup)"])
 
     def test_a_package_that_will_not_load_is_one_refused_option_with_the_servers_words(self):
         err = urllib.error.HTTPError("u", 400, "Bad", {},
                                      io.BytesIO(b'{"message": "[rollup-not-mergeable]"}'))
         with unittest.mock.patch.object(sim.urllib.request, "urlopen", side_effect=err):
-            tables, _ = sim.dry_run_tables("http://h", "e", "p-sim", pathlib.Path("/c"))
+            tables, _, _ = sim.dry_run_tables("http://h", "e", "p-sim", pathlib.Path("/c"))
         opt, _ = sim.score(ROWS, tables, OBJ, "candidate")
         self.assertFalse(opt["feasible"])
         self.assertIn("rollup-not-mergeable", opt["why_not"])
@@ -692,6 +696,25 @@ class Main(unittest.TestCase):
         for col in ("queries_served", "runs_served", "coverage_basis", "rows_basis", "build_basis",
                     "changes_shape", "basis"):
             self.assertIn(col, header.split(","))
+
+    def test_a_candidate_that_adds_persist_on_a_source_is_refused_before_the_dry_run(self):
+        model, cand = self.root / "model", self.root / "cand"
+        model.mkdir()
+        cand.mkdir()
+        (model / "m.malloy").write_text("#@ preaggregate\nsource: old is t\nsource: orders is t\n")
+        (cand / "m.malloy").write_text("#@ preaggregate\nsource: old is t\n"
+                                       "#@ persist\nsource: orders is t\n")
+        (self.set / "eval.toml").write_text((self.set / "eval.toml").read_text()
+                                            .replace('environment = "e"\n',
+                                                     f'environment = "e"\nrepo = "{model}"\n'))
+        with unittest.mock.patch.object(sim.urllib.request, "urlopen") as called, \
+                self.assertRaises(SystemExit) as e:
+            sim.main(["--set", str(self.set), "--from", "perf-01", "--candidate", str(cand)])
+        called.assert_not_called()
+        self.assertEqual(str(e.exception),
+                         f"Invalid --candidate {cand}: `#@ persist` on source `orders`: it belongs on a "
+                         f"view or a named query. Fix: `#(materialize)` on the source. (an annotation "
+                         f"is added when [model] repo does not hold it)")
 
     def test_a_bad_objective_names_the_fix(self):
         (self.set / "eval.toml").write_text((self.set / "eval.toml").read_text()
@@ -998,7 +1021,7 @@ class NotCheckableDryRun(unittest.TestCase):
         d = pathlib.Path(tempfile.mkdtemp())
         (d / "publisher.json").write_text('{"name": "p", "version": "1.0.0"}')
         with unittest.mock.patch.object(sim.urllib.request, "urlopen", lambda *a, **k: R()):
-            tables, _ = sim.dry_run_tables("http://h", "e", "p-sim", d)
+            tables, _, _ = sim.dry_run_tables("http://h", "e", "p-sim", d)
         (t,) = tables
         self.assertEqual((t["verdict"], t["kind"], t["source"]), ("not_checkable", "materialized", "events"))
         self.assertEqual(sim.dry_run_outcome(tables), "not_checkable")

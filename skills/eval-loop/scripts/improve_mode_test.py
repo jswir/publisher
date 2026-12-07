@@ -15,6 +15,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
 import attempts  # noqa: E402
 import config  # noqa: E402
 import improve_mode as im  # noqa: E402
+import rules  # noqa: E402
 
 
 def sh(cwd, *args):
@@ -165,14 +166,21 @@ class Mode(unittest.TestCase):
         self.assertEqual(im.candidate_cases(self.cfg.set_dir, ["fix"]), ["fix", "far"])
 
     def test_a_table_is_refused_where_table_storage_forbids_it(self):
-        lake = "+#@ persist name=\"t\" storage=\"lake\"\n"
-        wh = "+#(rollup) grain=[\"a\"]\n"
-        self.assertIn("Credible storage", im.storage_breach(lake, "warehouse"))
+        lake_text = '#(materialize) storage="lake"\nsource: s is t\n'
+        lake = rules.check_annotations("", lake_text)["added"]
+        wh = rules.check_annotations("", 'source: s is t extend {\n  #(rollup) grain=["a"]\n'
+                                         '  measure: n is count()\n}\n')["added"]
+        self.assertIn("in a storage destination", im.storage_breach(lake, "warehouse"))
         self.assertIsNone(im.storage_breach(wh, "warehouse"))
         self.assertIn("in the warehouse", im.storage_breach(wh, "credible"))
         self.assertIsNone(im.storage_breach(lake, "credible"))
         self.assertIsNone(im.storage_breach(lake + wh, "either"))
-        self.assertIsNone(im.storage_breach("-#@ persist storage=\"lake\"\n", "warehouse"))
+        # A table the model already declared is not the edit's.
+        kept = rules.check_annotations(lake_text, lake_text)["added"]
+        self.assertIsNone(im.storage_breach(kept, "warehouse"))
+        # storage= written onto a table the model already declared is.
+        moved = rules.check_annotations("#(materialize)\nsource: s is t\n", lake_text)["added"]
+        self.assertIn("in a storage destination", im.storage_breach(moved, "warehouse"))
 
     def test_after_k_edits_in_a_row_not_accepted_it_stops_and_says_so(self):
         self.issue([{"id": f"night:c{i}", "qids": ["fix"], "owner": "model"} for i in range(5)])
@@ -352,16 +360,17 @@ class Speed(Base):
             self.assertFalse(accepted)
             self.assertIn(rule, failed)
 
-    def go(self, summary, kinds=None, mat=None):
+    def go(self, summary, kinds=None, mat=None, model="#(materialize)\nsource: orders is t\n"):
         """`kinds`: what answered target `a` in each replay, in order; None
-        writes no results (a server with no path report)."""
+        writes no results (a server with no path report). `model` is the
+        model the agent's edit leaves."""
         kinds = list(kinds or [])
         def improve(*args):
             d = self.run / "artifacts" / "clusters" / "perf-hot-orders"
             d.mkdir(parents=True, exist_ok=True)
-            (d / "result.json").write_text(json.dumps({"edit": "persist orders_by_month"}))
-            (d / "edit.patch").write_text("+#@ persist name=\"orders_by_month\"\n")
-            (self.repo / "pkg" / "m.malloy").write_text("#@ persist\nsource: orders is t\n")
+            (d / "result.json").write_text(json.dumps({"edit": "materialize orders"}))
+            (d / "edit.patch").write_text("+#(materialize)\n")
+            (self.repo / "pkg" / "m.malloy").write_text(model)
             return 0
 
         def replay(*args):
@@ -395,6 +404,14 @@ class Speed(Base):
         row = self.recorded()[-1]
         self.assertEqual((row["outcome"], row["issueIds"], row["effect"]["totalAfterMs"]),
                          ("accepted", ["perf-hot-orders"], 160.0))
+
+    def test_an_edit_that_adds_persist_on_a_source_is_refused_before_it_is_built(self):
+        r, R = self.go(self.compare(), model="#@ persist\nsource: orders is t\n")
+        self.assertEqual([n.split()[0] for n, _ in R.ran], ["improve"])
+        self.assertEqual(r["edits"][0]["outcome"], "skipped")
+        self.assertEqual(r["edits"][0]["why"], "`#@ persist` on source `orders`: it belongs on a "
+                                               "view or a named query. Fix: `#(materialize)` on the source.")
+        self.assertEqual(sh(self.repo, "status", "--porcelain"), "")
 
     def test_a_speed_edit_whose_table_answers_the_target_in_both_replays_is_kept(self):
         r, _ = self.go(self.compare(), kinds=["rollup", "rollup"])

@@ -371,12 +371,13 @@ the person sees what it would buy, but never picked unless
 `allow_model_changes = true`. On FeederWatch, answer tables showed the floor:
 median 29 ms, against 733 ms live.
 
-**Speed on hosted data.** Build a candidate's tables in Credible's storage,
-never in the organization's warehouse: on a hosted environment every
-environment has a database named `credible` that is also a storage
-destination, so `#(rollup) grain=[...] storage="credible"` (or
-`#(materialize) storage="credible"`) builds there. Publish the candidate as its
-own package or version, wait for its build, and replay against the hosted
+**Speed on hosted data.** Which table to propose, and where it may be built,
+is the rule in `latency-concepts.md`, read from `[performance] table_storage`.
+Where no table may be built in the organization's warehouse, the form is
+`#(extract)`. Until extracts are released, a hosted environment takes the old
+form instead: `storage=` naming its storage destination, on `#(materialize)`
+or `#(rollup)`. It is kept only until the release, so do not teach it as the
+way forward. Publish the candidate as its own package or version, wait for its build, and replay against the hosted
 Publisher with `--publisher`, `--environment` and `--package` (or
 `--target-version`). Set `EVAL_PUBLISHER_TOKEN` to a token for that
 environment first (`cred token`); it is sent as a bearer token and never

@@ -218,7 +218,12 @@ Pick the annotation from each query's `shape` (its path report: `groupedBy`,
   joins: that table is built and never read (`fields_not_carried`).
 - **`#@ persist` on a view or a named query** when one call dominates.
   Only there: a source takes `#(materialize)`, never `#@ persist`, and a
-  rollup is always `#(rollup)`, never `#@ preaggregate`.
+  rollup is always `#(rollup)`, never `#@ preaggregate`. Improve mode and
+  `simulate --candidate` refuse an edit that adds either.
+
+That list is the rule when `[performance] table_storage` is `warehouse`. The
+rule for every mode, including where no table may be built in the warehouse,
+is in eval-loop's `reference/latency-concepts.md`.
 
 **Annotations first.** Add annotations to the model as it is. A change to its
 shape (a new, split or extracted source, a restructured join, a field moved)

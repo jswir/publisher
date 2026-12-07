@@ -41,6 +41,7 @@ sys.path.insert(0, str(HERE))
 import accept  # noqa: E402
 import config  # noqa: E402
 from ledger import read_jsonl  # noqa: E402
+import rules  # noqa: E402
 
 IDENTITY = ("-c", "user.name=eval-loop", "-c", "user.email=eval-loop@localhost")
 
@@ -129,27 +130,42 @@ def stopped_because(code: int, result: dict[str, Any], edited: bool) -> str | No
     return None
 
 
-TABLE_ANNOTATIONS = ("#@ persist", "#@ preaggregate", "#(materialize)", "#(rollup)")
+# The annotations whose `storage=` decides where their table lives. An
+# `#(extract)` is not one of them: it joins this check when extracts are
+# released.
+STORED_TAGS = ("#@ persist", "#@ preaggregate", "#(materialize)", "#(rollup)")
 
 
-def storage_breach(diff: str, allowed: str) -> str | None:
+def storage_breach(added: list[dict[str, Any]], allowed: str) -> str | None:
     """Why an edit puts a table where `[performance] table_storage` forbids,
-    or None. A table annotation with `storage=` lives in a storage destination
-    (Credible); one without it lives in the source's own warehouse."""
-    for line in diff.splitlines():
-        if not line.startswith("+") or line.startswith("+++"):
+    or None. `added` is rules.check_annotations' `added`. A table annotation
+    with `storage=` lives in a storage destination, the old form kept until
+    extracts are released; one without it lives in the source's own
+    warehouse."""
+    for a in added:
+        if a["tag"] not in STORED_TAGS:
             continue
-        text = line[1:].strip()
-        if not text.startswith(TABLE_ANNOTATIONS):
-            continue
-        stored = "storage=" in text.replace(" ", "")
+        stored = "storage=" in a["tags"].replace(" ", "")
         if allowed == "warehouse" and stored:
-            return (f"the edit builds a table in Credible storage ({text}), and table_storage "
-                    f"is \"warehouse\": tables stay in the source's own warehouse")
+            return (f"the edit builds a table in a storage destination ({a['text']}), and "
+                    f"table_storage is \"warehouse\": tables stay in the source's own warehouse")
         if allowed == "credible" and not stored:
-            return (f"the edit builds a table in the warehouse ({text}), and table_storage "
-                    f"is \"credible\": tables go to Credible storage (storage=)")
+            return (f"the edit builds a table in the warehouse ({a['text']}), and table_storage "
+                    f"is \"credible\": no table is built in the warehouse")
     return None
+
+
+def annotation_check(repo: pathlib.Path) -> dict[str, list[Any]]:
+    """rules.check_annotations over the staged edit: every .malloy file it
+    touches, as committed before and as staged now."""
+    # --no-renames lists a moved file under both names, so what it held
+    # before still counts as held.
+    names = git(repo, "diff", "--cached", "--name-only", "--no-renames", "--relative",
+                "--", ".").stdout.splitlines()
+    names = [n for n in names if n.endswith(".malloy")]
+    before = "\n".join(git(repo, "show", f"HEAD:./{n}").stdout for n in names)
+    after = "\n".join(git(repo, "show", f":./{n}").stdout for n in names)
+    return rules.check_annotations(before, after)
 
 
 def make_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
@@ -176,8 +192,11 @@ def make_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int,
         git(repo, "clean", "-fdq", "--", ".")
         return {**out, "outcome": "skipped", "why": stop}, cluster, False
     git(repo, "add", "-A", "--", ".")
-    breach = storage_breach(git(repo, "diff", "--cached", "-U0", "--", ".").stdout,
-                            config.table_storage(R.cfg))
+    checked = annotation_check(repo)
+    if checked["legacy"]:
+        out["legacyAnnotations"] = checked["legacy"]
+    breach = (" ".join(checked["refused"]) or None) or storage_breach(
+        checked["added"], config.table_storage(R.cfg))
     if breach:
         git(repo, "reset", "-q", "--hard")
         git(repo, "clean", "-fdq", "--", ".")

@@ -158,14 +158,20 @@ make none and say why in `disagreement`.
 """
 
 
-# `[performance] table_storage`: where a materialized table may live. Some
-# owners require every query to be answered from their own warehouse; others
-# want tables in Credible storage. Improve mode refuses an edit that breaks it.
+# `[performance] table_storage`: where a stored table may live. Some owners
+# require every table in their own warehouse; others allow none there. Improve
+# mode refuses an edit that breaks it. Which table to propose in each mode is
+# the rule in eval-loop's reference/latency-concepts.md; this only names it.
 STORAGE_RULE = {
-    "warehouse": "\nWHERE A TABLE MAY LIVE\n\nOnly in the source's own warehouse. Never write "
-                 "`storage=` on a persist, materialize, preaggregate or rollup annotation.\n",
-    "credible": "\nWHERE A TABLE MAY LIVE\n\nOnly in Credible storage. Every persist, materialize, "
-                "preaggregate or rollup annotation you write carries `storage=`.\n",
+    "warehouse": "\nWHERE A TABLE MAY LIVE\n\nOnly in the source's own warehouse. Write `#(rollup)`, "
+                 "`#(materialize)`, or `#@ persist` on a view or named query, picked by the rule in "
+                 "eval-loop's `reference/latency-concepts.md`. Never `#(extract)`, never `storage=`, "
+                 "never `#@ persist` on a source, and never `#@ preaggregate`.\n",
+    "credible": "\nWHERE A TABLE MAY LIVE\n\nNever in the source's own warehouse. The form for this "
+                "is `#(extract)`, picked by the rule in eval-loop's `reference/latency-concepts.md`. "
+                "Until extracts are released, write no `#(extract)`: the host takes only the old form, "
+                "`#(materialize)` or `#(rollup)` with `storage=`, and every table annotation you "
+                "write carries `storage=` until then. Never `#@ persist` on a source, and never `#@ preaggregate`.\n",
     "either": "",
 }
 

@@ -2,12 +2,16 @@
 
 - answered_by_*: what answered a query (live, a table, or unknown).
 - percentile / weighted_percentile: one method for every latency summary.
+- table_annotations / check_annotations: the table annotations in model text,
+  what each sits on, and which ones an edit may not add.
 
 Whether an answer passed is flip_table.outcome; it stays there, because the
 run package and the acceptance check already read it from that file.
 """
 from __future__ import annotations
 
+import re
+from collections import Counter
 from typing import Any
 
 LIVE = "live"
@@ -158,3 +162,100 @@ def string_gate_blocks(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
                 b["qids"].append(r.get("qid"))
             b["detail"] = b["detail"] or k.get("detail")
     return out
+
+
+# ------------------------------------------------------- table annotations
+
+# The annotations that declare a stored table, by the name each is read as.
+TABLE_TAGS = (("#@ persist", re.compile(r"#@\s*persist\b")),
+              ("#@ preaggregate", re.compile(r"#@\s*preaggregate\b")),
+              ("#(materialize)", re.compile(r"#\(\s*materialize\s*\)")),
+              ("#(rollup)", re.compile(r"#\(\s*rollup\s*\)")),
+              ("#(extract)", re.compile(r"#\(\s*extract\s*\)")))
+_KEYWORDS = "source|view|query|measure|dimension"
+_BLOCK = re.compile(rf"^({_KEYWORDS})\s*:\s*$")
+_DEF = re.compile(rf"^(?:({_KEYWORDS})\s*:\s*)?(\w+)\s+is\b")
+_COMMENT = re.compile(r"(//|--).*")
+
+
+def table_annotations(text: str) -> list[dict[str, Any]]:
+    """Each table annotation in a model's text, and the definition it sits on.
+
+    One entry per annotation: `tag` (the TABLE_TAGS name), `text` (its line),
+    `tags` (every `#` line on the same definition, so a setting written on
+    another tag line is still seen), `on` (`source`, `view`, `query`,
+    `measure`, `dimension`, or None when no definition follows), `name` and
+    `line`. Read line by line, not compiled: the dry run is the judge, and
+    this is the check that runs without a server.
+    """
+    out: list[dict[str, Any]] = []
+    pending: list[dict[str, Any]] = []
+    lines: list[str] = []
+    block = None
+
+    def settle(on: str | None, name: str | None) -> None:
+        for a in pending:
+            out.append({**a, "on": on, "name": name, "tags": "\n".join(lines)})
+        pending.clear()
+        lines.clear()
+
+    for i, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if line.startswith("#"):
+            lines.append(line)
+            tag = next((n for n, rx in TABLE_TAGS if rx.match(line)), None)
+            if tag:
+                pending.append({"tag": tag, "text": line, "line": i})
+            continue
+        line = _COMMENT.sub("", line).strip()
+        if not line:
+            continue
+        m = _BLOCK.match(line)
+        if m:
+            block = m.group(1)
+            continue
+        m = _DEF.match(line)
+        if m:
+            block = m.group(1) or block
+            settle(block, m.group(2))
+            continue
+        settle(None, None)
+    settle(None, None)
+    return out
+
+
+def annotation_refusal(a: dict[str, Any]) -> str | None:
+    """Why an edit may not add this table annotation, or None."""
+    on = f"{a['on']} `{a['name']}`" if a.get("name") else "a definition"
+    if a["tag"] == "#@ persist" and a.get("on") == "source":
+        return (f"`#@ persist` on {on}: it belongs on a view or a named query. "
+                f"Fix: `#(materialize)` on the source.")
+    if a["tag"] == "#@ preaggregate":
+        return (f"`#@ preaggregate` on {on}: it is the old name, read as `#(rollup)` with a "
+                f"warning. Fix: `#(rollup) grain=[...]`.")
+    return None
+
+
+def check_annotations(before: str, after: str) -> dict[str, list[Any]]:
+    """The table annotations `after` adds to `before`, and the problems.
+
+    `added`: each annotation in `after` that `before` does not hold, matched
+    by its line (spaces aside) and the definition it sits on, so an edit to
+    an annotation's own line, such as a `storage=` added to it, counts as
+    added. `refused`: why an added one may
+    not be added. `legacy`: the same problems on annotations `before` already
+    held, to report and never to refuse.
+    """
+    def key(a: dict[str, Any]) -> tuple[Any, ...]:
+        return (" ".join(a["text"].split()), a.get("on"), a.get("name"))
+    old = Counter(key(a) for a in table_annotations(before))
+    added, kept = [], []
+    for a in table_annotations(after):
+        if old[key(a)] > 0:
+            old[key(a)] -= 1
+            kept.append(a)
+        else:
+            added.append(a)
+    return {"added": added,
+            "refused": [w for w in map(annotation_refusal, added) if w],
+            "legacy": [w for w in map(annotation_refusal, kept) if w]}

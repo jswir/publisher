@@ -31,17 +31,88 @@ fast, the one with fewer tables wins. An instruction may add a dollar limit
 (`objective = "weighted_ms"` or `"p95_ms"`). All of it is written into the
 set's `eval.toml` under `[performance]` before simulating.
 
-**What may be built.** Annotations only; the model's shape stays as it is:
+**Which table to propose.** Start from `[performance] table_storage`. It is the owner's rule about where a
+table may be built. It is not yours to change.
 
-- **A stored copy of a source** (the preferred candidate): the same source,
-  read from storage. Serving from storage instead of the warehouse is the
-  point of the loop, and a stored copy is the only table that answers a
-  distinct count. Prefer the smallest set of stored sources that moves the
-  slow queries. A query that reads another source through a join is answered
-  from storage only when that source is stored too.
-- **A rollup**, where the queries' measures can be added up.
+**`warehouse`: tables stay in the source's own warehouse.**
 
-Never stop at "no rollup can answer these queries": score the stored copies.
+1. The slow queries aggregate, every measure they use can be added up (sum,
+   count, min, max, and arithmetic over those), and one grain holds every
+   field they group or filter by: write `#(rollup) grain=[…]` on those
+   measures. One grain that covers several queries beats one table per query.
+2. The queries read rows, use a distinct count or an average, or group by too
+   many different fields for one grain: write `#(materialize)` on the source
+   as it is written. It needs no rewrite.
+3. One view or named query, called as written, takes most of the time: write
+   `#@ persist` on that view or query.
+4. Never `#(extract)` here.
+
+All three fall back to a live query when the table cannot answer, so a wrong
+pick is slow, not broken. Never stop at "no rollup can answer these queries":
+score `#(materialize)` too.
+
+**`credible`: no table may be built in the owner's warehouse.**
+
+The only form is `#(extract) into="<managed connection>.<name>"`.
+`#(materialize)`, `#(rollup)` and `#@ persist` all build in the warehouse, so
+write none of them.
+
+An extract never answers live. A query it cannot answer fails. So check all of
+these before proposing one, and say in the proposal which you checked and how:
+
+- **Freshness.** The owner accepts data as old as one build interval. Set
+  `freshness.window` to that interval. Leave `freshness.max` out unless the
+  owner wants queries to fail rather than read old data.
+- **What the workload asks.** Every workload query on the target uses only
+  columns the extract selects. `simulate` reports the count that would fail
+  (`queries_failing`). It must be 0.
+- **Joins.** Every source those queries join is extracted too, into the same
+  connection. One live source in the join makes the option infeasible.
+- **No rollup** sits on the source or on a source that joins it. It would be
+  refused.
+- **Nothing private in the copy.** No selected column has a
+  `#(classification)`. No gate and no given sits inside the copied part; keep
+  them in the `extend` block.
+- **Text columns.** Where the warehouse compares a text column without regard
+  to case, the column carries `#(column) compare="exact"`, and no gate or
+  filter depends on the old comparison.
+- **Cost.** The warehouse scans less in a day than it does now (`scan_ratio`
+  under 1), and the lake's compute and stored size are inside the limits.
+- **Speed.** A copy of more than a million rows is `predicted` until a confirm
+  replay times it. A large copy has measured slower than the warehouse on
+  whole-table aggregates.
+
+Put the extract on the first of these that covers the slow queries:
+
+1. **An existing view or named query the workload calls by name.** No model
+   change. Only calls of that view read the copy. Every other query on the
+   source stays live.
+2. **A source already written as a query** (`x -> { select: … } extend { … }`).
+   No model change. Every query on it reads the copy.
+3. **A source written on a table.** It must be rewritten as a query first.
+   That is a change to the model's shape. Propose the rewrite as its own edit,
+   with its column list and the count of queries that would fail, and measure
+   it. It is never kept unattended: a person approves it on its own.
+
+**Until extracts are released**, a host builds no extract, so write no
+`#(extract)` yet. Under `credible` the host takes the old form instead:
+`storage="<destination>"` on `#(materialize)` or `#(rollup)`. Write it only
+there, and only until the release. After it,
+`storage=` on a source written on a table fails the whole package's load, and
+on a rollup it is dropped and the rollup is built in the warehouse.
+
+**`either`: both are allowed.** Prefer the warehouse forms when they meet the
+latency goal: they need no rewrite and they fall back to live. Propose an
+extract instead only when every check above holds and it is faster, or
+equally fast with a lower `scan_ratio`.
+
+**In every mode, never write** `#@ persist` on a source or `#@ preaggregate`.
+Improve mode and `simulate --candidate` refuse an edit that adds either.
+Never write `storage=` outside the `credible` case above.
+
+**When nothing passes, propose nothing.** Say which check failed for each
+option and what would change it: a looser freshness limit, a wider column
+list, a measured read speed.
 
 **What every option reports**: each query's predicted time before and after,
 the p50 and p95 before and after, the build time of one refresh, the refresh
