@@ -102,16 +102,17 @@ when no annotation can help, and then as a separate proposal.
    before assuming either way. A copy of a source that filters its base (a
    `where:` in an extension) is right only if the filter is fixed in the
    model. One that changes with the caller (a given) needs the unfiltered
-   rows. A stored copy in a storage destination also stops every rollup on a
-   source that joins it from building: Publisher warns `rollup-not-built` at
-   publish and answers those queries live. Do not offer a copy of a joined
-   source and rollups on the source that joins it as one option.
+   rows. An extract of a source also stops every rollup on a source that
+   reads or joins it from building: Publisher warns `rollup-not-built`
+   (reason `extract_reader_stored`) at publish and answers those queries
+   live. Do not offer an extract of a joined source and rollups on the
+   source that joins it as one option.
 3. **A persisted view or query** (`#@ persist` on a `view:` or `query:`)
    answers only the exact call, never a refinement, and never one that reads a
    given. A dashboard driven by a filter usually cannot use one.
 
-Each also has settings to choose: where it is stored (`storage=`), how often
-it rebuilds, and whether it rebuilds in full or adds new rows.
+Each also has settings to choose: how often it rebuilds, and whether it
+rebuilds in full or adds new rows.
 
 **A distinct count or an average cannot go in a rollup.** `count(customer_id)`
 across rows of a rollup double-counts a customer who appears in two groups, so
@@ -129,14 +130,14 @@ helps, show the user the diff, and get a yes for each one on its own:
   lines, that is one row per order:
 
   ```malloy
-  #(materialize) storage="lake"
+  #(materialize)
   source: order_facts is order_items -> {
     group_by: order_id, customer_state, order_month
     aggregate: order_revenue is revenue
   } extend {
-    #(rollup) grain=["customer_state", "order_month"] storage="lake"
+    #(rollup) grain=["customer_state", "order_month"]
     measure: order_count is count()
-    #(rollup) grain=["customer_state", "order_month"] storage="lake"
+    #(rollup) grain=["customer_state", "order_month"]
     measure: revenue is order_revenue.sum()
   }
   ```
@@ -159,7 +160,7 @@ For every candidate table, estimate each of these, with its method and range:
 | Fan-out | For each `join_many` stored inline: joined rows divided by parent rows. Over 10 times, the table grows faster than it helps. |
 | Queries answered | Step 3's rule, applied to each query's shape. Weight each query by how often it ran. |
 | Read time | See below. |
-| Build cost | Bytes or time of one build, times builds a day. A build is an ordinary query on the warehouse: a stored copy reads every column of its source, so use the table's full size, not the largest query on it. A rollup reads only the columns it needs. A table in a storage destination is also written there for the whole build, and stored there. Builds a day come from how fresh the data must be: data that changes weekly needs a weekly build. After a build, the materialization run reports each table's real `queryCostBytes` and `buildDurationMs`; use those from then on. |
+| Build cost | Bytes or time of one build, times builds a day. A build is an ordinary query on the warehouse: a stored copy reads every column of its source, so use the table's full size, not the largest query on it. A rollup reads only the columns it needs. An extract is also written to its DuckLake database for the whole build, and stored there. Builds a day come from how fresh the data must be: data that changes weekly needs a weekly build. After a build, the materialization run reports each table's real `queryCostBytes` and `buildDurationMs`; use those from then on. |
 | Saved | For each query answered: (time before minus read time) times how often it runs, and its bytes before times how often it runs. |
 
 **Read time.** Measured on one deployment, on warm servers:
