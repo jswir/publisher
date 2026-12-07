@@ -60,6 +60,12 @@ keeps the tradeoff table's columns (queries and runs served, rows, size, build
 cost a day, time saved a day, whether the model's shape changes) with their
 basis beside them. This is the labelling the materialization design asks for.
 
+**Collation** (`--server-log <publisher.log>`): Publisher logs each BigQuery
+source whose collation probe failed, and answers live any query that compares
+one of its strings. It reports this in no response, so the forecast reads the
+log of the server the replay ran on. Those queries are forecast live on every
+table. Without a log, a stored read no replay checked says "collation unknown".
+
 **A check** (`--check <sim-label> --against <replay>`): step 7. It is the
 design's `compare` in miniature: a prediction against the measured build. Each predicted
 query is compared with what the replay measured: which table answered it, and
@@ -705,12 +711,73 @@ def proposed_tables(rows: list[dict[str, Any]],
     return out
 
 
+# The line Publisher logs (binding_lifecycle.ts, logDryRunFallback) for each
+# BigQuery source whose string fields its collation probe could not all
+# judge, with `sourceName` and `reason` in the JSON after it. Publisher says
+# this nowhere else: no load warning, status or REST field carries it.
+PROBE_LOG = "BigQuery dry run could not judge every string field of a source"
+
+
+def probe_gaps(logs: list[pathlib.Path]) -> dict[str, str]:
+    """By source name, why Publisher's collation probe did not judge every
+    string field of the source (`dry_run_failed`, `probe_failed`, ...), read
+    from the server logs given. Publisher answers a query that compares one
+    of those strings live, whatever table it has. A source the logs do not
+    name has no probe result here: a probe that succeeded is not logged.
+    Reads the console form (`warn: <text> {json}`) and a JSON line."""
+    out: dict[str, str] = {}
+    for path in logs:
+        for line in path.read_text(errors="replace").splitlines():
+            at = line.find(PROBE_LOG)
+            if at < 0:
+                continue
+            brace = line.find("{", at)
+            try:
+                fields = json.loads(line if line.lstrip().startswith("{") else line[brace:])
+            except ValueError:
+                continue
+            src, why = fields.get("sourceName"), fields.get("reason")
+            if src and why:
+                out.setdefault(str(src), str(why))
+    return out
+
+
+_DATE_OR_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$")
+
+
+def compared_fields(r: dict[str, Any], run: pathlib.Path) -> list[str]:
+    """The fields a replayed query groups or filters by that may be strings,
+    which a table compares as its source does only if Publisher proved it.
+    A grouped field is a string when its saved answers (`rows/<qid>.json`)
+    hold a string that is not a date or a time, and not one when they hold
+    only numbers, booleans, dates or times. A filtered field is typed by the
+    same answers when the query also groups by it; otherwise its type is not
+    in the replay, so it counts (fail closed, as Publisher does)."""
+    shape = r.get("shape") or {}
+    try:
+        answers = json.loads((run / "rows" / f"{r['qid']}.json").read_text())
+    except (OSError, ValueError, KeyError):
+        answers = []
+    answers = answers if isinstance(answers, list) else []
+
+    def is_string(field: str) -> bool:
+        col = field.split(".")[-1]
+        seen = [a.get(col) for a in answers if isinstance(a, dict) and a.get(col) is not None]
+        if not seen:
+            return True
+        return any(isinstance(v, str) and not _DATE_OR_TIME.match(v) for v in seen)
+    fields = list(dict.fromkeys([*(shape.get("groupedBy") or []), *(shape.get("filteredBy") or [])]))
+    return [f for f in fields if is_string(f)]
+
+
 def collation_summary(preds: list[dict[str, Any]]) -> dict[str, list[str]]:
     """The queries a replay showed run live instead of from a stored table
-    over a string comparison (`refused`), and those forecast to read a
-    stored table that no replay read from a built one of its kind
-    (`unknown`), across every option."""
+    over a string comparison (`refused`), those forecast live because
+    Publisher's collation probe did not judge their source's strings
+    (`probe`), and those forecast to read a stored table that no replay read
+    from a built one of its kind (`unknown`), across every option."""
     return {"refused": sorted({p["qid"] for p in preds if str(p.get("why_not") or "").startswith("COLLATION:")}),
+            "probe": sorted({p["qid"] for p in preds if str(p.get("collation") or "").startswith("probe:")}),
             "unknown": sorted({p["qid"] for p in preds if p.get("collation") == "unknown"})}
 
 
@@ -724,6 +791,11 @@ def collation_lines(c: dict[str, list[str]] | None) -> list[str]:
                    f"({', '.join(c['refused'][:5])}) ran live in a replay instead of from a stored "
                    f"table, which may not compare their strings as the warehouse does; each is "
                    f"forecast live on a table of that kind")
+    if c.get("probe"):
+        out.append(f"collation probe: {len(c['probe'])} quer{'y' if len(c['probe']) == 1 else 'ies'} "
+                   f"({', '.join(c['probe'][:5])}) are forecast live on every table: Publisher's log "
+                   f"says its collation probe did not judge their source's strings, and it answers a "
+                   f"query that compares one of them live")
     if c.get("unknown"):
         out.append(f"collation unknown: {len(c['unknown'])} quer{'y' if len(c['unknown']) == 1 else 'ies'} "
                    f"({', '.join(c['unknown'][:5])}) are forecast to read a stored table that no replay "
@@ -1152,6 +1224,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         elif src in extracted:
             hit = extracted[src]
         evidence = (obj.get("stored_reads") or {}).get(str(r.get("qid"))) or {}
+        gap, probed_out = (obj.get("probe_gaps") or {}).get(str(src)), False
         for t in [] if (fail or hit) else serving:
             ok, w = covers(t, r)
             if ok and t["kind"] == "materialized":
@@ -1165,6 +1238,11 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             # A replay already showed a table of this kind passed over for
             # this query over a string comparison (a collation), so it ran
             # live instead: forecast it live.
+            if ok and gap and r.get("compares"):
+                ok, w = False, (f"COLLATION_PROBE: Publisher's collation probe of {src} did not judge its "
+                                f"strings ({gap}), so a query comparing {', '.join(r['compares'][:3])} "
+                                f"answers live")
+                probed_out = True
             no = next((x for x in evidence.get("refused") or [] if x["kind"] == t["kind"]), None)
             if ok and no:
                 ok, w = False, (f"COLLATION: replay {no['run']} ran it live, not from a {t['kind']} "
@@ -1180,7 +1258,9 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         already = rules.kind(r) not in (rules.LIVE, None)
         ms = r["median_ms"]
         cache = 0.0 if already else costmodel.cache_rate(r, obj)
-        collation = None
+        # A table would have answered it but for the probe: say so, so the
+        # report never calls it unknown.
+        collation = f"probe: {gap}" if probed_out and not hit else None
         # A run the warehouse's result cache answers is free and quick; a
         # table has no such cache.
         was = (1 - cache) * ms + cache * min(cache_ms, ms)
@@ -1233,7 +1313,9 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                       "predicted_ms": round(new, 1), "low_ms": round(lo, 1), "high_ms": round(hi, 1),
                       "method": method, "covered": bool(hit or already), "fails": bool(fail),
                       # For a forecast stored read: `served` when a replay read
-                      # it from a built table of that kind, `unknown` otherwise.
+                      # it from a built table of that kind, `unknown` otherwise;
+                      # `probe: <reason>` for one forecast live because
+                      # Publisher's collation probe of its source failed.
                       "collation": collation,
                       # A query an extract cannot answer has no answer: it fails.
                       "answered_by": ("fails" if fail else hit["kind"] if hit and not already
@@ -2425,6 +2507,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="a replay whose path reports passed over a table for a string comparison it "
                          "cannot prove (ROW_LEVEL_GATE): no table is proposed on that source again "
                          "(repeatable; the --from and --served replays are always read)")
+    ap.add_argument("--server-log", action="append", default=[], type=pathlib.Path,
+                    help="the log of the Publisher the replay ran on: a source whose collation probe it "
+                         "logs as failed has each query comparing its strings forecast live (repeatable)")
     ap.add_argument("--check", help="a simulation's label, to compare with --against")
     ap.add_argument("--against", help="with --check: a replay of the built candidate")
     ap.add_argument("--option", help="with --check: the option to compare (default: the first "
@@ -2526,6 +2611,13 @@ def main(argv: list[str] | None = None) -> int:
     if a.calibrate:
         obj = calibrate(obj, a.calibrate)
     rows = read_replay(runs / a.from_run)
+    missing = [str(p_) for p_ in a.server_log if not p_.is_file()]
+    if missing:
+        raise SystemExit(f"Invalid --server-log: expected a Publisher log file, got {', '.join(missing)}, "
+                         f"which does not exist. Fix: --server-log <server root>/publisher.log")
+    obj["probe_gaps"] = probe_gaps(a.server_log)
+    for r in rows if obj["probe_gaps"] else []:
+        r["compares"] = compared_fields(r, runs / a.from_run)
     repo = cfg.get("model", "repo")
     if repo and not pathlib.Path(repo).is_dir():
         # Without the model's text every measure reads as one a rollup can

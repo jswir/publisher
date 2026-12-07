@@ -1464,7 +1464,7 @@ class Collation(unittest.TestCase):
         self.assertTrue(by["p"]["covered"])
         self.assertEqual(by["p"]["collation"], "served")
         self.assertEqual(opt["collation_unknown"], 0)
-        self.assertEqual(sim.collation_summary(preds), {"refused": ["f"], "unknown": []})
+        self.assertEqual(sim.collation_summary(preds), {"refused": ["f"], "probe": [], "unknown": []})
         self.assertIn("collation: 1 query (f) ran live in a replay instead of from a stored table",
                       "\n".join(sim.collation_lines(sim.collation_summary(preds))))
 
@@ -1491,6 +1491,83 @@ class Collation(unittest.TestCase):
         # A live forecast has no collation to know.
         _, base = sim.score([q], [], self.OBJ, "baseline")
         self.assertIsNone(base[0]["collation"])
+
+
+class CollationProbe(unittest.TestCase):
+    """Publisher logs a source whose collation probe failed, and answers a
+    query comparing its strings live: the forecast reads that log."""
+
+    # Two lines as Publisher main (e250c8f2a) wrote them on the agent_analytics
+    # replay through the proxy, colour codes included, and one in JSON form.
+    LOG = ('\x1b[33mwarn\x1b[39m: BigQuery dry run could not judge every string field of a source; a query '
+           'comparing one it did not judge answers live {"connectionName":"bq_connection",'
+           '"reason":"dry_run_failed","sourceName":"agent_turns"}\n'
+           '\x1b[32minfo\x1b[39m: BigQuery dry run could not judge every string field of a source; a query '
+           'comparing one it did not judge answers live {"connectionName":"bq_connection",'
+           '"reason":"probe_failed","sourceName":"order_items"}\n'
+           '\x1b[32minfo\x1b[39m: GET /api/v0/status {"duration":"1ms"}\n'
+           '{"level":"warn","message":"BigQuery dry run could not judge every string field of a source; a '
+           'query comparing one it did not judge answers live","connectionName":"c","reason":"canary_failed",'
+           '"sourceName":"users"}\n')
+    COPY = {"kind": "materialized", "source": "order_items", "name": "copy", "grain": [], "measures": [],
+            "tier": "hand", "rows": 1000}
+
+    def setUp(self):
+        import tempfile
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        (self.tmp / "publisher.log").write_text(self.LOG)
+        (self.tmp / "rows").mkdir()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def answers(self, qid, rows):
+        (self.tmp / "rows" / f"{qid}.json").write_text(json.dumps(rows))
+
+    def test_the_log_names_each_source_and_why(self):
+        self.assertEqual(sim.probe_gaps([self.tmp / "publisher.log"]),
+                         {"agent_turns": "dry_run_failed", "order_items": "probe_failed",
+                          "users": "canary_failed"})
+        self.assertEqual(sim.probe_gaps([]), {})
+
+    def test_a_string_comparison_on_a_source_the_probe_failed_on_is_forecast_live(self):
+        by_cat = row("cat", ["category"], ["total_sales"], 900)
+        by_day = row("day", ["created_date"], ["total_sales"], 800)
+        filt = row("flt", ["created_date"], ["total_sales"], 700, filtered=["is_recent"])
+        self.answers("cat", [{"category": "Jeans", "total_sales": 1.0}])
+        self.answers("day", [{"created_date": "2026-12-01", "total_sales": 1.0}])
+        self.answers("flt", [{"created_date": "2026-12-01T00:00:00Z", "total_sales": 1.0}])
+        rows = [by_cat, by_day, filt]
+        for r in rows:
+            r["compares"] = sim.compared_fields(r, self.tmp)
+        self.assertEqual([r["compares"] for r in rows], [["category"], [], ["is_recent"]])
+        obj = {**OBJ, "max_staleness_hours": 24.0,
+               "probe_gaps": sim.probe_gaps([self.tmp / "publisher.log"])}
+        opt, preds = sim.score(rows, [self.COPY], obj, "o")
+        by = {p_["qid"]: p_ for p_ in preds}
+        self.assertEqual((by["cat"]["predicted_ms"], by["cat"]["covered"]), (900, False))
+        self.assertEqual(by["cat"]["why_not"], "COLLATION_PROBE: Publisher's collation probe of order_items "
+                                               "did not judge its strings (probe_failed), so a query "
+                                               "comparing category answers live")
+        self.assertEqual(by["cat"]["collation"], "probe: probe_failed")
+        # A filter's type is not in the replay: it counts, as Publisher fails closed.
+        self.assertFalse(by["flt"]["covered"])
+        # Grouping by a date compares no string: the stored copy still answers it.
+        self.assertTrue(by["day"]["covered"])
+        self.assertEqual(by["day"]["collation"], "unknown")
+        summary = sim.collation_summary(preds)
+        self.assertEqual(summary, {"refused": [], "probe": ["cat", "flt"], "unknown": ["day"]})
+        self.assertIn("collation probe: 2 queries (cat, flt) are forecast live on every table: "
+                      "Publisher's log says its collation probe did not judge their source's strings",
+                      "\n".join(sim.collation_lines(summary)))
+
+    def test_with_no_probe_result_a_stored_read_stays_unknown(self):
+        q = row("cat", ["category"], ["total_sales"], 900)
+        q["compares"] = ["category"]
+        _, preds = sim.score([q], [self.COPY], {**OBJ, "max_staleness_hours": 24.0,
+                                                "probe_gaps": {"agent_turns": "dry_run_failed"}}, "o")
+        self.assertTrue(preds[0]["covered"])
+        self.assertEqual(preds[0]["collation"], "unknown")
 
 
 class RefreshSchedule(unittest.TestCase):

@@ -47,6 +47,12 @@ effect is measured after a person publishes.
       option is out; then `fastest` query by query. `--count-rows` counts
       each source once: without it a stored copy is never chosen. Read the
       rejected candidates for this target first.
+      When the replay ran on a Publisher you started, add `--server-log
+      <its publisher.log>`. When Publisher's collation probe of a BigQuery
+      source fails, it says so only in that log, and it answers live every
+      query that compares one of that source's strings. With the log, those
+      queries are forecast live ("collation probe:"); without it, they read
+      "collation unknown".
    2. **Choose** `fastest`. Do not pick a slower option because it builds
       less, and do not drop `fastest` because its builds take longer than
       the replay's queries did: both are the old goal. When `fastest` is the
