@@ -68,8 +68,10 @@ of up to 3 candidates and what became of each. Candidates are screened on
       the published model plus every edit kept in this workflow run. Undo an
       edit that was not kept before the next one. Make the smallest edit that
       fixes the targeted failures. Before you write anything about the data
-      into the model, check it with a query. Never write a specific answer
-      into the model (a number, a list of names); describe how to compute it.
+      into the model, check it with a query on the model server (your host's
+      setup says how; on a laptop, `../reference/optimizing-locally.md`).
+      Never write a specific answer into the model (a number, a list of
+      names); describe how to compute it.
       The `eval-improve` skill has the craft. Reload the copy and check the
       served model changed. A reload makes the server build its retrieval
       index again. `R measure` waits for that, up to ten minutes, and

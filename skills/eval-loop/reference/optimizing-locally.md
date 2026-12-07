@@ -167,6 +167,7 @@ what the answerer held in its `run.json`: `answererManifest` and
 | an editable copy of the history package | `<work>/optimization` itself. There is no pull request. |
 | the logs query | none locally. For a latency workload, write `workload.jsonl`, or read the model server's log with `E local-history --set <set> --log <server root>/publisher.log --out <dir>`. |
 | a token | none: a local Publisher takes no token. |
+| check a data claim with a query | ask the model server: a source of the target, or a bare `connection.table()` source. Never ask the truth server: the key audit counts a read of its `truth/` folder as a key read. When this session has the `malloy` MCP tools connected to the model server, use `execute_query`. Otherwise use its REST query endpoint, with `[model] port` and `environment` from eval.toml: `curl -s -X POST http://localhost:<port>/api/v0/environments/<env>/packages/<target>/models/<model path>/query -H 'content-type: application/json' -d '{"query":"run: <source> -> { ... }","compactJson":true}' \| jq -r .result`. There is no `E` verb for it, and no script to write. |
 
 ## Where results land
 
