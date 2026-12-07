@@ -662,8 +662,16 @@ SET_VERSIONS = """select v.*, m.first_measured, m.last_measured, coalesce(m.meas
                from ({measurement}) where nullif(set_sha, '') is not null group by target, set_sha) m
       using (target, set_sha)"""
 
-# The measured noise of each set: every VALID baseline check (the baseline
-# against itself, an A/A check), with the set and model its runs measured.
+# A check or measurement of the model as it is, never an edit: a baseline, or
+# a plain measure (measure-quality stores its check with no role). Its two
+# runs measure one model, so their disagreement is noise (an A/A check).
+def unedited(col: str) -> str:
+    return f"coalesce({col}, '') in ('baseline', '')"
+
+
+# The measured noise of each set: every VALID check of the model as it is
+# (`unedited`: the model against itself, an A/A check), with the set and
+# model its runs measured.
 # The check and check_run rows store it; this only joins them to the set.
 SET_NOISE = """select c.target, c.workflow_run_id, c.check_n, c.at, c.compared, c.flips, c.flip_low, c.flip_high,
       r.set_sha, r.model_key
@@ -672,7 +680,7 @@ SET_NOISE = """select c.target, c.workflow_run_id, c.check_n, c.at, c.compared, 
                  max(coalesce(nullif(m.content_hash, ''), m.base_version)) as model_key
           from ({check_run}) cr join ({measurement}) m on m.run_id = cr.run_id
           group by cr.workflow_run_id, cr.check_n) r using (workflow_run_id, check_n)
-    where c.role = 'baseline' and c.verdict = 'VALID'"""
+    where {unedited_c} and c.verdict = 'VALID'"""
 
 # An answer is scored when it has an outcome other than `none`
 # (record.ANSWER_OUTCOMES): a near match is scored and did not pass. Every
@@ -687,7 +695,7 @@ SCORED = "outcome in ('pass', 'fail', 'near')"
 # 100% means every question is a stable pass.
 QUESTION_STABILITY = """with m as (
       select run_id, target, coalesce(nullif(content_hash, ''), base_version) as model_key, set_sha, started_at
-      from ({measurement}) where kind = 'quality' and coalesce(role, '') in ('baseline', '')),
+      from ({measurement}) where kind = 'quality' and {unedited}),
     -- each target's own latest model and set: two targets are never compared
     latest as (select target, model_key, set_sha from m
                qualify row_number() over (partition by target order by started_at desc nulls last, run_id desc) = 1),
@@ -2134,8 +2142,8 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          key_label=label("q.key_status", KEY_STATUS_LABEL))
     part("key_history", KEY_HISTORY, "golden_all review")
     part("set_versions", SET_VERSIONS, "set_version measurement")
-    part("question_stability", QUESTION_STABILITY, "measurement answer case")
-    part("set_noise", SET_NOISE, "check check_run measurement")
+    part("question_stability", QUESTION_STABILITY, "measurement answer case", unedited=unedited("role"))
+    part("set_noise", SET_NOISE, "check check_run measurement", unedited_c=unedited("c.role"))
     part("measurement_labelled", MEASUREMENT_LABELLED, "measurement candidate candidate_run workflow",
          kind_label=label("'measure_' || m.kind", KIND_LABEL), version_words=VERSION_WORDS,
          test_package=TEST_PACKAGE_WORDS,

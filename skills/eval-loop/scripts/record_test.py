@@ -2637,6 +2637,32 @@ class TwoTargetTest(unittest.TestCase):
         self.assertAlmostEqual(float(c["beta"]["token_change"]), 1810 / 910 - 1)
 
 
+class SetNoiseTest(unittest.TestCase):
+    """A measure-quality check (two runs of one model, stored with no role)
+    is an A/A check, as a baseline check is; a candidate's check is not."""
+
+    def test_a_plain_measure_check_counts_as_noise(self):
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        base = {"workflow_run_id": "w", "target": "t"}
+        with contextlib.redirect_stdout(io.StringIO()):
+            for n, role in ((1, ""), (2, "baseline"), (3, "candidate")):
+                record.write(d, "check", f"k{n}", [{**base, "check_n": n, "role": role, "verdict": "VALID",
+                                                     "compared": 10, "flips": n}])
+                record.write(d, "check_run", f"r{n}", [{**base, "check_n": n, "side": "a", "position": 0,
+                                                        "run_id": f"run{n}"}])
+                record.write(d, "measurement", f"m{n}", [{**base, "run_id": f"run{n}", "kind": "quality",
+                                                         "role": role, "set_sha": "s", "content_hash": "h"}])
+        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"opt_{t}__*.csv"))]
+                 for t in record.SCHEMA}
+        sql = history_model.sources(parts, "t")["set_noise"]
+        r = subprocess.run(["duckdb", "-csv", "-noheader", "-c", f"select check_n from ({sql}) order by 1"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.stdout.split(), ["1", "2"], r.stderr)
+
+
 class CandidateOutcomeTest(unittest.TestCase):
     """A candidate's status in the history model: among a confirm's outcomes
     (confirmed, answers_changed, undecided) the latest wins; the lifecycle
