@@ -2775,10 +2775,10 @@ class DecisionTest(Base):
                  for t in record.SCHEMA}
         body = history_model.sources(parts, TARGET)["candidate_evidence"]
         r = subprocess.run(["duckdb", "-list", "-noheader", "-c",
-                            f"select qid, \"round\", is_target, regression, decision_p from ({body}) order by qid"],
+                            f"select qid, \"round\", is_target, regression, decision_p, change from ({body}) order by qid"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.splitlines(), ["q1|1|true|false|0.167", "q3|1|false|true|0.167"])
+        self.assertEqual(r.stdout.splitlines(), ["q1|1|true|false|0.167|fixed", "q3|1|false|true|0.167|regressed"])
 
 
 class OverrideTest(Base):

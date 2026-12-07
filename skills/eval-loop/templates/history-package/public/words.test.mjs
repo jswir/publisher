@@ -1,7 +1,7 @@
 // node --test words.test.mjs : the app's number formats and words. Not copied into a package.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, answerKey, outcomeText, fisher, pValue, surePct, sureLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, groupTries, tryWords, wasCut, withoutMoney } from './words.js'
+import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, answerKey, outcomeText, fisher, pValue, surePct, sureLine, changeLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, groupTries, tryWords, wasCut, withoutMoney } from './words.js'
 
 test('times are UTC and never a raw timestamp', () => {
   assert.equal(when('2026-12-02T19:08:58.000Z'), 'Dec 2, 19:08')
@@ -85,6 +85,10 @@ test('the targets test is the keep rule’s one-sided Fisher exact test', () => 
   assert.equal(surePct(0.167), '83%')
   assert.equal(surePct(0.0004), 'more than 99.9%')
   assert.equal(sureLine(null), '')
+  const ch = (qid, change) => ({ qid, change })
+  assert.equal(changeLine([ch('q1', 'fixed'), ch('q2', 'same'), ch('q8', 'unstable'), ch('q9', 'unstable')]),
+    'Same 4 questions on both. 1 fixed, 1 unchanged, 2 unstable (q8, q9), 0 regressed.')
+  assert.equal(changeLine([]), '')
   assert.equal(fisher(0, 0, 0, 8), null)
   assert.equal(pValue(fisher(10, 10, 0, 10)), 'p < 0.001')
 })

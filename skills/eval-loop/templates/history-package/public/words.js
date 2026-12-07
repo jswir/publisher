@@ -202,6 +202,18 @@ export function surePct(p) {
 }
 /** "We are 99.9% sure it fails them less often. The keep rule needs 95%." `n` targets name it or them. */
 export const sureLine = (p, n = 2) => (p == null ? '' : `We are ${surePct(p)} sure it fails ${n === 1 ? 'it' : 'them'} less often. The keep rule needs 95%.`)
+/**
+ * The question by question comparison of a candidate with the model it started from, from the keep rule's evidence
+ * (`change`: fixed, same, unstable or regressed). "Same 15 questions on both. 3 fixed, 9 unchanged, 3 unstable
+ * (q8, q9, q10), 0 regressed."
+ */
+export function changeLine(rows, name = (q) => q) {
+  const list = (rows || []).filter((r) => r && r.change)
+  if (!list.length) return ''
+  const of = (c) => list.filter((r) => r.change === c)
+  const unstable = of('unstable')
+  return `Same ${list.length} question${list.length === 1 ? '' : 's'} on both. ${of('fixed').length} fixed, ${of('same').length} unchanged, ${unstable.length} unstable${unstable.length ? ` (${unstable.map((r) => name(r.qid)).join(', ')})` : ''}, ${of('regressed').length} regressed.`
+}
 /** "p = 0.013", or "p < 0.001". */
 export const pValue = (p) => (p === null || p === undefined ? '' : p < 0.001 ? 'p < 0.001' : `p = ${p.toFixed(p < 0.1 ? 3 : 2)}`)
 /** A stored error as one line a person reads: the message inside an HTTP error's JSON, else its first line. */

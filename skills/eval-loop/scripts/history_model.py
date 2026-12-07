@@ -744,6 +744,15 @@ LOG_SAMPLES = """select ls.*, coalesce(c.questions, 0) as stored_questions_asked
 # The failed answer and its judge's reason come from the candidate's runs.
 CANDIDATE_EVIDENCE = """select d.*, d.candidate_id || '|' || d.qid as evidence_key, c.question,
       d.role = 'target' as is_target, d.role = 'regression' as regression,
+      -- the question by question comparison: fixed (failed every try before,
+      -- passed every try with it), regressed (the keep rule's regression),
+      -- unstable (passed some tries and failed others, on either side), or same
+      case when d.role = 'regression' then 'regressed'
+           when d.base_attempts > 0 and d.candidate_attempts > 0 and d.base_failed = d.base_attempts
+                and d.candidate_failed = 0 then 'fixed'
+           when (d.base_failed > 0 and d.base_failed < d.base_attempts)
+                or (d.candidate_failed > 0 and d.candidate_failed < d.candidate_attempts) then 'unstable'
+           else 'same' end as change,
       k.statistic as decision_p, k.result as decision_result,
       f.failed_answer_key, f.failed_judge_reason
     from (select * from ({decision_question})
@@ -1527,6 +1536,14 @@ source: candidate_evidence is {db}.sql(\"\"\"{candidate_evidence}\"\"\") extend 
     select: candidate_id, qid, question, is_target, regression, base_failed, base_attempts, candidate_failed,
       candidate_attempts, decision_p, decision_result
     order_by: candidate_id, qid
+    limit: 5000
+  }}
+  // Every question the keep rule read for one candidate, with how it
+  // changed, filtered by candidate_id.
+  view: by_change is {{
+    where: role != 'held' and role != 'set_aside'
+    select: qid, change
+    order_by: qid
     limit: 5000
   }}
   // The candidates that targeted one question, filtered by qid.

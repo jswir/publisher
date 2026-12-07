@@ -37,7 +37,7 @@
 // sentences from them. It shows answer keys: the app is for the people optimizing, and only modelers can open the
 // package. (The scripts an agent runs never print one.) DOM calls only: no model value passes through innerHTML.
 import { dataApp, block as kitBlock, dataTable, pageHead, blocks, h as kitH, query as kitQuery, S, C, store } from './kit/kit.js'
-import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, answerKey, pValue, surePct, sureLine, errorText, sourceWords,
+import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, answerKey, pValue, surePct, sureLine, changeLine, errorText, sourceWords,
   queryLine, histogram, parse, notScored, delta, isTrue, selectionText, recentLine, rangesOverlap, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy,
   groupTries, tryWords, wasCut, withoutMoney } from './words.js'
 
@@ -90,6 +90,7 @@ const Q = {
   evidence: (id) => one('candidate_evidence', 'by_question', 'candidate_id', id),
   life: (id) => one('candidate_events', 'life', 'candidate_id', id),
   decisions: (id) => one('decisions', 'by_round', 'candidate_id', id),
+  changes: (id) => one('candidate_evidence', 'by_change', 'candidate_id', id),
   query: (id) => one('timings', 'query_history', 'query_id', id),
 }
 
@@ -809,6 +810,12 @@ function candidatePage(s) {
         what: 'For each target, each regression and each question that failed with the candidate: failures out of tries on the model it started from and with the candidate, pooled over every measurement of each, reruns included. A failure is an answer with a verdict that did not pass. A candidate is kept only if its targets never fail with it, the difference is unlikely to be chance, and no question that always passed before fails twice or more with it.',
         rows: ([rows]) => rows.map((e) => ({ ...e, part: ROLE_WORDS[e.role] || 'Failed with the candidate', base: `${e.base_failed} of ${e.base_attempts} failed`, cand: `${e.candidate_failed} of ${e.candidate_attempts} failed` })),
         columns: [{ key: 'qid', label: 'Question', format: questionText }, { key: 'part', label: 'It is a' }, { key: 'split', label: 'Split' }, { key: 'base', label: 'Before' }, { key: 'cand', label: 'With the candidate' }],
+      }),
+      block({
+        kicker: 'Question by question', period: false, allowEmpty: true, reserve: 80, queries: () => [Q.changes(id)],
+        what: 'Every question the keep rule read, on the model it started from and with the candidate, pooled over every try: fixed (failed every try before, passed every try with it), unchanged, unstable (passed some tries and failed others, on either side) or regressed. Counted by question, not by answer, because both sides answered the same questions.',
+        headline: ([rows]) => changeLine(rows, questionText) || null,
+        draw: ([rows], body) => (arr(rows).length ? put(body) : hide(body)),
       }),
       tableBlock({
         kicker: 'Each time the keep rule read it', queries: () => [Q.decisions(id)], hideEmpty: true,
