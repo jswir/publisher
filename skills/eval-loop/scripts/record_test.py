@@ -2636,6 +2636,35 @@ class TwoTargetTest(unittest.TestCase):
         self.assertEqual(c["alpha"]["token_rise_large"], "true")
         self.assertAlmostEqual(float(c["beta"]["token_change"]), 1810 / 910 - 1)
 
+    def test_improve_runs_publish_in_the_order_they_started(self):
+        """publish_queue: the running improve runs, the first to start first.
+        A running measure run never publishes, so it is not in the queue."""
+        import datetime
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        ago = lambda m: (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=m)).isoformat()
+        with contextlib.redirect_stdout(io.StringIO()):
+            for w, target, task, kind, m in (("w1", "beta", "improve-latency", "improve_latency", 20),
+                                             ("w2", "alpha", "improve-quality", "improve_quality", 30),
+                                             ("w3", "gamma", "measure-quality", "measure_quality", 40)):
+                record.write(d, "step", w, [{"workflow_run_id": w, "target": target, "seq": 1, "task": task,
+                                             "kind": kind, "event": "started", "at": ago(m), "status": "",
+                                             "command": False}])
+                record.write(d, "target", f"t_{target}", [{"environment": "demo", "target": target, "revision": 1,
+                                                          "workflow_run_id": "", "at": ago(60), "quality": True,
+                                                          "latency": True, "removed": False}])
+        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"opt_{t}__*.csv"))]
+                 for t in record.SCHEMA}
+        sql = history_model.sources(parts)["targets"]
+        rows = self.rows(sql, "where improve_running_since is not null order by improve_running_since")
+        self.assertEqual(sorted(json.loads(r)["target"] for r in rows), ["alpha", "beta"])
+        r = subprocess.run(["duckdb", "-csv", "-noheader", "-c", f"select target from ({sql}) where "
+                            "improve_running_since is not null order by improve_running_since"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.stdout.split(), ["alpha", "beta"], r.stderr)
+        model = history_model.build({t: [] for t in record.SCHEMA}, "duckdb")
+        self.assertIn("view: publish_queue is", model.split("source: targets is", 1)[1].split("\nsource:", 1)[0])
+
 
 class SetNoiseTest(unittest.TestCase):
     """A measure-quality check (two runs of one model, stored with no role)

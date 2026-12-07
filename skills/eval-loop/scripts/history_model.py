@@ -1093,12 +1093,16 @@ ENTITY_NEEDS = """select n.*, c.split, c.question, n.target || '|' || n.qid || '
 # run first, then the one run longest ago.
 QUALITY_KINDS = "('measure_quality', 'improve_quality')"
 LATENCY_KINDS = "('measure_latency', 'improve_latency')"
+# The runs that end by publishing the target's draft. They publish one at a
+# time per environment: see the publish_queue view.
+IMPROVE_KINDS = "('improve_quality', 'improve_latency')"
 TARGETS = f"""with seen as (select target from ({{workflow}}) union select target from ({{case}})),
     l as (select target,
             max(started_at) filter (where not command and kind in {QUALITY_KINDS}) as last_quality_run_at,
             max(started_at) filter (where not command and kind in {LATENCY_KINDS}) as last_latency_run_at,
             bool_or(status = 'running' and kind in {QUALITY_KINDS}) as quality_running,
-            bool_or(status = 'running' and kind in {LATENCY_KINDS}) as latency_running
+            bool_or(status = 'running' and kind in {LATENCY_KINDS}) as latency_running,
+            min(started_at) filter (where status = 'running' and kind in {IMPROVE_KINDS}) as improve_running_since
           from ({{steps}}) group by target),
     t as (select * from ({{target}}))
     select coalesce(t.target, s.target) as target, t.environment,
@@ -1109,6 +1113,7 @@ TARGETS = f"""with seen as (select target from ({{workflow}}) union select targe
       t.changed_by, t."at" as changed_at,
       l.last_quality_run_at, l.last_latency_run_at,
       coalesce(l.quality_running, false) as quality_running, coalesce(l.latency_running, false) as latency_running,
+      l.improve_running_since,
       coalesce(l.last_quality_run_at, timestamp '1970-01-01') as quality_turn_at,
       coalesce(l.last_latency_run_at, timestamp '1970-01-01') as latency_turn_at,
       greatest(coalesce(l.last_quality_run_at, timestamp '1970-01-01'),
@@ -1938,6 +1943,17 @@ source: targets is {db}.sql(\"\"\"{targets}\"\"\") extend {{
     select: environment, target, last_latency_run_at, latency_turn_at
     order_by: latency_turn_at, target
     limit: 1
+  }}
+  // The improve runs still running, the one that started first first. Their
+  // publishes take turns in this order: a run publishes its draft only when
+  // its own target is the first row, so two publishes never move main under
+  // each other's drafts. A run that started more than LOST_AFTER_HOURS ago
+  // and never ended is lost, and leaves the queue.
+  view: publish_queue is {{
+    where: improve_running_since is not null
+    select: environment, target, improve_running_since
+    order_by: improve_running_since, target
+    limit: 500
   }}
 }}
 
