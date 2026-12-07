@@ -101,6 +101,16 @@ included, which is expected.
    A repair is scored from the next measurement on, and a person reviews it
    (`R review`). Every comparison with a run scored on the old revision sets
    the question aside, so a repair never counts as an edit fixing it.
+
+   A repair stored in an earlier workflow run carries into the next one.
+   `R repair` writes the new revision into the set's `cases.jsonl` at once,
+   and `R push` stores it, so a set pulled again (`pull_set.py`) gets it as
+   the highest revision. The new run's baseline scores the question against
+   that revision, with status `repaired`, as it would a verified key. Its
+   baseline and its candidates then share one revision, so the keep rule
+   counts the question again. It is set aside only when compared with a run
+   scored before the repair. Until a person reviews it, `R check` also
+   prints each run's number without it.
 5. **When a person lets an agent decide.** A person who reads a held question
    can ask an agent to decide it instead of deciding it themselves. Then you
    are started on that question with that request, and you choose: reword it
