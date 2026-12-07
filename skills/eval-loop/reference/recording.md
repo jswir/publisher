@@ -180,9 +180,13 @@ with no candidate, such as a measurement, still records the key read.
   path, a shell command, an MCP query) naming a place a key lives, as the
   blind rule lists them, or the stored `golden`, `answer` and `answer_text` or
   `judge_reason` columns. Content: a key's query, verify query, rubric,
-  agreement note or text value, in anything the agent received. A key's
-  numbers count only as weak hits, which void nothing: a correct query
-  result holds the same number.
+  agreement note or text value, in anything the agent received. Key text
+  that also appears in the target model's `.malloy` files is left out. A
+  key's query often copies a model line, such as a source's filter, and
+  the conductor must read the model to edit it. The model is the folder
+  the set's `eval.toml` names as `[model] repo`, read when the audit runs.
+  A key's numbers count only as weak hits, which void nothing: a correct
+  query result holds the same number.
 - **What it cannot catch.** A script that reads a key and prints only
   something derived from it; a key that is only numbers; text an agent was
   told to paraphrase.

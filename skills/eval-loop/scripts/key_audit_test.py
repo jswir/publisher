@@ -20,6 +20,7 @@ RUBRIC = "Reports the quarter-over-quarter change for denim, broken out by chann
 CASE = {"id": "q-7", "question": "How did denim do?",
         "golden": {"kind": "scalar", "status": "verified", "value": {"denim_change": 1830000},
                    "canonicalQuery": QUERY, "rubric": RUBRIC}}
+MODEL_LINE = "dimension: browser_family is lower(regexp_extract(user_agent, '^([A-Za-z]+)'))"
 SHORT = {"id": "q-short", "golden": {"kind": "criteria", "rubric": "Says yes."}}
 
 
@@ -119,6 +120,38 @@ class AuditTest(unittest.TestCase):
         self.write([{"type": "attachment", "timestamp": "2026-12-06T10:06:00Z",
                      "attachment": {"prompt": f"<cross-session-message>rubric: {RUBRIC}</cross-session-message>"}}])
         self.assertEqual([h["what"] for h in self.hits()], [["rubric"]])
+
+    def model_and_key(self):
+        """A key whose query copies a model line word for word, then goes on
+        with text of its own. Returns the model file and the key-only text."""
+        pkg = self.tmp / "pkg"
+        pkg.mkdir()
+        model = pkg / "sessions.malloy"
+        model.write_text("source: sessions is duckdb.table('sessions.parquet') extend {\n"
+                         f"  {MODEL_LINE}\n"
+                         "  measure: session_count is count()\n}\n")
+        own = "run: sessions -> { group_by: browser_family; aggregate: slow_share is avg(pick 1 when seconds > 900 else 0) }"
+        case = {"id": "q-9", "golden": {"kind": "table", "canonicalQuery": f"{MODEL_LINE}\n{own}"}}
+        (self.set / "cases.jsonl").write_text(json.dumps(case) + "\n")
+        (self.set / "eval.toml").write_text('[model]\nrepo = "../pkg"\n')
+        return model, own
+
+    def test_reading_the_target_model_is_not_a_key_read(self):
+        model, _ = self.model_and_key()
+        numbered = "".join(f"{n:6}\t{l}\n" for n, l in enumerate(model.read_text().splitlines(), 1))
+        self.write([tool_use(1, "Read", {"file_path": str(model)}), tool_result(1, numbered)])
+        # Without the model to compare against, the shared line is a hit.
+        self.assertEqual(len(key_audit.audit(self.set, key_audit.transcript_files([str(self.session)]),
+                                             model=[])), 1)
+        # The set's eval.toml names the package, so the line is left out.
+        self.assertEqual(self.hits(), [])
+
+    def test_key_text_that_is_not_in_the_model_is_still_caught(self):
+        model, own = self.model_and_key()
+        self.write([tool_use(1, "Read", {"file_path": str(model)}), tool_result(1, model.read_text()),
+                    tool_use(2, "Bash", {"command": "ls"}), tool_result(2, own)])
+        [h] = self.hits()
+        self.assertEqual((h["strength"], h["qid"], h["what"], h["line"]), ("strong", "q-9", ["query"], 4))
 
     def test_a_number_alone_is_weak(self):
         self.write([tool_result(1, "denim changed by 1,830,000 this quarter")])

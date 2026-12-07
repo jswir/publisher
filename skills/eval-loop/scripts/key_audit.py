@@ -40,7 +40,11 @@ Two checks:
   keys by design and prints only statuses.
 - **content**: distinctive text of a key (its query, verify query, rubric,
   agreement note and string values) in anything the agent received: tool
-  results, messages from people or other agents, sub-agents' results.
+  results, messages from people or other agents, sub-agents' results. Key
+  text that is also in the target model's .malloy files, as they are when
+  the audit runs, is left out: a key's query often copies a model line,
+  and the conductor reads the model to edit it. The model is the set's
+  eval.toml [model] repo, or `--model`.
 
 Both are strong hits. A key's numbers are reported as weak hits only: a
 correct query result holds the same number. The report never prints a key's
@@ -65,6 +69,9 @@ import re
 import secrets
 import sys
 from typing import Any, Iterable, Iterator
+
+# config.py (eval.toml) lives with eval-answer's scripts.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
 
 WINDOW = 48       # characters in one piece of a fingerprint
 MIN_TEXT = 30     # shorter text is too common to prove anything
@@ -151,13 +158,15 @@ def numbers(v: Any) -> Iterator[float]:
             yield from numbers(x)
 
 
-def pieces(text: str) -> list[str]:
+def pieces(text: str, public: str = "") -> list[str]:
+    """Up to MAX_PIECES windows of `text`. A window that is also in `public`
+    (the target model's own text, normalized) is left out: the conductor
+    reads the model to edit it, so seeing that text proves nothing."""
     t = norm(text)
     if len(t) < MIN_TEXT:
         return []
-    if len(t) <= WINDOW:
-        return [t]
-    return [t[i:i + WINDOW] for i in range(0, len(t) - WINDOW + 1, WINDOW)][:MAX_PIECES]
+    ws = [t] if len(t) <= WINDOW else [t[i:i + WINDOW] for i in range(0, len(t) - WINDOW + 1, WINDOW)]
+    return [w for w in ws if w not in public][:MAX_PIECES]
 
 
 def number_forms(n: float) -> set[str]:
@@ -170,8 +179,34 @@ def number_forms(n: float) -> set[str]:
     return {str(n), f"{n:,}"}
 
 
-def fingerprints(set_dir: pathlib.Path) -> dict[str, dict]:
-    """qid -> {pieces: [(field, piece)], numbers: {form}}."""
+def model_dirs(set_dir: pathlib.Path) -> list[pathlib.Path]:
+    """The target package's folder: the set's eval.toml [model] repo. None
+    when the set names none."""
+    try:
+        import config
+        repo = config.load(set_dir).get("model", "repo")
+    except Exception:  # noqa: BLE001 -- no readable eval.toml: no model to read
+        return []
+    return [pathlib.Path(repo)] if repo and pathlib.Path(repo).is_dir() else []
+
+
+def model_text(dirs: Iterable[pathlib.Path]) -> str:
+    """The .malloy files of the target package as they are now, normalized
+    and joined, for `fingerprints` to leave out."""
+    import config
+    out = []
+    for d in dirs:
+        for f in ([d] if d.is_file() else config.malloy_files(d)):
+            try:
+                out.append(norm(f.read_text(errors="replace")))
+            except OSError:
+                continue
+    return "\n".join(out)
+
+
+def fingerprints(set_dir: pathlib.Path, public: str = "") -> dict[str, dict]:
+    """qid -> {pieces: [(field, piece)], numbers: {form}}. Key text that is
+    also in `public` (the target model's text) is not part of it."""
     out: dict[str, dict] = {}
     path = set_dir / "cases.jsonl"
     if not path.is_file():
@@ -192,7 +227,7 @@ def fingerprints(set_dir: pathlib.Path) -> dict[str, dict]:
                 texts.append((field, val))
         for s in strings(g.get("value")):
             texts.append(("value", s))
-        ps = [(f, p) for f, t in texts for p in pieces(t)]
+        ps = [(f, p) for f, t in texts for p in pieces(t, public)]
         nums = {s for n in numbers(g.get("value")) for s in number_forms(n)}
         if ps or nums:
             out[qid] = {"pieces": ps, "numbers": nums}
@@ -345,11 +380,13 @@ def what_it_reads(b: dict) -> str:
 
 
 def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=None,
-          marks: list[str] | None = None, scoped: bool = False) -> list[dict]:
+          marks: list[str] | None = None, scoped: bool = False,
+          model: list[pathlib.Path] | None = None) -> list[dict]:
     """With `marks`, audit only the conductor's files among `files`
     (`conductor_files`; raises NotFound); with `scoped`, `files` are already
-    those; otherwise every file."""
-    fps = fingerprints(set_dir)
+    those; otherwise every file. `model` is the target package's folders or
+    files; by default the set's eval.toml [model] repo."""
+    fps = fingerprints(set_dir, model_text(model_dirs(set_dir) if model is None else model))
     conductor = None
     if marks is not None:
         files = conductor_files(files, marks)
@@ -438,6 +475,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="a transcript file or folder; default with --mark: this Claude Code session's")
     ap.add_argument("--mark", action="append", default=[],
                     help="a mark R begin printed, oldest first: audit only the transcript that got it")
+    ap.add_argument("--model", action="append", type=pathlib.Path, default=None,
+                    help="the target package's folder; default: the set's eval.toml [model] repo")
     ap.add_argument("--since", default=None)
     ap.add_argument("--until", default=None)
     ap.add_argument("--json", action="store_true")
@@ -453,7 +492,7 @@ def main(argv: list[str] | None = None) -> int:
         return 3
     try:
         hits = audit(a.set_dir, transcript_files(paths), parse_time(a.since), parse_time(a.until),
-                     a.mark or None)
+                     a.mark or None, model=a.model)
     except NotFound as exc:
         print(f"key audit: could not audit: {exc}", file=sys.stderr)
         return 3

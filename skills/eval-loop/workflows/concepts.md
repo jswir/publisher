@@ -175,7 +175,8 @@ its output to `/dev/null`. Your caller's transcript and the repair agent's
 are not yours and are not read. A tool call that reads a place a key lives,
 or a key's text in anything you received (a tool result, a message from a
 person or another agent, the repair agent's reply), voids every candidate of
-the run: `R decide` refuses, and the app shows the candidate as void, naming
+the run. Key text that is also in the target model's `.malloy` files does not
+count, so reading the model to edit it is safe: `R decide` refuses, and the app shows the candidate as void, naming
 the agent and the call. `R end` refuses too and ends the step as stopped,
 `key_read`, whether or not the run has a candidate. The read stays in your
 transcript, so a new run in the same session is void too: start again from
