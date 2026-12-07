@@ -638,6 +638,18 @@ SET_VERSIONS = """select v.*, m.first_measured, m.last_measured, coalesce(m.meas
                from ({measurement}) where nullif(set_sha, '') is not null group by target, set_sha) m
       using (target, set_sha)"""
 
+# The measured noise of each set: every VALID baseline check (the baseline
+# against itself, an A/A check), with the set and model its runs measured.
+# The check and check_run rows store it; this only joins them to the set.
+SET_NOISE = """select c.target, c.workflow_run_id, c.check_n, c.at, c.compared, c.flips, c.flip_low, c.flip_high,
+      r.set_sha, r.model_key
+    from ({check}) c
+    join (select cr.workflow_run_id, cr.check_n, max(m.set_sha) as set_sha,
+                 max(coalesce(nullif(m.content_hash, ''), m.base_version)) as model_key
+          from ({check_run}) cr join ({measurement}) m on m.run_id = cr.run_id
+          group by cr.workflow_run_id, cr.check_n) r using (workflow_run_id, check_n)
+    where c.role = 'baseline' and c.verdict = 'VALID'"""
+
 # An answer is scored when it has an outcome other than `none`
 # (record.ANSWER_OUTCOMES): a near match is scored and did not pass. Every
 # count of scored answers here uses this, and record.quality_summary the same.
@@ -1171,6 +1183,20 @@ source: question_stability is {db}.sql(\"\"\"{question_stability}\"\"\") extend 
     select: qid, question, stability, passes, tries, runs, doubted
     order_by: stability, qid
     limit: 5000
+  }}
+}}
+
+// The measured noise of each set: each A/A check (the baseline against
+// itself) and how many questions changed verdict between its two runs.
+source: set_noise is {db}.sql(\"\"\"{set_noise}\"\"\") extend {{
+  measure:
+    checks is count()
+    flips_total is flips.sum()
+    compared_total is compared.sum()
+  view: by_set is {{
+    group_by: set_sha
+    aggregate: checks, flips_total, compared_total, last_check is max(`at`)
+    order_by: last_check desc
   }}
 }}
 
@@ -2000,6 +2026,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("key_history", KEY_HISTORY, "golden_all review")
     part("set_versions", SET_VERSIONS, "set_version measurement")
     part("question_stability", QUESTION_STABILITY, "measurement answer case")
+    part("set_noise", SET_NOISE, "check check_run measurement")
     part("measurement_labelled", MEASUREMENT_LABELLED, "measurement candidate candidate_run workflow",
          kind_label=label("'measure_' || m.kind", KIND_LABEL), version_words=VERSION_WORDS,
          test_package=TEST_PACKAGE_WORDS,

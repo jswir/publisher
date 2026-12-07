@@ -2742,6 +2742,23 @@ class StabilityTest(Base):
         self.assertEqual(r.stdout.splitlines(), ["q0|2|2|2|stable_pass", "q1|2|2|1|unstable", "q3|2|2|0|stable_fail"])
 
 
+    def test_a_valid_baseline_check_is_the_sets_measured_noise(self):
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        self.R("begin", "--task", "improve-quality", "--target", TARGET)
+        wf = self.state()["workflow"]
+        self.fake.verdicts[f"q-{wf}-1b"] = {**self.fake.default, "q1": "no_match"}
+        self.R("measure"), self.R("measure"), self.R("check")
+        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.out.glob(f"{record.PREFIX}{t}__*.csv"))]
+                 for t in record.SCHEMA}
+        body = history_model.sources(parts, TARGET)["set_noise"]
+        r = subprocess.run(["duckdb", "-list", "-noheader", "-c",
+                            f"select flips, compared, set_sha is not null, model_key from ({body})"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), [f"1|{len(QIDS)}|true|1.0.0"])
+
+
 class OutcomeTest(Base):
     """One definition of scored: a near match is scored and did not pass,
     in the check's numbers and in every view of the history model."""
