@@ -123,6 +123,11 @@ of up to 3 candidates and what became of each. Candidates are screened on
 
 The number for people is the test split of the confirm check, or, with no
 confirm check, of the last kept candidate's check: no decision looked at it.
+A set with only dev questions has no such number. Report the dev split of
+that same check, labelled as dev, and say in one sentence that every keep
+decision read those questions, so it overstates how the edit does on
+questions nobody tuned against. Name adding holdout and test questions as
+the next step for the set's owner.
 
 **Reply:** first, this run's page in the history app. Then each candidate:
 what it targeted and why, what it answered (`focus`, `all`, or `focus` that

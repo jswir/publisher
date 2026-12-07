@@ -283,15 +283,17 @@ has none, and means `all`.
   questions that passed both, drawn by a hash seeded with the workflow run.
   Every candidate of a workflow run gets the same guard; only its targets
   differ. That is all the keep rule reads: the targets, no regression on
-  questions that passed before, and both dev and holdout answered. It saves
-  the questions that pass every time.
+  questions that passed before, and both dev and holdout answered (a set
+  with no holdout passes that rule). It saves the questions that pass every
+  time.
 - **`rerun`**: the questions `R decide` asked to rerun.
 
 `focus` **falls back to `all`** for that candidate, and the measurement
 stores what was asked for and why, when it would be too thin to guard the
 keep rule: the set has fewer than 30 questions (`small_set`); the candidate
 names fewer than 3 targets (`few_targets`); no holdout question passed both
-runs of the baseline check (`no_holdout_stable_pass`); or the candidate it
+runs of the baseline check (`no_holdout_stable_pass`), which is always so
+for a set with only dev questions; or the candidate it
 builds on was measured on `all` (`base_kept_on_all`), whose runs are then
 its base. `R measure` prints the fallback: say it in your reply.
 
