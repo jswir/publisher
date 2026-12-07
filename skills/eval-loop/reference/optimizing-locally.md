@@ -96,8 +96,19 @@ Put it in `<set>`, the folder a run works on. Paths resolve from the file.
     [storage]
     kind = "local"              # rows go to <work>/optimization/rows/
 
-`set.json` names the truth package: `"truthPackage": "optimization"`. Leave
-`[storage]` out and the conductor asks you whether you want local files or a
+`set.json` names the truth package: `"truthPackage": "optimization"`.
+
+**The history package's name.** Locally it is the truth package: the truth
+server serves `[truth] package_dir` under the name in set.json's
+`truthPackage`, whatever the folder is called. Step 1 names it
+`optimization`, the name a host uses. A set made when each target had a
+history package of its own names it `<target>-opt`, and then every address
+below takes `<target>-opt` where it says `optimization`, and `pull_set.py`
+takes `--package <target>-opt`. To see the name the running server uses,
+list its packages: `curl -s http://localhost:4881/api/v0/environments/opt/packages`
+(`[truth] port` and `environment` from eval.toml).
+
+Leave `[storage]` out and the conductor asks you whether you want local files or a
 loader command, and writes your answer here.
 
 Leave `[published]` out on a local run: it names a host that holds the
@@ -164,7 +175,7 @@ what the answerer held in its `run.json`: `answererManifest` and
 | load the rows | `R push` |
 | an editable copy of the target | the watched package in your repository. Work on a branch. |
 | open a pull request | yours to open from that branch. Run `R pr --url <url>` only once one exists. |
-| an editable copy of the history package | `<work>/optimization` itself. There is no pull request. |
+| an editable copy of the history package | `[truth] package_dir` itself (`<work>/optimization` above). There is no pull request. |
 | the logs query | none locally. For a latency workload, write `workload.jsonl`, or read the model server's log with `E local-history --set <set> --log <server root>/publisher.log --out <dir>`. |
 | a token | none: a local Publisher takes no token. |
 | check a data claim with a query | ask the model server: a source of the target, or a bare `connection.table()` source. Never ask the truth server: the key audit counts a read of its `truth/` folder as a key read. When this session has the `malloy` MCP tools connected to the model server, use `execute_query`. Otherwise use its REST query endpoint, with `[model] port` and `environment` from eval.toml: `curl -s -X POST http://localhost:<port>/api/v0/environments/<env>/packages/<target>/models/<model path>/query -H 'content-type: application/json' -d '{"query":"run: <source> -> { ... }","compactJson":true}' \| jq -r .result`. There is no `E` verb for it, and no script to write. |
@@ -176,7 +187,7 @@ what the answerer held in its `run.json`: `answererManifest` and
 | each run (answers, transcripts, verdicts) | `[paths] workdir`/`runs/<label>/` |
 | the rows `R` stores | `<work>/optimization/rows/<table>/`, one file per batch |
 | `R`'s state, and CSVs not yet pushed | `<work>/opt/` |
-| the app | `http://localhost:4881/environments/opt/packages/optimization/index.html?target=<target>` |
+| the app | `http://localhost:4881/environments/opt/packages/<history package>/index.html?target=<target>`, where `<history package>` is set.json's `truthPackage`: `optimization`, or `<target>-opt` for an older set |
 
 Rebuild the app (step 4) only when `eval-loop` changes. Add `?check=1` to
 its address to see a banner that says whether any section failed.
