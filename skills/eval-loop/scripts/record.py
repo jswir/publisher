@@ -405,6 +405,14 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # The model entities the golden depends on, and the ones of those
         # retrieval returned to the answerer: entity ids, comma-joined.
         ("entities_required", "varchar", V), ("entities_delivered", "varchar", V),
+        # Whether search found everything the key needs, as score_retrieval
+        # scored it: `complete` (recall 1.0), `short`, or `not_checkable` (the
+        # key names no entity, or a search response was not recorded). With
+        # its recall: the share of the needed entities delivered, where a
+        # group of alternatives counts once. Empty on a row written before
+        # these were recorded; the history model then reads the two lists.
+        ("retrieval", "varchar", ("complete", "short", "not_checkable", "")),
+        ("retrieval_recall", "double", V),
         # The content of the key it was scored against (golden.content_sha).
         ("golden_sha", "varchar", V),
         # Terms the answer depended on that the model does not define, or
@@ -1997,16 +2005,21 @@ def answer_detail(run: pathlib.Path, events: list[dict], cases: dict[str, dict])
         calls = e.get("host_tool_uses")
         if calls is None and (e.get("n_get_context") is not None or e.get("n_execute") is not None):
             calls = (e.get("n_get_context") or 0) + (e.get("n_execute") or 0)
-        required = delivered = None
+        required = delivered = recall = None
+        retrieval = "not_checkable"
         case = cases.get(e.get("qid")) or {}
         if score_retrieval.groups(case.get("expectedEntities") or {}):
             try:
-                route = score_retrieval.score_case(case, events, score_retrieval.attempt_key(e),
-                                                   s.get("verdict"))["delivery"]
+                scored = score_retrieval.score_case(case, events, score_retrieval.attempt_key(e),
+                                                    s.get("verdict"))
+                route = scored["delivery"]
                 required = ",".join(sorted(route))
                 delivered = ",".join(sorted(k_ for k_, v in route.items() if v != "missing"))
+                recall = scored["recall"]
+                if recall is not None:
+                    retrieval = "complete" if recall >= 1.0 else "short"
             except Exception:  # noqa: BLE001 -- a ledger this scorer cannot read: store none
-                pass
+                retrieval = None
         out[k] = {"final_query": clip("answer", "final_query", e.get("final_query")),
                   "answer_text": clip("answer", "answer_text", text),
                   "judge_reason": clip("answer", "judge_reason", s.get("reason"), one_line=True),
@@ -2017,6 +2030,7 @@ def answer_detail(run: pathlib.Path, events: list[dict], cases: dict[str, dict])
                                          e.get("cache_write_tokens")),
                   "output_tokens": tokens(e.get("output_tokens")),
                   "entities_required": required, "entities_delivered": delivered,
+                  "retrieval": retrieval, "retrieval_recall": recall,
                   "scorer": s.get("scorer") or ("llm" if s.get("verdict") else ""),
                   "judge_votes": s.get("judge_votes"), "judge_agree": s.get("judge_agree")}
     return out

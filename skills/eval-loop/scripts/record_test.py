@@ -2676,6 +2676,72 @@ def two_target_rows(d: pathlib.Path) -> None:
                                           "quality": True, "latency": False, "removed": False}])
 
 
+class RetrievalSplitTest(unittest.TestCase):
+    """Each answer's retrieval split and each try's counts, in DuckDB, on
+    rows written as R writes them: stored states, and older rows read from
+    their two entity lists."""
+
+    def setUp(self):
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        self.d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d, True)
+        base = {"target": TARGET, "workflow_run_id": "w1"}
+        m = lambda rid, role, at, side="a": {**base, "run_id": rid, "kind": "quality", "role": role,  # noqa: E731
+                                              "check_n": 1, "side": side, "started_at": at}
+        a = lambda rid, q, outcome, state="", recall=None, req="", got="": {  # noqa: E731
+            **base, "run_id": rid, "qid": q, "attempt": 0, "outcome": outcome, "retrieval": state,
+            "retrieval_recall": recall, "entities_required": req, "entities_delivered": got}
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(self.d, "measurement", "m", [m("r_a", "", "2026-12-01T00:00:00"),
+                                                      m("r_b", "", "2026-12-02T00:00:00", "b"),
+                                                      {**m("r_c", "candidate", "2026-12-03T00:00:00"), "check_n": 2}])
+            record.write(self.d, "answer", "a", [
+                a("r_a", "q1", "pass", "complete", 1.0), a("r_a", "q2", "fail", "complete", 1.0),
+                a("r_a", "q3", "pass", "short", 0.5), a("r_a", "q4", "near", "short", 0.0),
+                a("r_a", "q5", "pass", "not_checkable"), a("r_a", "q6", "none", "complete", 1.0),
+                # Written before the state was stored: read from the lists.
+                a("r_a", "q7", "fail", req="m:s:a,m:s:b", got="m:s:a"), a("r_a", "q8", "pass", req="m:s:a", got="m:s:a,m:s:x"),
+                a("r_a", "q9", "pass"),
+                # Written before outcomes were stored: not scored, as the pass rate reads it.
+                a("r_a", "q10", "", "complete", 1.0),
+                a("r_b", "q1", "pass", "complete", 1.0), a("r_c", "q1", "fail", "short", 0.0)])
+        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.d.glob(f"{record.PREFIX}{t}__*.csv"))]
+                 for t in record.SCHEMA}
+        self.src = history_model.sources(parts, TARGET)
+
+    def sql(self, name: str, select: str, where: str = "") -> list[dict]:
+        r = subprocess.run(["duckdb", "-json", "-c", f"select {select} from ({self.src[name]}) x {where}"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout or "[]")
+
+    def test_each_answer_is_in_one_group(self):
+        got = {r["qid"]: (r["retrieval_group"], r["recall"])
+               for r in self.sql("answer_detail", "qid, retrieval_group, recall", "where run_id = 'r_a'")}
+        self.assertEqual(got, {"q1": ("found_right", 1.0), "q2": ("found_wrong", 1.0), "q3": ("missed_right", 0.5),
+                               # A near match is scored and not right, as the pass rate reads it.
+                               "q4": ("missed_wrong", 0.0), "q5": ("not_checkable", None),
+                               "q6": ("not_scored", 1.0), "q7": ("missed_wrong", 0.5), "q8": ("found_right", 1.0),
+                               "q9": ("not_checkable", None), "q10": ("not_scored", 1.0)})
+        self.assertEqual(set(history_model.SPLIT) | {"not_checkable", "not_scored"}, {g for g, _ in got.values()})
+
+    def test_each_try_counts_its_groups_and_only_the_model_in_use_trends(self):
+        rows = {r["run_id"]: r for r in self.sql("retrieval_points", "*")}
+        p = rows["r_a"]
+        self.assertEqual([p[k] for k in ("found_right", "found_wrong", "missed_right", "missed_wrong", "not_checkable",
+                                         "not_scored", "checked", "found", "scored", "passed")],
+                         [2, 1, 1, 2, 2, 2, 6, 3, 8, 5])
+        self.assertAlmostEqual(p["mean_recall"], 4 / 6)
+        self.assertAlmostEqual(p["found_share"], 0.5)
+        # The DuckDB CLI writes a boolean as text in JSON.
+        flags = lambda r: (r["in_use"], r["is_latest"])  # noqa: E731
+        self.assertEqual(flags(p), ("true", "false"))
+        self.assertEqual(flags(rows["r_b"]), ("true", "true"))
+        # A candidate's draft is never the model in use.
+        self.assertEqual(flags(rows["r_c"]), ("false", "false"))
+
+
 class TwoTargetTest(unittest.TestCase):
     """One model reads every target. Two targets share question ids, so a join
     or a window on a question id alone mixes them: every source filtered to
@@ -3472,6 +3538,8 @@ class StoredTextTest(Base):
         self.assertEqual((a["input_tokens"], a["output_tokens"]), ("100224", "1500"))
         self.assertEqual(a["entities_required"], "dimension:s:year,measure:s:total")
         self.assertEqual(a["entities_delivered"], "measure:s:total")
+        # Search missed one of the two: the split reads it as short, recall 0.5.
+        self.assertEqual((a["retrieval"], a["retrieval_recall"]), ("short", "0.5"))
         (m,) = self.rows("opt_measurement__")
         self.assertEqual((m["answerer_model"], m["judge_model"], m["max_turns"]), ("sonnet", "opus", "30"))
         self.assertNotIn("cost_usd", m)  # a measurement's cost is the sum of its answers' cost_usd
@@ -3482,8 +3550,10 @@ class StoredTextTest(Base):
         self.R("measure")
         a = self.rows("opt_answer__")[0]
         for c in ("final_query", "answer_text", "judge_reason", "seconds", "turns", "tool_calls", "cost_usd",
-                  "entities_required", "entities_delivered", "model_gap"):
+                  "entities_required", "entities_delivered", "model_gap", "retrieval_recall"):
             self.assertEqual(a[c], "", c)
+        # A case that names no entity cannot be checked: never counted as found.
+        self.assertEqual(a["retrieval"], "not_checkable")
 
     def test_every_step_says_what_it_did(self):
         self.baseline()
