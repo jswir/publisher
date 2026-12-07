@@ -33,6 +33,32 @@ from typing import Any
 BILLINGS = ("bytes", "time", "uptime", "fixed")
 DAY_S = 86_400
 
+# The price card: every `[performance]` input that prices a query, a build or
+# a stored byte, or bounds an option, as (column, type, allowed values). It is
+# record.py's `price_card` table after its bookkeeping columns, and the local
+# optimization package's price_card.csv; reference/latency-data.md gives each
+# its unit and what null means.
+PRICE_CARD: tuple[tuple[str, str, tuple[str, ...] | None], ...] = (
+    ("warehouse_billing", "varchar", (*BILLINGS, "")),
+    ("usd_per_tib_scanned", "double", None), ("usd_per_tb_scanned", "double", None),
+    ("min_bytes_per_query", "double", None), ("usd_per_compute_hour", "double", None),
+    ("auto_suspend_seconds", "double", None), ("min_resume_seconds", "double", None),
+    ("active_hours_per_day", "double", None), ("usd_per_gb_month", "double", None),
+    ("credible_usd_per_compute_hour", "double", None), ("credible_usd_per_gb_month", "double", None),
+    ("credible_free_compute_hours_per_month", "double", None), ("credible_free_storage_gb", "double", None),
+    ("table_read_ms", "double", None), ("stored_scan_rows_per_second", "double", None),
+    ("stored_distinct_rows_per_second", "double", None), ("build_factor", "double", None),
+    ("max_query_ms", "double", None), ("max_staleness_hours", "double", None))
+PRICE_COLUMNS = tuple(c for c, _, _ in PRICE_CARD)
+
+
+def price_card(get: Any) -> dict[str, Any]:
+    """The card from a `[performance]` reader (`get(key)`), with the billing
+    mode billing() resolves, so no reader infers it a second way."""
+    card = {c: get(c) for c in PRICE_COLUMNS}
+    card["warehouse_billing"] = billing(card)
+    return card
+
 
 TIB = 2 ** 40
 MIB = 2 ** 20

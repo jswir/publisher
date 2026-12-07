@@ -176,12 +176,10 @@ REBUILT_TYPES: dict[str, dict[str, str]] = {
 }
 
 # Written from eval.toml [performance] at every install: one row, overwritten.
-PRICE_TYPES: dict[str, str] = {
-        "usd_per_compute_hour": "DOUBLE", "usd_per_gb_month": "DOUBLE",
-        "usd_per_tb_scanned": "DOUBLE", "max_query_ms": "DOUBLE",
-        "max_staleness_hours": "DOUBLE", "credible_usd_per_compute_hour": "DOUBLE",
-        "credible_usd_per_gb_month": "DOUBLE", "usd_per_tib_scanned": "DOUBLE",
-        "warehouse_billing": "VARCHAR", "min_bytes_per_query": "DOUBLE",}
+# Its columns are record.SCHEMA's `price_card` after the bookkeeping ones
+# (costmodel.PRICE_CARD), so the card has one definition.
+import costmodel  # noqa: E402
+PRICE_TYPES: dict[str, str] = {c: t.upper() for c, t, _ in costmodel.PRICE_CARD}
 
 # The shapes older callers read, derived from the definitions above.
 APPENDED: dict[str, tuple[tuple[str, ...], str, tuple[str, ...]]] = {
@@ -322,14 +320,14 @@ def install(package: pathlib.Path, prices: dict[str, Any]) -> pathlib.Path:
         append(data / f"{table}.csv", cols, [])
     for table, cols in REBUILT.items():
         append(data / f"{table}.csv", cols, [])
-    import costmodel
     # The billing mode as the simulator resolves it, so the model prices by
     # the same mode without inferring it again.
-    card = {c: prices.get(c) for c in PRICE_COLUMNS}
-    card["warehouse_billing"] = costmodel.billing(prices)
+    card = costmodel.price_card(prices.get)
     # Two sets of one package (a quality set and a speed set) share this
-    # package. A set that prices nothing leaves the card another set wrote.
+    # package. A set that prices nothing leaves the card another set wrote,
+    # under the card's current columns.
     if not any(v not in (None, "") for v in card.values()) and (data / "price_card.csv").is_file():
+        upgrade(data / "price_card.csv", PRICE_COLUMNS)
         return data
     with (data / "price_card.csv").open("w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(PRICE_COLUMNS))
@@ -340,5 +338,9 @@ def install(package: pathlib.Path, prices: dict[str, Any]) -> pathlib.Path:
 
 def install_for(cfg: Any) -> pathlib.Path:
     """install() at the set's optimization package, with its prices."""
-    return install(cfg.optimization_dir(),
-                   {c: cfg.get("performance", c) for c in PRICE_COLUMNS})
+    def get(c: str) -> Any:
+        try:
+            return cfg.get("performance", c)
+        except KeyError:  # a calibrated value (build_factor) is no eval.toml key
+            return None
+    return install(cfg.optimization_dir(), {c: get(c) for c in PRICE_COLUMNS})

@@ -113,9 +113,14 @@ Writers: `R measure` on a latency task, from the replay's `source_rows`;
 
 ## Per price: `price_card`
 
-The set's `[performance]` card, as it was when a workflow run priced an
-option (`R options`). Key: `workflow_run_id`. Readers take the newest card per
-target (`at`). `cost.malloy` in the history package prices from it.
+The prices a workflow run priced its options with (`R options`): each from
+the simulation's own objective in `options.json` (which holds any
+calibration a check measured), else the set's `[performance]`. Its columns
+after `workflow_run_id`, `target` and `at` are `costmodel.PRICE_CARD`, which
+the local optimization package's `price_card.csv` uses too. Key:
+`workflow_run_id`. Readers take the newest card per target (`at`).
+`cost.malloy` in the history package prices from it, through the history
+model's `prices` source.
 
 | Column | Unit | Null means |
 |---|---|---|

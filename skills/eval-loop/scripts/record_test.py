@@ -1372,6 +1372,22 @@ class LatencyTest(Base):
         self.assertEqual(got[("simulate_count", "users", "materialized", "all")][:2], ("", ""))
         self.assertEqual(got[("eval_toml", "orders", "source", "all")], ("", "640000", ""))
 
+    def test_options_stores_the_price_card_it_priced_with(self):
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure")
+        (self.set / "eval.toml").write_text('[performance]\nusd_per_tib_scanned = 6.25\n')
+        sim = self.tmp / "sim-p"
+        sim.mkdir()
+        (sim / "options.csv").write_text("option,kind\nall,materialize\n")
+        # A calibration the simulation priced with wins over the set's default.
+        (sim / "options.json").write_text(json.dumps({"objective": {"build_factor": 1.7, "table_read_ms": 55}}))
+        self.assertEqual(self.R("options", "--simulation", str(sim))[0], 0)
+        (card,) = self.rows("opt_price_card__")
+        self.assertEqual((card["build_factor"], card["table_read_ms"]), ("1.7", "55"))
+        # The billing mode is resolved once, from which price is set; an unset price stays null.
+        self.assertEqual((card["warehouse_billing"], card["usd_per_tib_scanned"], card["usd_per_compute_hour"],
+                          card["target"]), ("bytes", "6.25", "", TARGET))
+
     def test_served_from_is_a_set_and_never_writes_the_retired_name(self):
         self.assertEqual(record.served('["none", "database", "none"]'), "none,database")
         self.assertEqual(record.served(["storage", "none", "extract"]), "extract,none")
@@ -2567,6 +2583,7 @@ class NamesTest(unittest.TestCase):
         names += [record.table_name("flip", f"{wf}_12_fl_half-a"), record.table_name("candidate", cid),
                   record.table_name("candidate_run", f"{cid}_b"), record.table_name("option", f"{wf}_o9"),
                   record.table_name("option_query", f"{wf}_oq9"), record.table_name("source_size", f"{wf}_ss9"),
+                  record.table_name("price_card", f"{wf}_pc9"),
                   record.table_name("log_sample", f"{wf}_ask_20261231")]
         names += [record.table_name("judge_check", lab) for lab in labels]
         names += [record.table_name("candidate_event", f"{cid}_{record.EVENT_CODE[e]}") for e in record.EVENTS]

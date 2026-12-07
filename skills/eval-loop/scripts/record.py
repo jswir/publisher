@@ -293,6 +293,7 @@ BUILD_STATUSES = ("built", "failed", "building", "unknown")
 # freshness window with no refresh schedule stops serving after one window.
 SERVING_STATES = ("serves", "awaiting_build", "live", "expired")
 from set_store import CASE_STATES, GOLDEN_STATUSES, REVIEW_DECISIONS  # noqa: E402
+import costmodel  # noqa: E402
 import rules  # noqa: E402
 # The tables that hold the eval set rather than a run's results.
 SET_TABLES = ("case", "golden", "review", "case_ask", "set_meta")
@@ -605,6 +606,13 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("simulation_id", "varchar", V), ("source", "varchar", V), ("kind", "varchar", V),
         ("grain", "varchar", V), ("measured_at", "timestamp", V), ("rows", "bigint", V),
         ("bytes", "bigint", V), ("method", "varchar", SIZE_METHODS), ("error", "varchar", V)]),
+    # The set's `[performance]` price card as a workflow run priced its
+    # options with it (`R options`): costmodel.PRICE_CARD's columns. Readers
+    # take each target's newest card; the history package's cost.malloy
+    # prices from it.
+    "price_card": (("workflow_run_id",), [
+        ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("at", "timestamp", V),
+        *costmodel.PRICE_CARD]),
     # A version of the set a quality run measured, by its hash
     # (measurement.set_sha): written the first time a workflow run measures
     # it, with a `set_member` row per question and the `case` and `golden`
@@ -2136,6 +2144,30 @@ def simulation_sizes(a, st: State) -> list[dict]:
              "grain": ALL_ROWS, "measured_at": when, "bytes": int(b), "method": "eval_toml"}
             for src, b in sorted(given.items()) if isinstance(b, (int, float))]
     return out
+
+
+def priced_with(a):
+    """What a simulation priced with, one key at a time: its own objective
+    (options.json, with any calibration a check measured), else the set's
+    `[performance]`. None for a key neither sets."""
+    try:
+        used = json.loads((a.simulation / "options.json").read_text()).get("objective") or {}
+    except (OSError, ValueError, AttributeError):
+        used = {}
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+    except Exception:  # noqa: BLE001 -- no eval.toml: nothing was set
+        cfg = None
+
+    def get(k: str):
+        if used.get(k) is not None:
+            return used[k]
+        try:
+            return cfg.get("performance", k) if cfg else None
+        except KeyError:  # a calibrated value (build_factor) is no eval.toml key
+            return None
+    return get
 
 
 def build_rows(st: State, rid: str, cid: str, mat: dict) -> list[dict]:
@@ -3941,6 +3973,8 @@ def cmd_options(a) -> int:
                 "bytes": p.get("bytes") if p.get("bytes") not in (None, "") else None}
                 for p in csv.DictReader(f) if p.get("option") and p.get("qid")])
     write(a.out, "source_size", f"{st.wf}_ss{st['option_n']}{resumed_tag(st)}", simulation_sizes(a, st))
+    write(a.out, "price_card", f"{st.wf}_pc{st['option_n']}{resumed_tag(st)}",
+          [{**base_row(st), "at": now(), **costmodel.price_card(priced_with(a))}])
     st.save()
     names = [r.get("option") or "?" for r in rows]
     print(f"# recorded {len(rows)} option{'s' if len(rows) != 1 else ''} from {a.simulation.name} "

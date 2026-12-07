@@ -1,54 +1,57 @@
 // A rough estimate in dollars of what each replayed row and each simulated
-// option costs the warehouse, at public list prices. Not a bill: a discount, a
-// reservation or a flat-rate plan changes it. The history app shows bytes and
-// time, never these dollars; read them here when you want a price.
+// option costs the warehouse, at each target's price card: the set's
+// [performance] prices, as a run last priced its options (the `prices`
+// source in history.malloy, from the `price_card` table). Not a bill: a
+// discount, a reservation or a flat-rate plan changes it. The history app
+// shows bytes and time, never these dollars; read them here when you want a
+// price.
 //
-// history_model.py writes this file once, with the history model's connection,
-// and never again: edit a price in `prices` and the cost views follow. Prices
-// this file does not list (a warehouse with no public per-byte price, or compute
-// and storage your host bills you for) are unknown, never zero. Only bytes a
-// warehouse reported are priced: a row with none stays null.
+// history_model.py writes this file on every build. To change a price, change
+// the set's eval.toml and run R options again: the next card is the one used.
+// A price the card does not set is unknown, never zero, and so is a row whose
+// warehouse reported no bytes. A warehouse billed by uptime has no cost per
+// query (one query has no cost of its own), so its rows stay null.
+// reference/latency-data.md defines every column.
 import "history.malloy"
 
-#(doc) One row per warehouse and billing plan: its price per TiB (2^40 bytes) scanned, the least it bills a query, and its price per GiB of storage a month. Checked against the vendor's public price page on `as_of`.
-source: prices is {connection}.sql("""
-  select 'bigquery' as warehouse, 'on_demand' as plan,
-    6.25 as usd_per_tib_scanned, 10485760 as min_bytes_per_query,
-    0.02 as usd_per_gib_month_stored,
-    'https://cloud.google.com/bigquery/pricing' as price_page, date '2026-12-06' as as_of
-""") extend {
-  primary_key: warehouse
-}
-
-#(doc) Each replayed row, priced as BigQuery on demand bills it: its bytes, at least the per-query minimum, times the price per TiB. A row the result cache answered (0 bytes) is free.
+#(doc) Each replayed row, priced by its target's newest price card: by bytes (at least the per-query minimum; a row the result cache answered, 0 bytes, is free), by the seconds it ran, or nothing extra on a fixed-cost database.
 source: timing_costs is timings extend {
-  join_one: price is prices on price.warehouse = 'bigquery'
+  join_one: price is prices on price.target = target
   dimension:
-    usd_once is pick null when `bytes` is null pick 0.0 when `bytes` = 0
-      else greatest(`bytes`, price.min_bytes_per_query) / 1099511627776.0 * price.usd_per_tib_scanned
+    usd_per_byte is coalesce(price.usd_per_tib_scanned / 1099511627776.0, price.usd_per_tb_scanned / 1000000000000.0)
+    usd_once is
+      pick null when price.warehouse_billing is null
+      pick 0.0 when price.warehouse_billing = 'fixed'
+      pick median_ms / 3600000.0 * price.usd_per_compute_hour when price.warehouse_billing = 'time'
+      pick null when price.warehouse_billing != 'bytes'
+      pick null when `bytes` is null
+      pick 0.0 when `bytes` = 0
+      else greatest(`bytes`, coalesce(price.min_bytes_per_query, 10485760)) * usd_per_byte
     usd_as_run is usd_once * coalesce(times_run, 1)
   measure:
     usd_once_total is usd_once.sum()
     usd_as_run_total is usd_as_run.sum()
-  #(doc) One replay's estimated cost: each row once, and as often as the workload runs it. Filter by target.
+  #(doc) One replay's estimated cost: each row once, and as often as the workload runs it, with how many rows had a price. A total over some unpriced rows is not the whole: compare priced_rows with rows. Filter by target.
   view: by_replay is {
     group_by: target, run_id, measurement_label, measured_at
-    aggregate: usd_once_total, usd_as_run_total, priced_rows is count(`bytes`), rows is count()
+    aggregate: usd_once_total, usd_as_run_total, priced_rows is count(usd_once), rows is count()
     order_by: measured_at desc
   }
 }
 
-#(doc) Each simulated option, priced at the list prices in `prices` (the simulator's own `warehouse_usd_per_day` used the set's price card): a day of the warehouse's reads with it and one refresh of its tables, per TiB scanned, and its stored tables a month at the warehouse's storage price.
+#(doc) Each simulated option, priced by its target's newest price card when the warehouse bills by bytes: a day of the warehouse's reads with it, one refresh of its tables, and its stored tables a month at the warehouse's storage price (per 10^9 bytes). The simulator's own `usd_per_day` already prices every billing mode; these are the parts in bytes.
 source: option_costs is options extend {
-  join_one: price is prices on price.warehouse = 'bigquery'
+  join_one: price is prices on price.target = target
   dimension:
-    list_warehouse_usd_per_day is warehouse_bytes_per_day / 1099511627776.0 * price.usd_per_tib_scanned
-    list_build_usd is build_bytes / 1099511627776.0 * price.usd_per_tib_scanned
-    list_storage_usd_per_month is stored_bytes / 1073741824.0 * price.usd_per_gib_month_stored
+    usd_per_byte is coalesce(price.usd_per_tib_scanned / 1099511627776.0, price.usd_per_tb_scanned / 1000000000000.0)
+    bytes_billed is price.warehouse_billing = 'bytes'
+    reads_usd_per_day is pick warehouse_bytes_per_day * usd_per_byte when bytes_billed else null
+    build_usd is pick build_bytes * usd_per_byte when bytes_billed else null
+    storage_usd_per_month is stored_bytes / 1000000000.0 * price.usd_per_gb_month
   #(doc) Every option's estimate, the newest simulation first. Filter by target.
-  view: at_list_prices is {
-    select: target, simulation_id, `option`, kind, `source`, list_warehouse_usd_per_day, list_build_usd,
-      list_storage_usd_per_month, simulated_at
+  view: at_card_prices is {
+    select: target, simulation_id, `option`, kind, `source`, reads_usd_per_day, build_usd,
+      storage_usd_per_month, usd_per_day, simulated_at
     order_by: simulated_at desc
   }
 }

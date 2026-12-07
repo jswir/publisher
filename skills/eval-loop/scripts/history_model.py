@@ -9,8 +9,8 @@ writes. Stdlib only.
 
 With --package (the history package, `optimization`, one per environment),
 the model goes to <copy>/history.malloy, the template page to <copy>/public/,
-list prices and the dollar views over them to cost.malloy (once: a person
-may edit a price), truth/ gets its note, and the copy's
+the dollar views over each target's price card to cost.malloy, truth/ gets
+its note, and the copy's
 publisher.json gets the next patch version (a published version never
 changes, so every rebuild is a new one). Leave --target out there: the one
 model reads every target, and the app shows one at a time. The app is one
@@ -1186,6 +1186,11 @@ OPTION_CHOSEN = """select o.*, c.candidate_id, s.status as candidate_status, s.s
       and c.simulation_id = o.simulation_id and c.kind = 'latency'
     left join ({candidate_status}) s on s.candidate_id = c.candidate_id"""
 
+# Each target's newest price card (record.py's `price_card`): what
+# cost.malloy prices a replayed row and an option with.
+PRICES = """select * from ({price_card})
+    qualify row_number() over (partition by target order by "at" desc nulls last, workflow_run_id desc) = 1"""
+
 # One option's forecast for one replayed row, with the option's own facts:
 # what a page of one replayed row reads to say whether it can get faster.
 # `saves_ms` is the time the option is forecast to take off one run of it.
@@ -1864,6 +1869,13 @@ source: builds is {db}.sql(\"\"\"{build}\"\"\") extend {{
   }}
 }}
 
+// Each target's newest price card: the set's [performance] prices as a run
+// last priced its options. cost.malloy prices from it; no view the app runs
+// reads it.
+source: prices is {db}.sql(\"\"\"{prices}\"\"\") extend {{
+  primary_key: target
+}}
+
 // How large each source, or one of its tables, was each time it was measured
 // (record.py's `source_size`). `grain` is `all` for every row.
 source: source_sizes is {db}.sql(\"\"\"{source_size}\"\"\") extend {{
@@ -2244,6 +2256,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("attention", ATTENTION, "workflow case question_status check kind_status candidate_status")
     part("option_chosen", OPTION_CHOSEN, "option candidate candidate_status workflow")
     part("option_rows", OPTION_ROWS, "option_query option_chosen")
+    part("prices", PRICES, "price_card")
 
     def whole(name: str) -> str:
         order: list[str] = []
@@ -2367,12 +2380,10 @@ read of `truth/`.
 
 def place_files(copy: pathlib.Path, db: str) -> None:
     """The history package's files beside the model and the app: cost.malloy
-    (public list prices and the dollar views over them, written once with the
-    model's connection; a person may edit a price, and a rebuild keeps it), and
+    (the dollar views over each target's price card, written on every build:
+    it holds no price of its own, so there is nothing in it to keep), and
     truth/ with its note on where each quality target's truth model goes."""
-    cost = copy / "cost.malloy"
-    if not cost.is_file():
-        cost.write_text((PACKAGE_TEMPLATE / "cost.malloy.tmpl").read_text().replace("{connection}", db))
+    (copy / "cost.malloy").write_text((PACKAGE_TEMPLATE / "cost.malloy.tmpl").read_text())
     (copy / "truth").mkdir(exist_ok=True)
     note = copy / "truth" / "README.md"
     if not note.is_file():
