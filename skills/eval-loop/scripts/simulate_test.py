@@ -1621,3 +1621,77 @@ class RefreshSchedule(unittest.TestCase):
         with unittest.mock.patch.object(sim.urllib.request, "urlopen", return_value=resp):
             tables, _, _ = sim.dry_run_tables("http://h", "e", "p-sim", pathlib.Path("/c"))
         self.assertEqual(tables[0]["freshness"], {"window": "24h", "fallback": "live"})
+
+
+class PriceBasis(unittest.TestCase):
+    """A warehouse price a set leaves unset is BigQuery's public list price,
+    and the option and the report say so (costmodel.with_list_prices)."""
+
+    def objective(self, prices):
+        from unittest import mock
+        base = {"objective": "latency", "table_storage": "warehouse", **prices}
+        cfg = mock.Mock()
+        cfg.get = lambda section, key: base.get(key)
+        return sim.objective(cfg)
+
+    def report(self, o):
+        return sim.report({"options": [], "predictions": [], "objective": o, "assumptions": [],
+                           "unmergeable": [], "label": "x", "tier": "estimate", "from": "r",
+                           "packageErrors": []})
+
+    def test_an_unpriced_set_is_priced_at_list_prices_and_says_so(self):
+        o = self.objective({})
+        self.assertEqual((o["warehouse_billing"], o["usd_per_tib_scanned"], o["min_bytes_per_query"]),
+                         ("bytes", 6.25, sim.costmodel.MIN_BYTES))
+        self.assertAlmostEqual(o["usd_per_gb_month"], 0.02 / 1.073741824)
+        self.assertEqual(o["price_basis"], "list_price")
+        self.assertEqual(o["list_priced"],
+                         "warehouse_billing,usd_per_tib_scanned,min_bytes_per_query,usd_per_gb_month")
+        # Credible prices have no public list: unset stays unknown.
+        self.assertIsNone(o.get("credible_usd_per_compute_hour"))
+        self.assertIsNone(o.get("credible_usd_per_gb_month"))
+        self.assertIn("price basis: list_price: warehouse_billing, usd_per_tib_scanned, "
+                      "min_bytes_per_query, usd_per_gb_month from public list prices", self.report(o))
+        opt, _ = sim.score([row("q", ["category"], ["total_sales"], 900)], [], {**LATENCY, **o}, "baseline")
+        self.assertEqual(opt["price_basis"], "list_price")
+
+    def test_a_price_the_set_gives_wins(self):
+        o = self.objective({"usd_per_tib_scanned": 5.0, "usd_per_gb_month": 0.01})
+        self.assertEqual((o["usd_per_tib_scanned"], o["usd_per_gb_month"]), (5.0, 0.01))
+        self.assertEqual(o["list_priced"], "min_bytes_per_query")
+        full = self.objective({"usd_per_tib_scanned": 5.0, "usd_per_gb_month": 0.01,
+                               "min_bytes_per_query": 0.0})
+        self.assertEqual((full["price_basis"], full["list_priced"], full["min_bytes_per_query"]),
+                         ("price_card", None, 0.0))
+        self.assertIn("price basis: price_card", self.report(full))
+
+    def test_a_warehouse_billed_by_time_gets_no_bigquery_prices(self):
+        o = self.objective({"usd_per_compute_hour": 3.0})
+        self.assertEqual(o["price_basis"], "price_card")
+        self.assertIsNone(o.get("usd_per_tib_scanned"))
+        self.assertIsNone(o.get("usd_per_gb_month"))
+
+
+class UnknownBuildTime(unittest.TestCase):
+    """A source with no timed query builds in an unknown time, never 0 ms."""
+
+    def test_a_source_with_no_timed_query_has_an_unknown_build_time(self):
+        q = row("by_user", ["users.country"], ["total_sales"], 3000)
+        obj = {**LATENCY, "join_aliases": {"order_items": {"users": "people"}}}
+        items, people = copy_of("order_items", 1000), copy_of("people", 1000)
+        opt, _ = sim.score([q], [items, people], obj, "x")
+        self.assertEqual([b["ms"] for b in opt["builds"]], [3000.0, None])
+        self.assertEqual(opt["build_untimed"], ["people"])
+        self.assertIsNone(opt["build_ms"])
+        self.assertIsNone(opt["build_ms_per_day"])
+        self.assertIsNone(opt["warehouse_ms_per_day"])
+        # Unknown neither passes nor fails the build budget...
+        self.assertTrue(opt["feasible"], opt["why_not"])
+        # ...but a known part over it still refuses the option, as a floor.
+        tight = {**obj, "max_build_ms_per_day": 1000.0}
+        opt, _ = sim.score([q], [items, people], tight, "x")
+        self.assertIn("its builds take at least 3 s of warehouse time a day", opt["why_not"])
+
+    def test_an_unknown_build_time_prices_lake_compute_unknown(self):
+        self.assertEqual(sim.costmodel.credible_usd({"credible_usd_per_compute_hour": 1.0}, 0, None, 0),
+                         (None, 0.0))

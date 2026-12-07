@@ -133,6 +133,17 @@ BigQuery on demand's public list prices (`basis` `list_price`,
 $0.02 per GiB stored a month). The list fills a missing card only: a price a
 card leaves unset stays null.
 
+The simulator estimates the same way, price by price
+(`costmodel.with_list_prices`). When the set says nothing about how the
+warehouse bills, it bills by bytes. On a warehouse billed by bytes, an unset
+scan price, per-query minimum or storage price is the list price. A price
+the set gives wins. A warehouse billed by time or a fixed fee gets none of
+the list, which is BigQuery's. Credible's prices have no public list, so an
+unset one stays unknown. The card `R options` stores is the one the simulator
+used: `price_basis` is `list_price` when any price came from the list, and
+`list_priced` names those prices. The `prices` source carries that basis
+through.
+
 | Column | Unit | Null means |
 |---|---|---|
 | `warehouse_billing` | `bytes`, `time`, `uptime` or `fixed` (reference/cost-model.md) | nothing is priced |
@@ -145,6 +156,7 @@ card leaves unset stays null.
 | `credible_free_compute_hours_per_month`, `credible_free_storage_gb` | the organization's monthly free allowance | none |
 | `table_read_ms`, `stored_scan_rows_per_second`, `stored_distinct_rows_per_second`, `build_factor` | ms; rows a second; a ratio: the read and build speeds a check measured | not measured: `costmodel.py`'s defaults |
 | `max_query_ms`, `max_staleness_hours` | ms; hours: the limits options are judged against | no limit |
+| `price_basis`, `list_priced` | `price_card` or `list_price`; the comma-separated prices taken from the list | an older card: read it as `price_card` |
 
 A cost per query on a warehouse billed by `uptime` is null by design: one
 query has no cost of its own (`costmodel.warehouse_usd` prices the day).
@@ -159,9 +171,15 @@ query has no cost of its own (`costmodel.warehouse_usd` prices the day).
   its tables (`build_ms`, `build_bytes`), `refreshes_per_day`, the day's build
   time and budget (`build_ms_per_day`, `max_build_ms_per_day`), the
   warehouse's day (`warehouse_bytes_per_day`, `warehouse_ms_per_day`),
-  `stored_bytes`, and the day's dollars (`usd_per_day` and its three parts).
+  `stored_bytes`, the day's dollars (`usd_per_day` and its three parts), and
+  `price_basis` (`list_price` when any warehouse price is the public list
+  price, else `price_card`).
   `stored_bytes` is null when any table's size is unknown (`options.json`
-  counts them in `stored_bytes_unreported`). A dollar column is null when a
+  counts them in `stored_bytes_unreported`). A table on a source with no
+  timed query has an unknown build time, so `build_ms`, `build_ms_per_day`
+  and `warehouse_ms_per_day` are null (`options.json` names those sources in
+  `build_untimed`). An unknown build time neither passes nor fails the build
+  budget; the known builds alone over it still refuse the option. A dollar column is null when a
   price it needs is not set, or a time or size it prices is unknown. When
   options are compared on cost, one with a known cost ranks before one
   without, and dollars are never compared with warehouse time.

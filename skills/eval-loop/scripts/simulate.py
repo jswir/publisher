@@ -113,7 +113,7 @@ OPTION_COLUMNS = ["option", "kind", "source", "grain", "measures", "tier", "cove
                   "saved_ms_per_day", "build_ms",
                   "refreshes_per_day", "build_ms_per_day", "max_build_ms_per_day",
                   "staleness_hours",
-                  "usd_per_day", "warehouse_usd_per_day", "credible_usd_per_day",
+                  "usd_per_day", "price_basis", "warehouse_usd_per_day", "credible_usd_per_day",
                   "warehouse_ms_per_day", "warehouse_bytes_per_day", "build_bytes",
                   "build_usd_per_day", "storage_usd_per_day", "feasible", "why_not",
                   "how_found",
@@ -186,7 +186,9 @@ def objective(cfg: Any) -> dict[str, Any]:
     if obj not in OBJECTIVES:
         raise SystemExit(f"Invalid eval.toml on 'performance.objective': expected one of "
                          f"{', '.join(OBJECTIVES)}, got {obj!r}. Fix: objective = \"latency\"")
-    return {"objective": obj,
+    # A warehouse price the set leaves unset is estimated at public list
+    # prices (costmodel.with_list_prices), and every option says so.
+    return costmodel.with_list_prices({"objective": obj,
             "max_staleness_hours": get("max_staleness_hours"),
             "max_build_ms_per_day": get("max_build_ms_per_day"),
             "max_usd_per_day": get("max_usd_per_day"),
@@ -219,7 +221,7 @@ def objective(cfg: Any) -> dict[str, Any]:
             "stored_scan_rows_per_second": get("stored_scan_rows_per_second"),
             "stored_distinct_rows_per_second": get("stored_distinct_rows_per_second"),
             "table_storage": config.table_storage(cfg),
-            "max_query_ms": get("max_query_ms")}
+            "max_query_ms": get("max_query_ms")})
 
 
 # ------------------------------------------------------------------ measures
@@ -1341,7 +1343,8 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
 
     # One build of each table: about one pass over the base, as the slowest
     # live query on it, scaled by what a check measured (`build_factor`, 1
-    # until calibrated). A stored copy reads its whole source
+    # until calibrated). A source with no timed query has an unknown build
+    # time, never 0 ms, and so does every total that adds it up. A stored copy reads its whole source
     # (`source_bytes`); a rollup about the most any one query on its source
     # read; a check's measured bytes beat both.
     builds = []
@@ -1351,7 +1354,8 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     size_unknown = 0
     for t in serving:
         on = [r for r in rows if (r.get("shape") or {}).get("sourceName") == t["source"]]
-        ms = max((r["median_ms"] for r in on), default=0.0) * (obj.get("build_factor") or 1.0)
+        timed = [r["median_ms"] for r in on if r.get("median_ms") is not None]
+        ms = max(timed) * (obj.get("build_factor") or 1.0) if timed else None
         # Only the bytes a query reported: a null is "not reported" (say, a
         # host too old to report them), and then this guess is unknown, not 0.
         most = max((r["query_cost_bytes"] for r in on
@@ -1380,15 +1384,17 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             continue
         stored_bytes += size
         lake_stored += size if table_location(t, obj) == LAKE else 0.0
-    build = sum(b["ms"] for b in builds)
+    untimed = sorted({b["source"] for b in builds if b["ms"] is None})
+    build = None if untimed else sum(b["ms"] for b in builds)
     stale = obj["max_staleness_hours"]
     # Builds a day to keep the data within max_staleness_hours: whole builds
     # when the limit is under a day, a fraction (one a week is 1/7) above it.
     per_day = (math.ceil(24 / stale) if stale < 24 else 24 / stale) if stale else 24
-    build_day = round(build * per_day, 1)
+    build_day = None if build is None else round(build * per_day, 1)
     # The lake writes each table it stores for as long as its build runs, and
     # answers from it; the warehouse runs every build's query either way.
-    lake_build_day = round(sum(b["ms"] for b in builds if b["location"] == LAKE) * per_day, 1)
+    lake_ms = [b["ms"] for b in builds if b["location"] == LAKE]
+    lake_build_day = None if None in lake_ms else round(sum(lake_ms) * per_day, 1)
     wh_usd, wh_how = costmodel.warehouse_usd(obj, live, builds, per_day)
     cr_compute, cr_storage = costmodel.credible_usd(obj, lake_read_ms, lake_build_day,
                                                     None if size_unknown else lake_stored)
@@ -1417,10 +1423,15 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     scan_ratio = (round((live_scan + build_scan) / base_scan, 4)
                   if live_scan is not None and build_scan is not None and base_scan else None)
     why_not = []
-    if obj["max_build_ms_per_day"] and build_day > obj["max_build_ms_per_day"]:
-        why_not.append(f"its builds take {span(build_day)} of warehouse time a day ({span(build)} a refresh, "
-                       f"{per_day:g} a day), over the daily build budget of "
-                       f"{span(obj['max_build_ms_per_day'])} (max_build_ms_per_day)")
+    # The builds whose time is known, a day: all of them, or a floor when
+    # some are unknown. Over the budget either way refuses the option; an
+    # unknown part neither passes nor fails it, and the option names it
+    # (`build_untimed`) so the report can say the check is incomplete.
+    known_day = round(sum(b["ms"] for b in builds if b["ms"] is not None) * per_day, 1)
+    if obj["max_build_ms_per_day"] and known_day > obj["max_build_ms_per_day"]:
+        why_not.append(f"its builds take {'at least ' if untimed else ''}{span(known_day)} of warehouse time "
+                       f"a day ({span(known_day / per_day)} a refresh, {per_day:g} a day), over the daily "
+                       f"build budget of {span(obj['max_build_ms_per_day'])} (max_build_ms_per_day)")
     over_budget = costmodel.within_budget(usd, obj, obj.get("baseline_usd"))
     if over_budget and tables:
         why_not.append(over_budget)
@@ -1478,7 +1489,9 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         "saved_ms_per_day": round(saved, 1),
         # Building is a limit (max_build_ms_per_day), never subtracted from
         # the time saved: one build a day serves every run of every query.
-        "build_ms": round(build, 1),
+        "build_ms": None if build is None else round(build, 1),
+        # Sources with no timed query, whose build time is unknown.
+        "build_untimed": untimed,
         "refreshes_per_day": per_day,
         "build_ms_per_day": build_day,
         "max_build_ms_per_day": obj["max_build_ms_per_day"],
@@ -1486,8 +1499,9 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         # tie-break when no price is set, and a fixed-cost database's load.
         # A read the lake answers is not the warehouse's time; every build's
         # query runs in the warehouse wherever its table lives.
-        "warehouse_ms_per_day": round(sum(p["predicted_ms"] * p["count"] for p in preds
-                                          if p["ran_on"] == WAREHOUSE) + build_day, 1),
+        "warehouse_ms_per_day": (None if build_day is None else
+                                 round(sum(p["predicted_ms"] * p["count"] for p in preds
+                                           if p["ran_on"] == WAREHOUSE) + build_day, 1)),
         "warehouse_bytes_per_day": bytes_day,
         "build_bytes": (None if any(b["bytes"] is None for b in builds)
                         else round(sum(b["bytes"] for b in builds))),
@@ -1495,7 +1509,8 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         # What the apps show: physical units, no money.
         "live_bytes_per_day": live_scan,
         "build_bytes_per_day": build_scan,
-        "lake_compute_seconds_per_day": round((lake_read_ms + lake_build_day) / 1000, 3),
+        "lake_compute_seconds_per_day": (None if lake_build_day is None
+                                         else round((lake_read_ms + lake_build_day) / 1000, 3)),
         "queries_failing": len(failing),
         # Forecast stored reads no replay checked against a built table.
         "collation_unknown": sum(1 for p in preds if p["collation"] == "unknown"),
@@ -1516,6 +1531,9 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         "stored_bytes_unreported": size_unknown,
         "staleness_hours": round(24 / per_day, 2),
         "usd_per_day": usd,
+        # `list_price` when a warehouse price came from public list prices
+        # (costmodel.with_list_prices), `price_card` when the set gave them all.
+        "price_basis": obj.get("price_basis"),
         "warehouse_usd_per_day": None if wh_usd is None else round(wh_usd, 4),
         # None when the lake does work and credible_usd_per_compute_hour is
         # unset: unknown, never $0.
@@ -1611,6 +1629,11 @@ def tradeoff(option: dict[str, Any], serving: list[dict[str, Any]],
 SLOW_QUERY_MS = 1000.0   # a query a person waits for, when [performance] slow_query_ms is unset
 
 
+def unknown_last(x: float | None) -> float:
+    """A sort key that puts an unknown amount after every known one."""
+    return math.inf if x is None else x
+
+
 def span(ms: float | None) -> str:
     """A length of time in the unit a person would say it in."""
     if ms is None:
@@ -1621,6 +1644,16 @@ def span(ms: float | None) -> str:
     if s < 120:
         return f"{s:.3g} s"
     return f"{s / 60:.3g} min" if s < 7200 else f"{s / 3600:.3g} h"
+
+
+def price_basis_lines(o: dict[str, Any]) -> list[str]:
+    """The report's line saying where the warehouse prices came from."""
+    if o.get("price_basis") == "list_price":
+        return [f"price basis: list_price: {(o.get('list_priced') or '').replace(',', ', ')} from public "
+                f"list prices (BigQuery on demand), an estimate; set them in [performance] to use your own"]
+    if o.get("price_basis") == "price_card":
+        return ["price basis: price_card: every warehouse price from [performance]"]
+    return []
 
 
 def latency_key(o: dict[str, Any]) -> tuple[float, float, float, float]:
@@ -1709,12 +1742,12 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         # A known cost before an unknown one, never dollars against ms: with
         # no price known anywhere, every option falls back to warehouse time.
         spend: Any = ((False, o["usd_per_day"]) if o["usd_per_day"] is not None
-                      else (True, o["warehouse_ms_per_day"]))
+                      else (True, unknown_last(o["warehouse_ms_per_day"])))
         if obj["objective"] == "latency":
             # Build time breaks a tie and is never traded for speed: it is a
             # limit (max_build_ms_per_day), checked by score().
             after = latency_key(o)
-            spend = (len(ts), o["build_ms_per_day"]) if goal == "fastest" else (spend, len(ts))
+            spend = (len(ts), unknown_last(o["build_ms_per_day"])) if goal == "fastest" else (spend, len(ts))
         # `cheapest` is the same search with the two keys swapped.
         return o, ((after, spend) if goal == "fastest" else (spend, after))
 
@@ -1812,7 +1845,8 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                 def spend(x: list[dict[str, Any]]) -> tuple[bool, float]:
                     sc, _ = score(rows, x, o, "x")
                     return (not sc["feasible"], sc["usd_per_day"] is None,
-                            sc["usd_per_day"] if sc["usd_per_day"] is not None else sc["warehouse_ms_per_day"])
+                            sc["usd_per_day"] if sc["usd_per_day"] is not None
+                            else unknown_last(sc["warehouse_ms_per_day"]))
                 best = min([ts, *found], key=spend)
                 if best is not ts:
                     ts, how = best, how + "; a pick from the fastest search was cheaper"
@@ -1851,7 +1885,7 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     opts.sort(key=lambda o: (not o["feasible"], o["option"] != "fastest",
                              latency_key(o) if obj["objective"] == "latency" else
                              (o["objective_after"] if o["objective_after"] is not None else math.inf),
-                             o["build_ms_per_day"], o["option"]))
+                             unknown_last(o["build_ms_per_day"]), o["option"]))
     return opts, preds
 
 
@@ -1942,7 +1976,7 @@ def check(sim: dict[str, Any], replay_rows: list[dict[str, Any]],
         {"guess": "which queries a table answers (the router's grain rule)",
          "error_ms_per_day": round(sum((c["measured_ms"] - c["predicted_ms"]) * c["count"]
                                        for c in wrong), 1)}]
-    if measured_build is not None:
+    if measured_build is not None and opt.get("build_ms") is not None:
         guesses.append({"guess": "build time: about the slowest live query on the source",
                         "error_ms_per_day": round((measured_build - opt["build_ms"]) * per_day, 1)})
     guesses.sort(key=lambda g: -abs(g["error_ms_per_day"]))
@@ -2122,6 +2156,7 @@ def report(sim: dict[str, Any]) -> str:
     if base and base.get("cost_method"):
         lines.append(f"cost: {base['cost_method']}; today ${base['usd_per_day']:.4g} a day"
                      if base["usd_per_day"] is not None else f"cost: {base['cost_method']}")
+    lines += price_basis_lines(o)
     dec = sim.get("declared") or {}
     for src, where in sorted((dec.get("materialized") or {}).items()):
         lines.append(f"declared: a stored copy of {src}" + (f" (storage={where})" if where else "")
@@ -2182,6 +2217,7 @@ def report(sim: dict[str, Any]) -> str:
                      f"; build {span(x['build_ms'])} a refresh, {x['refreshes_per_day']:g} a day = "
                      f"{span(x['build_ms_per_day'])} a day"
                      + (f" of {span(x['max_build_ms_per_day'])}" if x.get("max_build_ms_per_day") else "")
+                     + (f" (no timed query on {', '.join(x['build_untimed'])})" if x.get("build_untimed") else "")
                      + size)
             lines.append(f"  {'ok ' if x['feasible'] else 'NO '} {name:<40} "
                          f"p50 {span(x['p50_before_ms'])} -> {span(x['p50_after_ms'])}, "

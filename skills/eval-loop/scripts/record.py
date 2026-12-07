@@ -562,6 +562,8 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("build_ms_per_day", "double", V), ("max_build_ms_per_day", "double", V),
         ("stored_bytes", "double", V), ("usd_per_day", "double", V),
         ("warehouse_usd_per_day", "double", V), ("build_usd_per_day", "double", V),
+        # Where its warehouse prices came from (costmodel.with_list_prices).
+        ("price_basis", "varchar", (*costmodel.PRICE_BASES, "")),
         ("storage_usd_per_day", "double", V), ("feasible", "varchar", V),
         ("why_not", "varchar", V),
         # What the option costs the warehouse, in bytes and time: the bytes

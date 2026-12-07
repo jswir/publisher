@@ -1193,7 +1193,7 @@ OPTION_CHOSEN = """select o.*, c.candidate_id, s.status as candidate_status, s.s
 # (costmodel.LIST_PRICES), `basis` `list_price`.
 PRICES = """with card as (select * from ({price_card})
       qualify row_number() over (partition by target order by "at" desc nulls last, workflow_run_id desc) = 1)
-    select card.*, 'price_card' as basis from card
+    select card.*, coalesce(nullif(card.price_basis, ''), 'price_card') as basis from card
     union all by name
     select t.target, {list_prices}, 'list_price' as basis
       from (select target from ({workflow}) union select target from ({timing})

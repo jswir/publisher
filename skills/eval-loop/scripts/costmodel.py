@@ -48,7 +48,10 @@ PRICE_CARD: tuple[tuple[str, str, tuple[str, ...] | None], ...] = (
     ("credible_free_compute_hours_per_month", "double", None), ("credible_free_storage_gb", "double", None),
     ("table_read_ms", "double", None), ("stored_scan_rows_per_second", "double", None),
     ("stored_distinct_rows_per_second", "double", None), ("build_factor", "double", None),
-    ("max_query_ms", "double", None), ("max_staleness_hours", "double", None))
+    ("max_query_ms", "double", None), ("max_staleness_hours", "double", None),
+    # Whether any warehouse price came from LIST_PRICES (`list_price`) or
+    # all from the set (`price_card`), and which ones did (with_list_prices).
+    ("price_basis", "varchar", ("price_card", "list_price", "")), ("list_priced", "varchar", None))
 PRICE_COLUMNS = tuple(c for c, _, _ in PRICE_CARD)
 
 
@@ -73,6 +76,35 @@ MIN_BYTES = 10 * MIB    # BigQuery bills at least 10 MiB a query
 LIST_PRICES: dict[str, Any] = {"warehouse_billing": "bytes", "usd_per_tib_scanned": 6.25,
                                "min_bytes_per_query": MIN_BYTES, "usd_per_gb_month": 0.02 / 1.073741824}
 PRICE_BASES = ("price_card", "list_price")
+
+
+def with_list_prices(obj: dict[str, Any]) -> dict[str, Any]:
+    """`obj` with every warehouse price it leaves unset taken from
+    LIST_PRICES: billing by bytes when nothing says how the warehouse bills,
+    then, on a warehouse billed by bytes, the per-byte price, the per-query
+    minimum and the storage price. The list is BigQuery's, so a warehouse
+    billed by time or a fixed fee gets none of it. A price the
+    set gives wins. Credible's prices have no public list: an unset one stays
+    unknown. `price_basis` is `list_price` when any price came from the list,
+    and `list_priced` names those prices."""
+    out, used = dict(obj), []
+    b = billing(obj)
+    if b is None:
+        out["warehouse_billing"], b = LIST_PRICES["warehouse_billing"], LIST_PRICES["warehouse_billing"]
+        used.append("warehouse_billing")
+    if b == "bytes":
+        if per_byte(obj) is None:
+            out["usd_per_tib_scanned"] = LIST_PRICES["usd_per_tib_scanned"]
+            used.append("usd_per_tib_scanned")
+        if obj.get("min_bytes_per_query") is None:
+            out["min_bytes_per_query"] = LIST_PRICES["min_bytes_per_query"]
+            used.append("min_bytes_per_query")
+        if obj.get("usd_per_gb_month") is None:
+            out["usd_per_gb_month"] = LIST_PRICES["usd_per_gb_month"]
+            used.append("usd_per_gb_month")
+    out["price_basis"] = "list_price" if used else "price_card"
+    out["list_priced"] = ",".join(used) or None
+    return out
 
 
 def per_byte(obj: dict[str, Any]) -> float | None:
@@ -235,17 +267,21 @@ def warehouse_usd(obj: dict[str, Any], live: list[dict[str, Any]],
                               f"{minimum:g} s a resume")
 
 
-def credible_usd(obj: dict[str, Any], read_ms: float, write_ms: float,
+def credible_usd(obj: dict[str, Any], read_ms: float, write_ms: float | None,
                  stored_bytes: float | None) -> tuple[float | None, float | None]:
     """(compute, storage) dollars a day on Credible: reads and build writes at
     `credible_usd_per_compute_hour`, stored bytes at `credible_usd_per_gb_month`.
     Each is None (unknown) when there is something to pay for and its rate
-    is unset, or the stored bytes are unknown; a rate of 0 set on purpose
+    is unset, or the build time or stored bytes are unknown; a rate of 0 set on purpose
     prices them at $0.
     A monthly free allowance (`credible_free_compute_hours_per_month`,
     `credible_free_storage_gb`) comes off first, spread over 30 days; it is
     the organization's, so leave it unset unless this package is all it runs."""
     rate = obj.get("credible_usd_per_compute_hour")
+    if write_ms is None:
+        # A build whose time is unknown: its compute is unknown too.
+        return None, storage_usd(obj, stored_bytes, "credible_usd_per_gb_month",
+                                 obj.get("credible_free_storage_gb") or 0)
     hours = (read_ms + write_ms) / 3.6e6
     hours = max(0.0, hours - (obj.get("credible_free_compute_hours_per_month") or 0) / 30)
     compute = 0.0 if not hours else None if rate is None else hours * rate
