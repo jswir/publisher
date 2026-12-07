@@ -3308,6 +3308,27 @@ class HistoryModelTest(unittest.TestCase):
         self.assertNotIn("other.case", model)
         self.assertIn("static no", out.getvalue())
 
+    def test_another_schema_is_read_alone(self):
+        import tempfile
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        (d / "tables.txt").write_text("opt_case__t_seed\nopt.case\nopt_demo.case\nopt_demo.answer\n")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            history_model.main(["--tables", str(d / "tables.txt"), "--database", "store", "--schema", "opt_demo",
+                                "--out", str(d / "h.malloy")])
+        model = (d / "h.malloy").read_text()
+        self.assertEqual(history_model.read_tables(model, "opt_demo"), {"opt_demo.case", "opt_demo.answer"})
+        self.assertNotIn("opt_case__t_seed", model)
+        self.assertNotIn("from opt.case", model)
+        self.assertIn("static yes", out.getvalue())
+        # A later listing that lacks one of them is refused, as for opt.
+        (d / "tables.txt").write_text("opt_demo.case\n")
+        with self.assertRaises(SystemExit) as e, contextlib.redirect_stdout(io.StringIO()):
+            history_model.main(["--tables", str(d / "tables.txt"), "--database", "store", "--schema", "opt_demo",
+                                "--out", str(d / "h.malloy")])
+        self.assertIn("opt_demo.answer", str(e.exception))
+
     def test_only_keyed_tables_is_static(self):
         self.assertTrue(history_model.is_static({"case": ["opt.case"], "answer": ["opt.answer"]}))
         self.assertFalse(history_model.is_static({"case": ["opt.case"], "answer": ["opt_answer__x"]}))

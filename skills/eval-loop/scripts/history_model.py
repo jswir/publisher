@@ -109,6 +109,7 @@ import costmodel  # noqa: E402
 
 SAFE = re.compile(r"^[a-z_][a-z0-9_]{0,62}(\.[a-z_][a-z0-9_]{0,62})?$")
 SAFE_TARGET = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
+SCHEMA_NAME = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 SAFE_RUN = re.compile(r"^[a-z0-9_]{1,128}$")  # a workflow run id, as record.py writes it
 PACKAGE_TEMPLATE = pathlib.Path(__file__).resolve().parent.parent / "templates" / "history-package"
 TEMPLATE = PACKAGE_TEMPLATE / "public"
@@ -2446,11 +2447,11 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     return {name: whole(name) for name in body}
 
 
-def is_static(batches: dict[str, list[str]]) -> bool:
+def is_static(batches: dict[str, list[str]], schema: str = KEYED_SCHEMA) -> bool:
     """Every table read is keyed: the model names no batch, so it does not
     change when a run appends rows."""
     names = [b for v in batches.values() for b in v]
-    return bool(names) and all(b.startswith((KEYED_SCHEMA + ".", "select ")) for b in names)
+    return bool(names) and all(b.startswith((schema + ".", "select ")) for b in names)
 
 
 SEMVER = re.compile(r"(\d+)\.(\d+)\.(\d+)")
@@ -2525,17 +2526,18 @@ def next_version(publisher_json: pathlib.Path, published: str | None = None, new
     return meta["version"]
 
 
-# A stored table a model reads: a batch, or a keyed table.
-READ_TABLE = re.compile(rf"\bfrom ((?:{PREFIX}[a-z0-9_]+__[a-z0-9_]+)|{KEYED_SCHEMA}\.[a-z_]+)\b")
+def read_tables(model: str, schema: str = KEYED_SCHEMA) -> set[str]:
+    """The stored tables a model reads: its batches, and its keyed tables in `schema`."""
+    return set(re.findall(rf"\bfrom ((?:{PREFIX}[a-z0-9_]+__[a-z0-9_]+)|{re.escape(schema)}\.[a-z_]+)\b", model))
 
 
-def dropped_tables(old_model: str, batches: dict[str, list[str]]) -> list[str]:
+def dropped_tables(old_model: str, batches: dict[str, list[str]], schema: str = KEYED_SCHEMA) -> list[str]:
     """Tables the model being replaced read that the new one would not. A
     stored table is never deleted, so a missing one means the listing was
     incomplete (for example, only the `main` schema was listed, without the
     keyed tables in `opt`)."""
     new = {b for v in batches.values() for b in v}
-    return sorted(set(READ_TABLE.findall(old_model)) - new)
+    return sorted(read_tables(old_model, schema) - new)
 
 
 TRUTH_NOTE = """# Truth models
@@ -2607,6 +2609,10 @@ def main(argv: list[str]) -> int:
                      help="local storage (record.py's [storage] kind = \"local\"): a folder per table, each "
                           "read whole; inside the package, so its server may read it")
     ap.add_argument("--database", help="with --tables: the connection that holds the tables")
+    ap.add_argument("--schema", default=KEYED_SCHEMA,
+                    help=f"with --tables: the schema whose keyed tables the model reads (default {KEYED_SCHEMA}, "
+                         f"where R loads). Any other schema is read alone: a batch table in the listing is "
+                         f"ignored, so a model over made-up rows never reads a real run's")
     ap.add_argument("--target", default=None, help="keep only this target's rows in every source")
     ap.add_argument("--materialize", action="store_true",
                     help="mark the stored tables' sources and measurements #(materialize); rebuild after "
@@ -2639,6 +2645,8 @@ def main(argv: list[str]) -> int:
         return 0
     if not (a.tables or a.csv or a.local) or (a.tables and not a.database):
         ap.error("name the tables: --tables FILE with --database, --local DIR, or --csv DIR")
+    if not SCHEMA_NAME.match(a.schema):
+        raise SystemExit(f"Invalid --schema {a.schema!r}: expected a schema name (lowercase letters, digits, _).")
     if a.run and not a.package:
         raise SystemExit("--run needs --package: the run is named in the app's page.")
     if a.run and not SAFE_RUN.match(a.run):
@@ -2674,31 +2682,31 @@ def main(argv: list[str]) -> int:
         if bad:
             raise SystemExit(f"Not a table name: {', '.join(bad)}. Expected lowercase letters, digits "
                              f"and _, as the database lists them.")
-        for n in names:
+        for n in names if a.schema == KEYED_SCHEMA else ():
             if n.startswith(PREFIX) and "__" in n:
                 t = n[len(PREFIX):].split("__", 1)[0]
                 if t in SCHEMA:
                     batches[t].append(n)
         # A keyed table is read after the batches: its rows win a tie.
         for n in names:
-            if n.startswith(KEYED_SCHEMA + ".") and n.split(".", 1)[1] in SCHEMA:
+            if n.startswith(a.schema + ".") and n.split(".", 1)[1] in SCHEMA:
                 batches[n.split(".", 1)[1]].append(n)
     old = a.out.read_text() if a.out.is_file() else ""
-    lost = dropped_tables(old, batches)
+    lost = dropped_tables(old, batches, a.schema)
     if lost:
         raise SystemExit(f"Refused: {a.out} reads {len(lost)} stored table(s) the listing lacks: "
                          f"{', '.join(lost[:8])}{' ...' if len(lost) > 8 else ''}. A stored table is never "
                          f"deleted, so the listing is incomplete, and the model written from it would lose "
                          f"their rows (the set's, for opt.case and opt.golden: the next pull_set.py fails).\n"
-                         f"Fix: list every table of the database, the keyed tables in the `{KEYED_SCHEMA}` "
-                         f"schema as `{KEYED_SCHEMA}.<table>` as well as the `main` schema, and run this again.")
+                         f"Fix: list every table of the database, the keyed tables in the `{a.schema}` "
+                         f"schema as `{a.schema}.<table>` as well as the `main` schema, and run this again.")
     has_cases = bool(a.set_dir and (a.set_dir / "cases.jsonl").is_file()
                      and (a.set_dir / "cases.jsonl").read_text().strip())
     if has_cases and not (batches["case"] and batches["golden"]):
         raise SystemExit(f"Refused: {a.set_dir} holds questions, but the listing names no "
                          f"{'case' if not batches['case'] else 'golden'} table, so the app and the next set "
-                         f"pull would read none.\nFix: list the keyed tables in the `{KEYED_SCHEMA}` schema "
-                         f"(`{KEYED_SCHEMA}.case`, `{KEYED_SCHEMA}.golden`, ...) with the rest, and run this again.")
+                         f"pull would read none.\nFix: list the keyed tables in the `{a.schema}` schema "
+                         f"(`{a.schema}.case`, `{a.schema}.golden`, ...) with the rest, and run this again.")
     # Checked against every table listed; then only this target's batches are read.
     published = a.published_version
     if a.package and a.publisher and not published:
@@ -2708,7 +2716,7 @@ def main(argv: list[str]) -> int:
         print(f"highest published {published or 'none'}")
     a.out.write_text(build(batches, db, a.target, a.materialize))
     print(f"{a.out}: " + ", ".join(f"{t} {len(v)}" for t, v in batches.items()))
-    print("static " + ("yes" if is_static(batches) else "no"))
+    print("static " + ("yes" if is_static(batches, a.schema) else "no"))
     if a.package:
         page = place_app(a.package, a.run, a.target)
         place_files(a.package, db)
