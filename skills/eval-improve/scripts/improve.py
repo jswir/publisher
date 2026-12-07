@@ -143,7 +143,7 @@ EXPERIMENT_SYNC = """{python} {experiment_py} sync {name} --set {set_dir} --dir 
 SYNC_HELPER = "sync_and_reload.sh"
 
 # For a run nobody is watching. The skill tells a speed edit to wait for the
-# user's yes, because a persisted table costs a build on every refresh. Here
+# user's yes, because a stored table costs a build on every refresh. Here
 # the yes comes later and from the right place: the edit is measured and left
 # on a branch, and a person merges it or does not.
 UNATTENDED = """

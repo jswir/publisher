@@ -123,8 +123,8 @@ needs more runs and 5 when it is inconclusive.
   regresses. Measure, join, or definition edits need the full rules above,
   including the flip-count bar in Measurement, which means enough affected
   cases to clear it.
-- **Speed edits** (`#@ persist`, `#@ preaggregate`, made only after the user
-  approves each one) accept on a query replay instead of an answer run: build,
+- **Speed edits** (`#(rollup)`, `#(materialize)`, `#(extract)`, or `#@ persist`
+  on a view or named query, made only after the user approves each one) accept on a query replay instead of an answer run: build,
   replay every stored query that reads the changed source, no rows change, the
   targeted queries are faster than the latency band and none is slower.
   `query-performance.md` has the steps. A speed edit that also renames a field

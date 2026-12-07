@@ -509,7 +509,7 @@ class WhatTheImproverIsToldAndWhatItsDiffIsCheckedFor(unittest.TestCase):
         (run / "results.jsonl").write_text(json.dumps(
             {"qid": "t1", "source": "orders", "query": "run: orders -> by_month",
              "median_ms": 812.5, "count": 3}) + "\n")
-        self.improve("  #@ persist", run=run, issue={
+        self.improve('  #(rollup) grain=["order_month"]', run=run, issue={
             "issue_id": "perf-hot-orders", "qids": ["t1"], "component": "performance",
             "owner": "model", "evidence": {"source": "orders"}})
         self.assertIn("run: orders -> by_month", self.prompt)

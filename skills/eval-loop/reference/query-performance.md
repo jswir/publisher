@@ -1,4 +1,4 @@
-<!-- Measuring and improving query speed in the same loop as correctness: the query replay, the latency band, speed findings, and accepting a materialization edit. Read before timing a model or adding a persist. -->
+<!-- Measuring and improving query speed in the same loop as correctness: the query replay, the latency band, speed findings, and accepting a materialization edit. Read before timing a model or adding a stored table. -->
 
 # Query speed in the loop
 
@@ -50,15 +50,15 @@ a version, unlike the MCP tools, so nothing has to be promoted to `latest`.
 `--slice` and `--tag` work as on every other run.
 
 `run.json` records the package's `materialization` state at the start: the
-persist sources the build plan makes and refuses, whether their tables are
-bound, and the newest build. **A reload unbinds them.** After any edit,
-`eval.py publish` publishes the package and runs the build, and waits for it;
-time nothing before that, or every persisted source computes live. The replay
-warns when a persisted source has no bound table.
+tables the build plan makes and refuses, whether they are bound, and the
+newest build. **A reload unbinds them.** After any edit, `eval.py publish`
+publishes the package and runs the build, and waits for it; time nothing
+before that, or every source with a declared table computes live. The replay
+warns when a declared table is not built.
 
 The same state carries what each built table cost, as `builds`: its rows, the
 time that one table took to build, and the warehouse bytes the build scanned.
-That is the other side of a speed edit. A persisted source makes reads faster
+That is the other side of a speed edit. A stored table makes reads faster
 and costs a build on every refresh, so a replay prints the build cost under the
 query times, with the baseline's beside it, and `summary.json` holds it as
 `build`. Read the two together: 3 seconds saved across the stored queries for
@@ -192,7 +192,7 @@ queries got faster or slower and how many changed rows.
 they read, so one materialization fixes one group.
 
 With no `budget_ms` nothing is slow, and one finding is still made:
-`HOT-SOURCE` names the unpersisted source that takes at least 30% of the
+`HOT-SOURCE` names the source with no stored table that takes at least 30% of the
 replay's time still answered live, counted by how often each query ran. Time a
 table already saves does not count. It carries each query's shape and the skip
 reasons that kept existing tables from answering. It is read off the replay,
@@ -311,7 +311,7 @@ The edit is a table that answers the group's queries: a `#(rollup)` at their
 grain, a `#(materialize)` on the source, or a `#@ persist` on a view or query,
 made with the `malloy-materialization` skill and picked as `skill:eval-improve`
 says. `skill:eval-improve` proposes it and
-**the user approves each one before it is made**: a persisted table costs
+**the user approves each one before it is made**: a stored table costs
 storage and rebuild time, and that trade is theirs.
 
 Acceptance for a speed edit (`acceptance-check.md`):
@@ -326,10 +326,13 @@ Acceptance for a speed edit (`acceptance-check.md`):
    every replay. Faster on the clock is not proof: the band can pass a change
    whose table never answered.
 
-A persist or a preaggregate changes no name and no doc, so what the agent can
-find is unchanged, and no fresh answer run is needed. An edit that also renames
-a field or changes a doc is two edits: make them separately, and the second
-takes the ordinary acceptance check.
+A `#(rollup)`, a `#(materialize)`, a `#@ persist` on a view or query, and an
+`#(extract)` on a view or named query change no name and no doc, so what the
+agent can find is unchanged, and no fresh answer run is needed. An extract that
+rewrites a source with a column list is different: the fields the list leaves
+out are gone, so it takes the ordinary acceptance check too. An edit that also
+renames a field or changes a doc is two edits: make them separately, and the
+second takes the ordinary acceptance check.
 
 To read it, or hand it to someone, package the replays, baseline first:
 `eval.py package --set <set> --run <runs>/perf-01 --run <runs>/perf-02`. That
@@ -344,7 +347,7 @@ nobody watching, for the finding whose source costs most (`--max-edits` of
 them). `PERSIST-NOT-BUILT` and `LIVE-FALLBACK` are skipped: they need a build
 or a look at the server, not an edit.
 
-1. One agent adds the `#@ persist` or `#@ preaggregate`. It is told nobody
+1. One agent adds the table annotation. It is told nobody
    will answer, so it does not wait for approval.
 2. The edit is committed on a new branch, `eval/<label>`, then served and
    built as an experiment beside the main package.

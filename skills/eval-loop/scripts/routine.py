@@ -32,7 +32,7 @@ acceptance rules decide. An accepted edit is left as a commit on the branch
 eval/<label> in the model's repository; a rejected one is taken off and
 recorded. Nothing is pushed or published (improve_mode.py).
 
-For speed, `--mode improve` tries a `#@ persist` or `#@ preaggregate` on the
+For speed, `--mode improve` tries a `#(rollup)` or a `#(materialize)` on the
 source that costs most, builds it as an experiment, replays twice, and keeps
 it only if both replays show the same rows and a faster total. `--queries
 <file>` times a file of logged queries in place of the stored ones.

@@ -323,11 +323,11 @@ without spawning an agent, one issue per source the queries read, component
 | `PERSIST-REFUSED` | a query reads a source whose `#@ persist` the build plan refuses | model |
 | `PERSIST-NOT-BUILT` | a query reads a persisted source with no bound table, slow or not: build and replay again before editing anything | model |
 | `SLOW-QUERY` | a query's median is over `budget_ms`, and neither of the above applies | model |
-| `LIVE-FALLBACK` | `servedFrom: live_fallback`: a `storage=` table failed at query time and the query ran live | model |
+| `LIVE-FALLBACK` | `servedFrom: live_fallback`: a stored table's read failed at query time and the query ran live | model |
 | `GATE-BLOCKED` | the path report passed over a table with `ROW_LEVEL_GATE` (or `COMPARISON_SEMANTICS`): a string comparison in the source's `where:` or the query's filter that the stored table cannot prove compares as the warehouse does (a collation). Not a grain problem. No table on that source serves under that filter until Publisher can prove it | publisher |
-| `HOT-SOURCE` | the unpersisted source that takes at least 30% of the replay's time, each query counted as often as it ran, when no code above names it. Nothing is over a budget, so nothing is wrong: it is where a persist would pay most, if one pays at all | model |
+| `HOT-SOURCE` | the source with no stored table that takes at least 30% of the replay's time, each query counted as often as it ran, when no code above names it. Nothing is over a budget, so nothing is wrong: it is where a table would pay most, if one pays at all | model |
 
-Before proposing a persist for a `SLOW-QUERY` group, read the source's build
+Before proposing a table for a `SLOW-QUERY` group, read the source's build
 cost and history (the `malloy-materialization` skill, `reference/tuning.md`). A
 source that takes longer to build than all its queries take to run, or that
 changes every hour, may be cheaper left live. Say so in the issue rather than

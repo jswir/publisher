@@ -375,7 +375,7 @@ def one_speed_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int) ->
     """Improve, commit, build, replay twice, decide, keep or drop."""
     import attempts
     cfg, s, label = R.cfg, R.s, R.label
-    # Nobody is here to approve a persist. The edit is measured and left on a
+    # Nobody is here to approve a table. The edit is measured and left on a
     # branch, and merging the branch is the approval.
     out, cluster, committed = make_edit(R, repo, issue, k, ("--unattended",))
     if not committed:

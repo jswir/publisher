@@ -245,7 +245,7 @@ queries to be answered by your table, so a table they cannot use is rejected.
 
 Two differences from every other edit here:
 
-1. **Propose it, then wait for the user.** A persisted table costs storage and
+1. **Propose it, then wait for the user.** A stored table costs storage and
    a rebuild on every refresh, and whether that is worth the speedup is the
    user's call. Show the annotation, the issue's queries and their times, and
    the source's build cost from its materialization history. Make the edit only
