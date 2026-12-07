@@ -282,6 +282,12 @@ SET_TABLES = ("case", "golden", "review", "case_ask", "set_meta")
 # What one answer's verdict means: it passed, it failed, the judge said
 # neither (a near match, or a person must decide), or it has no verdict.
 ANSWER_OUTCOMES = ("pass", "fail", "near", "none")
+# What the keep rule decided, as accept.py's result names it, and the part
+# each question played: a target, a regression, held for repair, set aside
+# (its question or key changed), or read only to look for regressions.
+DECISION_RESULTS = ("kept", "rejected", "more_runs", "inconclusive")
+DECISION_ROLES = ("target", "regression", "held", "set_aside", "other")
+DECISION_RULE = "fisher_one_sided"
 
 
 def answer_outcome(verdict: str | None) -> str:
@@ -441,6 +447,25 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("before", "double", V), ("after", "double", V), ("basis", "varchar", (*BASES, "")),
         ("reason", "varchar", V), ("pr_number", "integer", V), ("pr_url", "varchar", V),
         ("version", "varchar", V), ("dry_run", "varchar", (*DRY_RUNS, ""))]),
+    # Each time the keep rule read a quality candidate's runs (`R decide`):
+    # its result (DECISION_RESULTS; `more_runs` asks for a rerun round), the
+    # statistic it decided on (`rule` names it: today a one-sided Fisher
+    # exact test's p-value over the targets), the pooled target tallies, and
+    # the rules that failed. The app reads these, never working the rule out
+    # again.
+    "decision": (("candidate_id", "round"), [
+        ("candidate_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("round", "integer", V), ("at", "timestamp", V), ("rule", "varchar", V),
+        ("result", "varchar", DECISION_RESULTS), ("statistic", "double", V), ("failed_rules", "varchar", V),
+        ("base_failed", "integer", V), ("base_attempts", "integer", V),
+        ("candidate_failed", "integer", V), ("candidate_attempts", "integer", V)]),
+    # Each question that decision read: its role (DECISION_ROLES) and its
+    # failures of attempts on the base and on the candidate.
+    "decision_question": (("candidate_id", "round", "qid"), [
+        ("candidate_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("round", "integer", V), ("qid", "varchar", V), ("split", "varchar", ("dev", "holdout", "test", "")),
+        ("role", "varchar", DECISION_ROLES), ("base_failed", "integer", V), ("base_attempts", "integer", V),
+        ("candidate_failed", "integer", V), ("candidate_attempts", "integer", V)]),
     # One read of the logs over a window: questions for a quality set, or
     # queries for a latency workload.
     "log_sample": (("sample_id",), [
@@ -2819,6 +2844,8 @@ def cmd_decide(a) -> int:
              *(w for d in base_dirs for w in ("--baseline", d)), "--aa", "none", "--targets", targets,
              "--no-record", "--result", str(result), *(["--final"] if final else [])]
     rc, out = call(words, a.env_file, capture=True)
+    if rc in (0, 1, 4, 5):
+        write_decision(a, st, c["id"], rounds, result)
     if rc == 0:
         event(a, st, c["id"], "kept")
         c["last"] = "kept"
@@ -2858,6 +2885,32 @@ def cmd_decide(a) -> int:
     st.save()
     print(f"# {c['id']}: {c['last']}", file=sys.stderr)
     return 0
+
+
+def write_decision(a, st: State, cid: str, round_: int, result: pathlib.Path) -> None:
+    """The keep rule's result for one round, from accept.py's --result:
+    a `decision` row and a `decision_question` row per question it read."""
+    try:
+        r = json.loads(result.read_text())
+    except (OSError, ValueError):
+        return
+    if r.get("decision") not in DECISION_RESULTS:
+        return
+    ev = r.get("evidence") or {}
+    batch = f"{cid}_d{round_}{resumed_tag(st)}"
+    write(a.out, "decision", batch, [{
+        **base_row(st), "candidate_id": cid, "round": round_, "at": now(), "rule": DECISION_RULE,
+        "result": r["decision"], "statistic": ev.get("p"),
+        "failed_rules": ",".join(sorted(slug(k) for k, v in (r.get("rules") or {}).items()
+                                        if isinstance(v, dict) and v.get("ok") is False)),
+        "base_failed": ev.get("baselineFailures"), "base_attempts": ev.get("baselineAttempts"),
+        "candidate_failed": ev.get("candidateFailures"), "candidate_attempts": ev.get("candidateAttempts")}])
+    write(a.out, "decision_question", batch, [{
+        **base_row(st), "candidate_id": cid, "round": round_, "qid": q["qid"], "split": q.get("split") or "",
+        "role": q.get("role") if q.get("role") in DECISION_ROLES else "other",
+        "base_failed": q.get("baseFailures"), "base_attempts": q.get("baseAttempts"),
+        "candidate_failed": q.get("candidateFailures"), "candidate_attempts": q.get("candidateAttempts")}
+        for q in r.get("questions") or [] if q.get("qid")])
 
 
 def decide_confirm(a, st: State, cf: dict) -> int:

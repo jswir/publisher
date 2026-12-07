@@ -63,6 +63,13 @@ decide: too few runs to show a fix is `inconclusive` (exit 5), which is not a
 rejection. A case on the `test` split is left out of every rule, and only dev
 cases can be targets.
 
+The result names every question it read, with its role (target, regression,
+held, set aside, or read only for regressions) and its failures of attempts
+on each side. `R decide` stores each round as a `decision` row (its result,
+including `more_runs`, and the statistic it decided on) and a
+`decision_question` row per question. The history app shows those rows; it
+never works the rule out again.
+
 Every check that decides (accepted, rejected or inconclusive) is appended to `<set>/attempts.jsonl`: the
 edit (`--what`, `--patch`), the issue (`--issue`), the cases it aimed at, the
 rule it failed and a one-line `--lesson`. The improve step reads that file, so

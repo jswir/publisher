@@ -747,25 +747,24 @@ LOG_SAMPLES = """select ls.*, coalesce(c.questions, 0) as stored_questions_asked
     left join (select sample_id, count(distinct qid) as questions, sum(asks)::bigint as asks
                from ({case_ask}) group by sample_id) c using (sample_id)"""
 
-# For each candidate and question: failures out of attempts on the base and
-# on the candidate, pooled over every run of each (the keep rule's evidence).
-# A failure is an answer with a verdict that did not pass. `regression`: it
-# passed every base attempt and failed 2 or more on the candidate.
-CANDIDATE_EVIDENCE = """select e.*, e.candidate_id || '|' || e.qid as evidence_key, c.question,
-      (e.base_attempts > 0 and e.base_failed = 0 and e.candidate_failed >= 2 and not e.is_target) as regression
-    from (select cr.candidate_id, a.qid, max(a.target) as target, max(a.split) as split,
-            bool_or(list_contains(string_split(k.target_qids, ','), a.qid)) as is_target,
-            count(*) filter (where cr.role = 'baseline' and {scored_a}) as base_attempts,
-            count(*) filter (where cr.role = 'baseline' and a.outcome in ('fail', 'near')) as base_failed,
-            count(*) filter (where cr.role = 'candidate' and {scored_a}) as candidate_attempts,
-            count(*) filter (where cr.role = 'candidate' and a.outcome in ('fail', 'near')) as candidate_failed,
-            arg_max(a."key", a.run_id) filter (where cr.role = 'candidate' and a.outcome in ('fail', 'near')) as failed_answer_key,
-            arg_max(a.judge_reason, a.run_id) filter (where cr.role = 'candidate' and a.outcome in ('fail', 'near')) as failed_judge_reason
-          from ({candidate_run}) cr
-          join ({answer}) a on a.run_id = cr.run_id
-          join ({candidate}) k on k.candidate_id = cr.candidate_id
-          group by cr.candidate_id, a.qid) e
-    left join ({case}) c on c.qid = e.qid and c.target = e.target"""
+# For each candidate and question: the keep rule's evidence as its latest
+# round stored it (record.py's decision_question), never worked out again
+# here: failures out of attempts on the base and on the candidate, and the
+# question's role. `decision_p` and `decision_result` are that round's.
+# The failed answer and its judge's reason come from the candidate's runs.
+CANDIDATE_EVIDENCE = """select d.*, d.candidate_id || '|' || d.qid as evidence_key, c.question,
+      d.role = 'target' as is_target, d.role = 'regression' as regression,
+      k.statistic as decision_p, k.result as decision_result,
+      f.failed_answer_key, f.failed_judge_reason
+    from (select * from ({decision_question})
+          qualify "round" = max("round") over (partition by candidate_id)) d
+    left join ({decision}) k on k.candidate_id = d.candidate_id and k."round" = d."round"
+    left join ({case}) c on c.qid = d.qid and c.target = d.target
+    left join (select cr.candidate_id, a.qid, arg_max(a."key", a.run_id) as failed_answer_key,
+                      arg_max(a.judge_reason, a.run_id) as failed_judge_reason
+               from ({candidate_run}) cr join ({answer}) a on a.run_id = cr.run_id
+               where cr.role = 'candidate' and a.outcome in ('fail', 'near')
+               group by all) f on f.candidate_id = d.candidate_id and f.qid = d.qid"""
 
 # Every number the runs table shows for one workflow run, computed once.
 # A quality number counts only from a VALID check of every question (a focus
@@ -1505,8 +1504,8 @@ source: candidate_evidence is {db}.sql(\"\"\"{candidate_evidence}\"\"\") extend 
   // it, filtered by candidate_id.
   view: by_question is {{
     where: is_target or regression or candidate_failed > 0
-    select: qid, question, split, is_target, regression, base_failed, base_attempts, candidate_failed,
-      candidate_attempts, failed_answer_key, failed_judge_reason
+    select: qid, question, split, role, is_target, regression, base_failed, base_attempts, candidate_failed,
+      candidate_attempts, failed_answer_key, failed_judge_reason, decision_p
     order_by: is_target desc, regression desc, candidate_failed desc, qid
     limit: 2000
   }}
@@ -1515,7 +1514,7 @@ source: candidate_evidence is {db}.sql(\"\"\"{candidate_evidence}\"\"\") extend 
   view: story is {{
     where: is_target or regression
     select: candidate_id, qid, question, is_target, regression, base_failed, base_attempts, candidate_failed,
-      candidate_attempts
+      candidate_attempts, decision_p, decision_result
     order_by: candidate_id, qid
     limit: 5000
   }}
@@ -1524,6 +1523,18 @@ source: candidate_evidence is {db}.sql(\"\"\"{candidate_evidence}\"\"\") extend 
     where: is_target
     select: candidate_id, base_failed, base_attempts, candidate_failed, candidate_attempts
     order_by: candidate_id
+  }}
+}}
+
+// Each time the keep rule read a candidate's runs, in order: a `more_runs`
+// round asked for reruns, and the last round is the decision.
+source: decisions is {db}.sql(\"\"\"{decision}\"\"\") extend {{
+  primary_key: `key`
+  // One candidate's rounds, filtered by candidate_id.
+  view: by_round is {{
+    select: `round`, `at`, result, statistic, failed_rules, base_failed, base_attempts, candidate_failed,
+      candidate_attempts
+    order_by: `round`
   }}
 }}
 
@@ -1915,7 +1926,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          all_low=all_low, all_high=all_high, test_low=test_low, test_high=test_high)
     part("log_samples", LOG_SAMPLES, "log_sample case_ask")
     part("candidate_runs_all", CANDIDATE_RUNS_ALL, "candidate_run measurement")
-    part("candidate_evidence", CANDIDATE_EVIDENCE, "candidate_run answer candidate case")
+    part("candidate_evidence", CANDIDATE_EVIDENCE, "decision_question decision candidate_run answer case")
     part("workflow_named", WORKFLOW_NAMED, "workflow steps", task_label=label("task", TASK_LABEL))
     part("run_facts", RUN_FACTS, "workflow check_labelled measurement_totals flip steps log_sample option")
     part("names", NAMES, "workflow_named measurement_labelled case candidate", candidate_title=CANDIDATE_TITLE)

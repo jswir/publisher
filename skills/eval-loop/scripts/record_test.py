@@ -136,7 +136,18 @@ class FakeEval:
                 res = pathlib.Path(flag("--result"))
                 res.parent.mkdir(parents=True, exist_ok=True)
                 res.write_text(json.dumps({"rerun": self.accept_rerun if self.accept_rc == 4 else {},
-                                           "rules": self.accept_rules}))
+                                           "rules": self.accept_rules,
+                                           "decision": {0: "kept", 1: "rejected", 4: "more_runs",
+                                                        5: "inconclusive"}.get(self.accept_rc),
+                                           "evidence": {"baselineFailures": 2, "baselineAttempts": 2,
+                                                        "candidateFailures": 0, "candidateAttempts": 2,
+                                                        "p": 0.167},
+                                           "questions": [{"qid": "q1", "split": "dev", "role": "target",
+                                                          "baseFailures": 2, "baseAttempts": 2,
+                                                          "candidateFailures": 0, "candidateAttempts": 2},
+                                                         {"qid": "q3", "split": "dev", "role": "regression",
+                                                          "baseFailures": 0, "baseAttempts": 2,
+                                                          "candidateFailures": 2, "candidateAttempts": 2}]}))
             return self.accept_rc, self.accept_out
         if words[:2] == ["SCRIPT", "sample_logs.py"]:
             d = pathlib.Path(flag("--out"))
@@ -2438,6 +2449,7 @@ class NamesTest(unittest.TestCase):
         names += [record.table_name("candidate_event", f"{cid}_{record.EVENT_CODE[e]}") for e in record.EVENTS]
         names += [record.table_name(t, f"{wf}_k99") for t in ("case", "golden", "case_ask", "review")]
         names += [record.table_name(t, f"{wf}_s99_r0a1b") for t in ("set_version", "set_member", "case", "golden")]
+        names += [record.table_name(t, f"{cid}_d9_r0a1b") for t in ("decision", "decision_question")]
         names += [record.table_name(t, f"{record.slug(TARGET)}_seed_0123abcd") for t in ("case", "golden", "set_meta")]
         for n in names:
             self.assertLessEqual(len(n), 63, n)
@@ -2712,6 +2724,39 @@ class OutcomeTest(Base):
         self.assertEqual(one(f"select passed, decided, not_scored from ({src['measurement_totals']})"), f"{n - 3}|{n - 1}|1")
         self.assertEqual(one(f"select passed, scored from ({src['measurement_splits']}) where split = 'all'"), f"{n - 3}|{n - 1}")
         self.assertEqual(one(f"select sum(answers_scored) from ({src['question_status']})"), str(n - 1))
+
+
+class DecisionTest(Base):
+    """R decide stores what the keep rule decided, each round, and the app's
+    evidence reads those rows."""
+
+    def test_each_round_is_stored_and_the_evidence_reads_the_last(self):
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.fake.accept_rc = 4
+        self.R("decide")
+        for _ in range(2 * record.RERUNS):
+            self.R("measure", "--rerun")
+        self.fake.accept_rc = 0
+        self.fake.accept_rules = {"twice": {"ok": True}, "no regression": {"ok": False}}
+        self.R("decide")
+        ds = sorted(self.rows("opt_decision__"), key=lambda r: r["round"])
+        self.assertEqual([(d["round"], d["result"]) for d in ds], [("0", "more_runs"), ("1", "kept")])
+        self.assertEqual((ds[1]["statistic"], ds[1]["rule"], ds[1]["failed_rules"]),
+                         ("0.167", "fisher_one_sided", "no_regression"))
+        roles = {(q["round"], q["qid"]): q["role"] for q in self.rows("opt_decision_question__")}
+        self.assertEqual(roles[("1", "q3")], "regression")
+        if not shutil.which("duckdb"):
+            return
+        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.out.glob(f"{record.PREFIX}{t}__*.csv"))]
+                 for t in record.SCHEMA}
+        body = history_model.sources(parts, TARGET)["candidate_evidence"]
+        r = subprocess.run(["duckdb", "-list", "-noheader", "-c",
+                            f"select qid, \"round\", is_target, regression, decision_p from ({body}) order by qid"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), ["q1|1|true|false|0.167", "q3|1|false|true|0.167"])
 
 
 class HistoryModelTest(unittest.TestCase):

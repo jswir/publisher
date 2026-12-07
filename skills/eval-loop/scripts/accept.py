@@ -319,6 +319,7 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     # Regressions: a case that passed in every baseline run, failing on the
     # candidate twice. Once is noise until it has had its reruns.
     regressions, noise, suspects = [], [], []
+    regressed: set[str] = set()
     for q in answered:
         if q in targets or q in set_aside or q in held:
             continue
@@ -329,6 +330,7 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
         n = sum(1 for C in runs.values() if q in C and C[q].get("verdict") is not None)
         if f >= REGRESSION_FAILS:
             regressions.append(f"{q} ({f} of {n} candidate attempts failed)")
+            regressed.add(q)
         elif f == 1 and n < REGRESSION_ATTEMPTS and not final:
             suspects.append(q)
         elif f == 1:
@@ -372,6 +374,16 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     else:
         decision = "kept"
     fixed = [q for q in targets if tally(runs, q)[1] and not tally(runs, q)[0]]
+    # Each question the rules read, with its role and its tallies on each
+    # side: what record.py stores as decision_question, so the app shows the
+    # evidence this check decided on instead of working it out again.
+    def role(q: str) -> str:
+        return ("held" if q in held else "set_aside" if q in set_aside else "target" if q in targets
+                else "regression" if q in regressed else "other")
+    questions = [{"qid": q, "split": split.get(q) or "", "role": role(q),
+                  "baseFailures": tally(Bs, q)[0], "baseAttempts": tally(Bs, q)[1],
+                  "candidateFailures": tally(runs, q)[0], "candidateAttempts": tally(runs, q)[1]}
+                 for q in dict.fromkeys([*targets, *answered])]
     return {"baseline": bases[0].name, "baselines": [b.name for b in bases],
             "candidates": [c.name for c in candidates],
             "aa": aa.name if aa else None, "unstable": sorted(unstable),
@@ -386,7 +398,7 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
             "evidence": {"baselineFailures": fb, "baselineAttempts": nb, "candidateFailures": fc,
                          "candidateAttempts": nc, "p": round(p, 6)},
             "rerun": {"baseline": rerun_base, "candidate": rerun_cand},
-            "rules": rules, "decision": decision,
+            "rules": rules, "decision": decision, "questions": questions,
             "accepted": decision == "kept"}
 
 

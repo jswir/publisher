@@ -37,7 +37,7 @@
 // sentences from them. It shows answer keys: the app is for the people optimizing, and only modelers can open the
 // package. (The scripts an agent runs never print one.) DOM calls only: no model value passes through innerHTML.
 import { dataApp, block as kitBlock, dataTable, pageHead, blocks, h as kitH, query as kitQuery, S, C, store } from './kit/kit.js'
-import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, answerKey, fisher, pValue, errorText, sourceWords,
+import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, answerKey, pValue, errorText, sourceWords,
   queryLine, histogram, parse, notScored, delta, isTrue, selectionText, recentLine, rangesOverlap, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy,
   groupTries, tryWords, wasCut, withoutMoney } from './words.js'
 
@@ -89,6 +89,7 @@ const Q = {
   candidate: (id) => one('candidates', 'candidate_row', 'candidate_id', id),
   evidence: (id) => one('candidate_evidence', 'by_question', 'candidate_id', id),
   life: (id) => one('candidate_events', 'life', 'candidate_id', id),
+  decisions: (id) => one('decisions', 'by_round', 'candidate_id', id),
   query: (id) => one('timings', 'query_history', 'query_id', id),
 }
 
@@ -715,13 +716,14 @@ const b2 = (text) => h('strong', { text })
 
 // ---- Candidates ----
 // A candidate's story from the keep rule's evidence: its targets' failures out of tries on the base and with it
-// (pooled, with the chance that split is luck), and each question that regressed.
+// (pooled, with the chance that split is luck, as the keep rule stored it), and each question that regressed.
 function candidateStory(id, evidence) {
   const mine = arr(evidence).filter((e) => !e.candidate_id || e.candidate_id === id)
   const t = mine.filter((e) => e.is_target)
   const sum = (k) => t.reduce((n, e) => n + (e[k] || 0), 0)
   const targets = t.length ? { n: t.length, bf: sum('base_failed'), ba: sum('base_attempts'), cf: sum('candidate_failed'), ca: sum('candidate_attempts') } : null
-  if (targets) targets.p = fisher(targets.bf, targets.ba, targets.cf, targets.ca)
+  // The p the keep rule decided on, as its last round stored it (decision.statistic).
+  if (targets) targets.p = t.find((e) => e.decision_p != null)?.decision_p ?? null
   return { targets, regressions: mine.filter((e) => e.regression) }
 }
 const targetsLine = (t) => (t && t.ca ? `its ${plural(t.n, 'target')} failed ${t.bf} of ${t.ba} tries before and ${t.cf} of ${t.ca} with it${t.p == null ? '' : ` (${pValue(t.p)})`}` : '')
@@ -733,6 +735,9 @@ function helped(c) {
   const on = isTrue(c.screened_on_focus) ? ' focus questions' : ''
   return ds.every((d) => d === 0) ? `No change ${on ? 'on its focus questions' : 'over the whole set'}${c.out_of == null ? '' : ` of ${c.out_of}`}` : `${word}: ${ds.map(delta).join(' and ')}${c.out_of == null ? '' : ` of ${c.out_of}${on}`} on its two tries`
 }
+// The part a question played in the keep rule (record.DECISION_ROLES), and what a round decided (DECISION_RESULTS).
+const ROLE_WORDS = { target: 'Target', regression: 'Regression', held: 'Held for repair', set_aside: 'Set aside: its question or key changed', other: 'Failed with the candidate' }
+const RESULT_WORDS = { kept: 'Kept', rejected: 'Rejected', more_runs: 'More runs needed', inconclusive: 'Inconclusive' }
 const regressed = (r) => `“${r.question || r.qid}” (passed ${r.base_attempts - r.base_failed} of ${r.base_attempts} before, failed ${r.candidate_failed} of ${r.candidate_attempts} with it)`
 // Why a candidate ended as it did, in one sentence.
 function candidateWhy(c, st) {
@@ -802,8 +807,14 @@ function candidatePage(s) {
       tableBlock({
         kicker: 'The keep rule’s evidence', queries: () => [Q.evidence(id)], hideEmpty: true, open: { entity: 'question', key: 'qid' },
         what: 'For each target, each regression and each question that failed with the candidate: failures out of tries on the model it started from and with the candidate, pooled over every measurement of each, reruns included. A failure is an answer with a verdict that did not pass. A candidate is kept only if its targets never fail with it, the difference is unlikely to be chance, and no question that always passed before fails twice or more with it.',
-        rows: ([rows]) => rows.map((e) => ({ ...e, part: e.is_target ? 'Target' : e.regression ? 'Regression' : 'Failed with the candidate', base: `${e.base_failed} of ${e.base_attempts} failed`, cand: `${e.candidate_failed} of ${e.candidate_attempts} failed` })),
+        rows: ([rows]) => rows.map((e) => ({ ...e, part: ROLE_WORDS[e.role] || 'Failed with the candidate', base: `${e.base_failed} of ${e.base_attempts} failed`, cand: `${e.candidate_failed} of ${e.candidate_attempts} failed` })),
         columns: [{ key: 'qid', label: 'Question', format: questionText }, { key: 'part', label: 'It is a' }, { key: 'split', label: 'Split' }, { key: 'base', label: 'Before' }, { key: 'cand', label: 'With the candidate' }],
+      }),
+      tableBlock({
+        kicker: 'Each time the keep rule read it', queries: () => [Q.decisions(id)], hideEmpty: true,
+        what: 'Each round, as the keep rule stored it. A round that asked for more runs named questions to rerun on both models; the last round is the decision. The targets line pools every try of every target.',
+        rows: ([rows]) => rows.map((d) => ({ ...d, outcome: RESULT_WORDS[d.result] || d.result, targets: `${d.base_failed} of ${d.base_attempts} failed before, ${d.candidate_failed} of ${d.candidate_attempts} with it`, p: pValue(d.statistic) })),
+        columns: [{ key: 'round', label: 'Round' }, { key: 'at', label: 'When', format: when }, { key: 'outcome', label: 'Result' }, { key: 'targets', label: 'Its targets' }, { key: 'p', label: 'Chance it is luck' }],
       }),
       block({
         kicker: 'Its measurements', period: false, allowEmpty: true, reserve: 160, headline: null, queries: () => [Q.candidateRuns(id)],

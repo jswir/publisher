@@ -102,6 +102,14 @@ class Rules(unittest.TestCase):
         r = self.check(run(self.runs / "a", {"fix": "match", "keep": "match", "held": "match"}))
         self.assertFalse(r["rules"]["twice"]["ok"])
 
+    def test_the_result_names_each_question_with_its_role_and_tallies(self):
+        r = self.check(*self.cands(2, keep="no_match"), bases=self.more_bases())
+        qs = {q["qid"]: q for q in r["questions"]}
+        self.assertEqual(qs["fix"], {"qid": "fix", "split": "dev", "role": "target", "baseFailures": 3,
+                                     "baseAttempts": 3, "candidateFailures": 0, "candidateAttempts": 2})
+        self.assertEqual((qs["keep"]["role"], qs["keep"]["candidateFailures"]), ("regression", 2))
+        self.assertEqual(qs["held"]["role"], "other")
+
     def test_a_regression_needs_two_failures(self):
         bad = {"fix": "match", "keep": "no_match", "held": "match"}
         r = self.check(run(self.runs / "a", bad), run(self.runs / "b", bad))
