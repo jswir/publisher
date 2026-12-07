@@ -353,13 +353,27 @@ each one, because a rerun against stale goldens measures nothing.
 ## Step 5: Verify, report, hand off
 
 Compile, reload, run one trivial query against each source you touched.
-Append a `candidate` event to the run's `events.jsonl` (shape in
-`skill:eval-answer` `reference/ledger-schema-events.md`): the files touched, a
-one-line diff summary per file, the issue_ids, probe receipts, and this
-report. Every proposal gets its event, accepted or not; a rejected direction
-keeps its record. Then stop and wait for the acceptance check in `skill:eval-loop`. That
-skill writes the `acceptance_check` event, accepts or reverts, and **only on accept**
-checkpoints. This skill never checkpoints and never self-accepts.
+Then record the proposal. Every proposal is recorded, accepted or not; a
+rejected direction keeps its record. Where it goes depends on the loop:
+
+- **An optimize workflow, run with `R`:** `R candidate` opened the candidate
+  before you edited (`improve-quality.md`, step 2.2), and `R decide` records
+  what became of it. Write the report below, and anything the next attempt
+  should know, in the candidate's note (`<out>/notes/<candidate>.md`). Never
+  open or write a run's `events.jsonl` here: the key audit counts naming it
+  as a key read.
+- **Started by `improve.py`:** end your reply with the report and the JSON
+  object in `reference/output-contract.md`. `improve.py` turns it into the
+  `candidate` event. Do not append one yourself, or the run holds two.
+- **A plain local run you conduct by hand,** with no `improve.py`: append a
+  `candidate` event to the run's `events.jsonl` (shape in `skill:eval-answer`
+  `reference/ledger-schema-events.md`): the files touched, a one-line diff
+  summary per file, the issue_ids, probe receipts, and this report.
+
+Then stop and wait for the acceptance check in `skill:eval-loop`: `R decide`
+in an optimize workflow, else the `acceptance_check` event the conductor
+writes. It accepts or reverts, and **only on accept** checkpoints. This skill
+never checkpoints and never self-accepts.
 
 ```
 COMPONENT / PRIMARY_CODE / OWNER
