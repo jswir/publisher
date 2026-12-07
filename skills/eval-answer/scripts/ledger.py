@@ -304,7 +304,7 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 # A latency replay's workload file, hashed: what it timed.
                 "workloadSha",
                 "staleEntityNames",
-                "retrievalMode", "retrievalCalls", "retrievalGate",
+                "retrievalMode", "retrievalCalls", "retrievalGate", "retrievalSplit",
                 "reExecution", "coverageReport",
                 "modelRepo",
                 # How the package's own skills reached the answerer, and a hash

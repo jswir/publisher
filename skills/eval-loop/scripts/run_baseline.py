@@ -216,7 +216,7 @@ from publisher_rest import (package_identity, package_skill_names,  # noqa: E402
                             served_package_dir, try_query)
 from score_retrieval import (  # noqa: E402
     cascade, coverage_report_summary, load_coverage_report, score_case,
-    summarise)
+    split_counts, split_line, summarise)
 from json_scan import json_objects  # noqa: E402
 from check_contamination import check as path_check  # noqa: E402
 from check_must_not_use import check as must_not_use_check  # noqa: E402
@@ -232,7 +232,7 @@ from agent_harness import (ALWAYS_BLOCKED, NO_EDITS, NO_SHELL,  # noqa: E402
                            manifest_skills, no_events, no_text,
                            package_skill_dirs, package_skills_sha,
                            run_cli, skills_roots)
-from flip_table import counts_toward_score, outcome  # noqa: E402
+from flip_table import counts_toward_score, outcome, passed as verdict_passed  # noqa: E402
 
 # `--restricted` used to do two jobs at once: hide the settings that load
 # skills, AND strip the host toolset down to nothing. Turning it off to get
@@ -1830,7 +1830,8 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
                   targets: dict | None = None,
                   source: str = "spawned",
                   queried: dict[str, int] | None = None,
-                  by_tag: dict[str, tuple[int, int]] | None = None) -> list[str]:
+                  by_tag: dict[str, tuple[int, int]] | None = None,
+                  split: dict | None = None) -> list[str]:
     """The end-of-run report, in three layers.
 
     A run produces four different kinds of fact and they used to arrive in one
@@ -1879,8 +1880,14 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
             + [f"{len(trunc)} truncated"] * bool(trunc)
             + [f"{len(contam)} contaminated"] * bool(contam))
         pct = f"  -- INCOMPLETE: {why}; no pass rate until re-run"
+    # Retrieval first: whether search found everything each answer needed,
+    # then how many of those were right (score_retrieval.split_line). It
+    # carries right and wrong counts, so it is withheld with the pass rate.
+    found = ([f"  search found  {split_line(split, 'case')}"]
+             if split and not incomplete else [])
     lines = ["", "=" * 64,
              f"RESULTS  {out.name}  ({attempted} cases)",
+             *found,
              f"  passed        {passed} of {decided} decided{pct}",
              f"  neither       {near} near_match, {human} needs_human",
              # On its own line rather than folded into `neither`: an
@@ -5196,6 +5203,9 @@ def main(argv: list[str] | None = None) -> int:
             for c in cases]
     rs = summarise(retr)
     funnel = cascade(retr)
+    # The retrieval split, over the pass rate's own reading of each verdict
+    # (a near match is neither), so its counts add up to the `passed` line.
+    split = split_counts((r["recall"], verdict_passed(r["verdict"])) for r in retr)
     skill_uses = {
         "attempts": len(attempts),
         "with_skill": sum(1 for x in attempts.values() if x.get("skills_invoked")),
@@ -5279,7 +5289,7 @@ def main(argv: list[str] | None = None) -> int:
             retrieval_mode=mode, tally=tally, rs=rs, evidence=evidence,
             coverage_report=coverage_report, cascade=funnel,
             skill_uses=skill_uses, source=source, queried=queried,
-            by_tag=tag_breakdown(cases, scored),
+            by_tag=tag_breakdown(cases, scored), split=split,
             answerer_cost=cost, judge_cost=judge_cost,
             targets=score_targets.summarise(score_targets.score(
                 events, {c["qid"]: c for c in cases})),
@@ -5338,6 +5348,8 @@ def main(argv: list[str] | None = None) -> int:
                       judgeCostCopiedFrom=copied_from if judge_carried else None,
                       judgeCostUsd=round(judge_kept, 4),
                       retrievalMode=mode, retrievalCalls=tally,
+                      # Counts only: score_retrieval.SPLIT's four groups.
+                      retrievalSplit=split,
                       reExecution=reexecution_summary(
                           art, [c["qid"] for c in cases], judged=judged_qids),
                       # No `gold_note`: the conductor reads run.json, and

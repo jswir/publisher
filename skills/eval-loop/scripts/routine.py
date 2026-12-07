@@ -75,6 +75,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 EVAL = HERE / "eval.py"
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 sys.path.insert(0, str(HERE))
+from score_retrieval import split_line  # noqa: E402
 
 DONE, STEP_FAILED, CANNOT_START, NEEDS_A_LOOK, NO_NUMBER = 0, 1, 3, 4, 5
 KINDS = ("quality", "speed")
@@ -122,6 +123,9 @@ def quality_number(run: pathlib.Path, set_dir: pathlib.Path | None = None) -> di
     return {"passed": passed, "decided": decided,
             "passRate": round(passed / decided, 4) if decided else None,
             "bySplit": by_split(run, set_dir),
+            # Whether search found everything each answer needed, and how many
+            # of those were right: score_retrieval.SPLIT, as the run stored it.
+            "retrieval": meta.get("retrievalSplit"),
             "truncated": meta.get("truncated") or [],
             "contaminated": meta.get("contaminated") or [],
             "recovered": meta.get("recovered") or [],
@@ -367,7 +371,10 @@ class Routine:
         self.result["number"] = quality_number(self.run_dir, self.cfg.set_dir)      # with the diagnosis cost
         self.share()
         n = self.result["number"]
-        said = f"{n['passed']} of {n['decided']} decided cases passed"
+        # Retrieval first: if search returned the right data, most of the
+        # work is done, and a miss is the part the model owner can fix.
+        said = (split_line(n["retrieval"], "case") + " " if (n.get("retrieval") or {}).get("checked") else "")
+        said += f"Pass rate: {n['passed']} of {n['decided']} decided cases passed"
         bare = n.get("unkeyed") or {}
         if bare.get("cases"):
             said += (f"; {bare['cases']} question(s) have no answer key yet, and the agent "

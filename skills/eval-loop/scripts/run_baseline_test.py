@@ -1787,6 +1787,17 @@ class RunSummary(unittest.TestCase):
         self.assertLess(self.index_of(lines, "COVERAGE & RETRIEVAL"),
                         self.index_of(lines, "DEEP DIVE"))
 
+    def test_what_search_found_comes_before_the_pass_rate(self):
+        split = rb.split_counts([(1.0, True)] * 30 + [(1.0, False)] * 6 + [(0.5, True)] * 6
+                                + [(0.0, False)] * 7)
+        lines = self.lines(split=split)
+        found = lines[self.index_of(lines, "search found")]
+        self.assertIn("for 36 of 49 cases. Of those, 30 were answered right.", found)
+        self.assertLess(self.index_of(lines, "search found"), self.index_of(lines, "passed"))
+        # Withheld with the pass rate when the arm did not finish.
+        self.assertNotIn("search found", "\n".join(self.lines(split=split, truncated=["q1"])))
+        self.assertNotIn("search found", "\n".join(self.lines()))
+
     def test_the_headline_carries_the_score(self):
         lines = self.lines()
         headline = lines[self.index_of(lines, "passed")]

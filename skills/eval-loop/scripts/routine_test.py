@@ -89,6 +89,20 @@ class Kinds(unittest.TestCase):
                           "test": {"passed": 1, "decided": 1, "passRate": 1.0}})
         self.assertIn("1 of 1 on the test split", r["reason"])
 
+    def test_the_summary_says_what_search_found_before_the_pass_rate(self):
+        split = {"found_right": 1, "found_wrong": 0, "missed_right": 0, "missed_wrong": 1,
+                 "not_checkable": 0, "not_scored": 0, "checked": 2, "found": 1, "mean_recall": 0.5}
+        _, _, r, _ = self.go("quality", on={"run": lambda: self.answer_run(self.run_dir, retrievalSplit=split)})
+        self.assertEqual(r["number"]["retrieval"], split)
+        self.assertTrue(r["reason"].startswith(
+            "Search found everything the answer needed for 1 of 2 cases. Of those, 1 was answered right. "
+            "On the other 1, search missed something the answer needed; 0 of those were right anyway."),
+            r["reason"])
+        self.assertLess(r["reason"].index("Search found"), r["reason"].index("Pass rate: 1 of 2"))
+        # A run that stored no split says only the pass rate.
+        _, _, r, _ = self.go("quality", on={"run": lambda: self.answer_run(self.run_dir)})
+        self.assertTrue(r["reason"].startswith("Pass rate: 1 of 2 decided cases passed"), r["reason"])
+
     def test_no_pages_skips_the_run_page_and_the_history(self):
         self.answer_run(self.run_dir)
         code, ran, _, _ = self.go("quality", None, None, "--no-pages")

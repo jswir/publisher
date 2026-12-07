@@ -652,6 +652,86 @@ def cascade(rows: list[dict[str, Any]]) -> dict[str, int]:
     return c
 
 
+# The retrieval split: every scored answer in one of four groups, by whether
+# search found everything the answer needed (recall 1.0) and whether the answer
+# was right. It leads every quality report, before the pass rate, because the
+# groups have different owners. `missed_wrong` is a retrieval or documentation
+# gap the model owner can fix. `found_wrong` is the answerer's construction or
+# reading of what it had. `missed_right` was right without something the key
+# names: by luck, or because the key names more than the answer needs. The
+# history model (eval-loop/scripts/history_model.py) groups an answer by the
+# same codes in SQL. Unlike `cascade`, coverage does not gate it.
+SPLIT = {
+    "found_right": "search found everything, answer right",
+    "found_wrong": "search found everything, answer wrong",
+    "missed_right": "search missed something, answer right anyway",
+    "missed_wrong": "search missed something, answer wrong",
+}
+# Not one of the four: the key names no entity, or a get_context response was
+# not recorded (recall None), so whether search found everything is unknown.
+# Never counted as found.
+NOT_CHECKABLE = "not_checkable"
+# No verdict, or one the pass rate leaves out: outside the split altogether.
+NOT_SCORED = "not_scored"
+
+
+def split_code(recall: float | None, passed: bool | None) -> str:
+    """Which group one answer is in. `passed` is the caller's pass-rate
+    reading of the verdict (None when it is not scored), so the split adds up
+    to the pass rate printed beside it."""
+    if passed is None:
+        return NOT_SCORED
+    if recall is None:
+        return NOT_CHECKABLE
+    return ("found_" if recall >= 1.0 else "missed_") + ("right" if passed else "wrong")
+
+
+def split_counts(pairs) -> dict[str, Any]:
+    """Each group's count over (recall, passed) pairs, with `checked` (the
+    four together), `found` (the first two) and `mean_recall`: over the
+    checked answers, the share of the needed entities search delivered."""
+    out: dict[str, Any] = {k: 0 for k in (*SPLIT, NOT_CHECKABLE, NOT_SCORED)}
+    recalls = []
+    for recall, passed in pairs:
+        code = split_code(recall, passed)
+        out[code] += 1
+        if code in SPLIT:
+            recalls.append(recall)
+    out["checked"] = sum(out[k] for k in SPLIT)
+    out["found"] = out["found_right"] + out["found_wrong"]
+    out["mean_recall"] = round(sum(recalls) / len(recalls), 4) if recalls else None
+    return out
+
+
+def split_line(c: dict[str, Any], noun: str = "question") -> str:
+    """The split in plain words, retrieval first: the sentence a quality
+    report leads with, before its pass rate."""
+    def n(k: int) -> str:
+        return f"{k} {noun}" + ("" if k == 1 else "s")
+
+    def were(k: int) -> str:
+        return "was" if k == 1 else "were"
+    unknown = c.get(NOT_CHECKABLE) or 0
+    if not c.get("checked"):
+        return ("Search was not checked: " + (
+            f"for the {n(unknown)} scored, the key names no entity or no search response was recorded."
+            if unknown else "no answer was scored."))
+    missed = c["missed_right"] + c["missed_wrong"]
+    line = (f"Search found everything the answer needed for {c['found']} of {n(c['checked'])}. "
+            f"Of those, {c['found_right']} {were(c['found_right'])} answered right.")
+    if missed:
+        line += (f" On the other {missed}, search missed something the answer needed; "
+                 f"{c['missed_right']} of those {were(c['missed_right'])} right anyway.")
+        if c.get("mean_recall") is not None:
+            # Half up, as the history app's pct() rounds, so the two say the same number.
+            line += (f" Overall, search delivered {int(100 * c['mean_recall'] + 0.5)}% of the entities "
+                     f"the answers needed.")
+    if unknown:
+        line += (f" {n(unknown)} could not be checked: the key names no entity, "
+                 f"or a search response was not recorded.")
+    return line
+
+
 def load(events_path, cases_path) -> tuple[dict, dict]:
     """(cases by qid, attempts by key) for anything scoring a run.
 
