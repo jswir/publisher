@@ -337,9 +337,10 @@ A candidate is **kept** only if:
   target, AND a one-sided Fisher exact test on (base failures of attempts)
   against (candidate failures of attempts) gives p <= 0.05, which is being at
   least 95% sure it fails them less often. Say it that way, never as a p: "We
-  are 99.9% sure it fails them less often. The keep rule needs 95%." A target may be
-  unstable (it failed in one base run and passed in another): that is weaker
-  evidence, and the test weighs it;
+  are 99.9% sure it fails them less often. The keep rule needs 95%." A target
+  that is unstable on the base (it passed some tries and failed others) is
+  set apart from that test, and counts as fixed once it passed every one of
+  at least 5 candidate tries;
 - there is no regression. A dev or holdout question that passed in every base
   run is a regression only if it fails 2 or more of its candidate attempts
   while the base, given as many tries, never failed it. One that fails on

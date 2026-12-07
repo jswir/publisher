@@ -290,7 +290,7 @@ ANSWER_OUTCOMES = ("pass", "fail", "near", "none")
 # each question played: a target, a regression, held for repair, set aside
 # (its question or key changed), or read only to look for regressions.
 DECISION_RESULTS = ("kept", "rejected", "more_runs", "inconclusive")
-DECISION_ROLES = ("target", "regression", "held", "set_aside", "other")
+DECISION_ROLES = ("target", "unstable", "regression", "held", "set_aside", "other")
 DECISION_RULE = "fisher_one_sided"
 # The kinds of gap a diagnosis names: eval-diagnose's primary codes, as its
 # SKILL.md tables list them. A code not in the list is stored as OTHER.

@@ -54,9 +54,14 @@ second run found by its pins or named with `--aa`) is one side; every
 candidate run is the other. The targets are fixed when they failed 0 times
 over every candidate attempt and a one-sided Fisher exact test on baseline
 failures against candidate failures gives p <= 0.05: at least 95% sure the
-candidate fails them less often (say it that way to a person). A target that failed in
-only one baseline run still counts: it is weaker evidence, and the test weighs
-it. A case that passed in every baseline run is a regression when it fails 2
+candidate fails them less often (say it that way to a person). A target that is
+**unstable** on the baseline (it passed some baseline tries and failed others)
+is set apart, out of the test: its baseline rate is unknown, so a few candidate
+passes show nothing. It counts as fixed (stabilised) once it passed every one
+of at least 5 candidate tries, and until then it is rerun on the candidate. An
+edit whose only targets are unstable is kept when they all stabilised; one
+that still fails with the candidate fixes nothing. Beside a stable target, an
+unstable one neither blocks nor helps the keep. A case that passed in every baseline run is a regression when it fails 2
 or more of its candidate attempts and the baseline, given as many tries, never
 failed it. Until both sides have had those tries it is rerun on both models;
 one that then fails on the baseline too is unstable, not a regression.

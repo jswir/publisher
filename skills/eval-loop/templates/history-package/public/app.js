@@ -741,7 +741,7 @@ function helped(c) {
   return ds.every((d) => d === 0) ? `No change ${on ? 'on its focus questions' : 'over the whole set'}${c.out_of == null ? '' : ` of ${c.out_of}`}` : `${word}: ${ds.map(delta).join(' and ')}${c.out_of == null ? '' : ` of ${c.out_of}${on}`} on its two tries`
 }
 // The part a question played in the keep rule (record.DECISION_ROLES), and what a round decided (DECISION_RESULTS).
-const ROLE_WORDS = { target: 'Target', regression: 'Regression', held: 'Held for repair', set_aside: 'Set aside: its question or key changed', other: 'Failed with the candidate' }
+const ROLE_WORDS = { target: 'Target', unstable: 'Unstable target: fixed once it passes 5 or more tries with no failure', regression: 'Regression', held: 'Held for repair', set_aside: 'Set aside: its question or key changed', other: 'Failed with the candidate' }
 const RESULT_WORDS = { kept: 'Kept', rejected: 'Rejected', more_runs: 'More runs needed', inconclusive: 'Inconclusive' }
 const regressed = (r) => `“${r.question || r.qid}” (passed ${r.base_attempts - r.base_failed} of ${r.base_attempts} before, failed ${r.candidate_failed} of ${r.candidate_attempts} with it)`
 // Why a candidate ended as it did, in one sentence.

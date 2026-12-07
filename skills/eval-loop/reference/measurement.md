@@ -115,14 +115,14 @@ pins, the model's included. Two nights with no edit between them are one, so a
 set that runs every night usually has it for nothing. `--aa <run>` names one,
 and `--aa none` uses none.
 
-A case whose verdict differs between those two runs is **unstable**. It is
-pooled, not dropped: both runs are the baseline side, and the check counts
-failures out of attempts on each side (acceptance-check.md has the rule).
+A case whose verdict differs between those two runs is **unstable**. Both
+runs are the baseline side, and the check counts failures out of attempts on
+each side (acceptance-check.md has the rule).
 
-- An unstable failure is a target like any other. Failing in one of two runs
-  is weaker evidence than failing in both, so it takes more candidate passes
-  to show a fix. When there are too few, the check asks for reruns rather than
-  rejecting the edit.
+- An unstable failure is set apart from the targets: its baseline rate is
+  unknown, so it counts as fixed only once it passed every one of at least 5
+  candidate tries. Until then the check asks for reruns on the candidate
+  rather than rejecting the edit.
 - A case that passed in every baseline run and fails once on the candidate is
   rerun, not counted. Failing twice, it is a regression.
 

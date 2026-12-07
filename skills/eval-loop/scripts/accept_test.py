@@ -366,27 +366,36 @@ class Noise(unittest.TestCase):
         r = self.check(self.cand("a"), self.cand("b"))
         self.assertEqual(r["unstable"], ["flaky", "wobble"])
 
-    def test_an_unstable_failure_is_a_default_target(self):
-        # A case that failed in one baseline run is a target: the flips are
-        # often the model's gap. `fix` 2 of 2, `flaky` and `wobble` 1 of 2 each.
-        r = self.check(self.cand("a"), self.cand("b"), self.cand("c"))
-        self.assertEqual((r["targets"], r["unstableTargets"]), (["fix", "flaky", "wobble"], ["flaky", "wobble"]))
-        self.assertEqual(r["evidence"]["baselineFailures"], 4)
+    def test_an_unstable_target_is_set_apart_from_the_test(self):
+        # `fix` failed both baseline runs; `flaky` and `wobble` passed one and
+        # failed the other, so they are out of the Fisher test and reported apart.
+        r = self.check(*[self.cand(n) for n in "abcde"])
+        self.assertEqual((r["targets"], r["unstableTargets"]), (["fix"], ["flaky", "wobble"]))
+        self.assertEqual(r["evidence"]["baselineFailures"], 2)
+        self.assertEqual(r["stabilisedTargets"], ["flaky", "wobble"])
         self.assertEqual(r["decision"], "kept", r["rules"])
+        self.assertIn("set apart", r["rules"]["targets fixed"]["detail"])
+        roles = {q["qid"]: q["role"] for q in r["questions"]}
+        self.assertEqual((roles["flaky"], roles["fix"]), ("unstable", "target"))
 
-    def test_an_unstable_target_is_kept_with_enough_evidence(self):
-        # A measured shape: a target that failed in one of two baseline
-        # runs. 1 of 2 against 0 of 2 shows nothing yet (p = 0.5): more runs.
+    def test_an_unstable_target_alone_is_kept_once_it_stabilised(self):
+        # 2 candidate passes of an unstable question show nothing: rerun it on
+        # the candidate until it has 5 tries. Passing all 5 stabilised it.
         a, b = self.cand("a"), self.cand("b")
         r = self.check(a, b, targets=["flaky"])
-        self.assertEqual((r["decision"], r["rerun"]["baseline"]), ("more_runs", ["flaky"]))
-        # Two rounds of 3 reruns on each model: the base failed 3 more of 6, the
-        # candidate none of 6. 4 of 8 against 0 of 8: p = 0.038, kept.
-        bases = [self.base, self.aa] + [run(self.runs / f"rb{i}", {"flaky": v}, modelGitSha="m0", maxTurns=30)
-                                        for i, v in enumerate(["no_match", "match"] * 3)]
-        cands = [a, b] + [self.cand(f"rc{i}") for i in range(6)]
-        r = accept.check(self.cfg, bases, cands, ["flaky"], None)
-        self.assertEqual((r["decision"], r["evidence"]["p"]), ("kept", round(70 / 1820, 6)))
+        self.assertEqual((r["decision"], r["rerun"]), ("more_runs", {"baseline": [], "candidate": ["flaky"]}))
+        cands = [a, b] + [self.cand(f"rc{i}") for i in range(3)]
+        r = self.check(*cands, targets=["flaky"])
+        self.assertEqual((r["decision"], r["stabilisedTargets"], r["targetsFixed"]), ("kept", ["flaky"], ["flaky"]))
+
+    def test_an_unstable_target_that_still_fails_fixes_nothing(self):
+        r = self.check(self.cand("a"), self.cand("b", flaky="no_match"), targets=["flaky"])
+        self.assertEqual(r["decision"], "rejected")
+        self.assertIn("still unstable with it: flaky (1 of 2)", r["rules"]["targets fixed"]["detail"])
+        # Beside a stable target, it neither blocks nor helps the keep.
+        r = self.check(*[self.cand(f"k{n}", **({"flaky": "no_match"} if n == "b" else {})) for n in "abcde"],
+                       targets=["fix", "flaky"])
+        self.assertEqual(r["decision"], "kept", r["rules"])
 
     def test_a_failure_on_a_case_the_baseline_did_not_always_pass_is_no_regression(self):
         r = self.check(self.cand("a", wobble="no_match"), self.cand("b", wobble="no_match"), targets=["fix"])

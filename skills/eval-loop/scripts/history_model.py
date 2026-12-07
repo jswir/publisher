@@ -93,6 +93,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from record import (EVENTS, OUTCOMES, UNDECIDED_LABEL, KEYED_SCHEMA, KIND_LABEL, KINDS, KINDS_NO_COLUMN, PREFIX,  # noqa: E402
                     FALLBACK_LABEL, FLIP_LABEL, REASON_LABEL, SCHEMA, SELECTION_LABEL, STATUS_LABEL, STEP_REASON_LABEL, TASK_LABEL,
                     TEST_LABEL, WILSON_Z)
+from accept import REGRESSION_ATTEMPTS  # noqa: E402
 
 SAFE = re.compile(r"^[a-z_][a-z0-9_]{0,62}(\.[a-z_][a-z0-9_]{0,62})?$")
 SAFE_TARGET = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
@@ -779,11 +780,14 @@ LOG_SAMPLES = """select ls.*, coalesce(c.questions, 0) as stored_questions_asked
 CANDIDATE_EVIDENCE = """select d.*, d.candidate_id || '|' || d.qid as evidence_key, c.question,
       d.role = 'target' as is_target, d.role = 'regression' as regression,
       -- the question by question comparison: fixed (failed every try before,
-      -- passed every try with it), regressed (the keep rule's regression),
-      -- unstable (passed some tries and failed others, on either side), or same
+      -- passed every try with it, or an unstable target that passed every one
+      -- of at least accept.REGRESSION_ATTEMPTS tries with it), regressed (the
+      -- keep rule's regression), unstable (passed some tries and failed
+      -- others, on either side), or same
       case when d.role = 'regression' then 'regressed'
            when d.base_attempts > 0 and d.candidate_attempts > 0 and d.base_failed = d.base_attempts
                 and d.candidate_failed = 0 then 'fixed'
+           when d.role = 'unstable' and d.candidate_failed = 0 and d.candidate_attempts >= {stable_tries} then 'fixed'
            when (d.base_failed > 0 and d.base_failed < d.base_attempts)
                 or (d.candidate_failed > 0 and d.candidate_failed < d.candidate_attempts) then 'unstable'
            else 'same' end as change,
@@ -2057,7 +2061,8 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          all_low=all_low, all_high=all_high, test_low=test_low, test_high=test_high)
     part("log_samples", LOG_SAMPLES, "log_sample case_ask")
     part("candidate_runs_all", CANDIDATE_RUNS_ALL, "candidate_run measurement")
-    part("candidate_evidence", CANDIDATE_EVIDENCE, "decision_question decision candidate_run answer case")
+    part("candidate_evidence", CANDIDATE_EVIDENCE, "decision_question decision candidate_run answer case",
+         stable_tries=REGRESSION_ATTEMPTS)
     part("workflow_named", WORKFLOW_NAMED, "workflow steps", task_label=label("task", TASK_LABEL))
     part("run_facts", RUN_FACTS, "workflow check_labelled measurement_totals flip steps log_sample option")
     part("names", NAMES, "workflow_named measurement_labelled case candidate", candidate_title=CANDIDATE_TITLE)
