@@ -1237,9 +1237,12 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         "refreshes_per_day": per_day,
         "build_ms_per_day": build_day,
         "max_build_ms_per_day": obj["max_build_ms_per_day"],
-        # Time a day, serving and building: the solver's tie-break when no
-        # price is set, and a fixed-cost database's load.
-        "warehouse_ms_per_day": round(sum(ms * c for ms, c in after) + build_day, 1),
+        # Time a day in the warehouse, serving and building: the solver's
+        # tie-break when no price is set, and a fixed-cost database's load.
+        # A read the lake answers is not the warehouse's time; every build's
+        # query runs in the warehouse wherever its table lives.
+        "warehouse_ms_per_day": round(sum(p["predicted_ms"] * p["count"] for p in preds
+                                          if p["ran_on"] == WAREHOUSE) + build_day, 1),
         "warehouse_bytes_per_day": bytes_day,
         "build_bytes": (None if any(b["bytes"] is None for b in builds)
                         else round(sum(b["bytes"] for b in builds))),

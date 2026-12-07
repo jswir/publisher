@@ -1309,3 +1309,16 @@ class LocalRunBugs(unittest.TestCase):
         # A live query that reported no bytes has basis "unknown", not null.
         _, preds = sim.score([q], [], OBJ, "baseline")
         self.assertEqual((preds[0]["bytes"], preds[0]["bytes_basis"]), (None, "unknown"))
+
+    def test_warehouse_time_leaves_out_reads_the_lake_answers(self):
+        lake = {**OBJ, "table_storage": "credible", "max_staleness_hours": 24.0}
+        q = row("q", ["category"], ["total_sales"], 3000, count=10)
+        p = row("p", ["x"], ["y"], 500, count=2, source="other")
+        copy = {"kind": "materialized", "source": "order_items", "name": "copy", "grain": [],
+                "measures": [], "tier": "hand", "rows": 1000, "build_ms": 4000.0}
+        opt, preds = sim.score([q, p], [copy], lake, "o")
+        on = {x["qid"]: x["ran_on"] for x in preds}
+        self.assertEqual(on, {"q": "lake", "p": "warehouse"})
+        # p's two live runs, and one build a day; q's ten lake reads are not counted.
+        self.assertEqual(opt["build_ms_per_day"], 4000.0)
+        self.assertEqual(opt["warehouse_ms_per_day"], 500 * 2 + 4000.0)
