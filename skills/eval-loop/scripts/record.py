@@ -30,6 +30,8 @@ into <out> and prints one JSON line per CSV, to load into storage.
   R predict --metric p95_ms|p50_ms|total_ms|usd_per_day --before X --after Y
             --basis exact|predicted|not_knowable          (latency)
   R reject --reason no_table_serves|worse_than_predicted|constraint|other [--note "..."]
+  R redact --target T --qid Q | --run R [--rows DIR]
+                    store the answers again with their text blank
   R override --run R --qid Q --outcome pass|fail --reviewer P --why "..."
                     a person's correction of one verdict; the judge's row stays
   R pr --url U [--number N]
@@ -350,9 +352,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # The round of a rerun of a candidate's chosen questions; empty for a
         # run of the whole set.
         ("rerun", "integer", V),
-        # How it was run and what it cost (answerer plus judge, US dollars).
+        # How it was run. What it cost is the sum of its answers' cost_usd.
         ("answerer_model", "varchar", V), ("judge_model", "varchar", V), ("max_turns", "integer", V),
-        ("ended_at", "timestamp", V), ("cost_usd", "double", V),
+        ("ended_at", "timestamp", V),
         # The package it ran against, as the run recorded it: a confirm
         # replay of a test package and its baseline name different ones.
         ("package", "varchar", V),
@@ -623,7 +625,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
 STORED_TEXT = {("answer", "final_query"): 4000, ("answer", "answer_text"): 2000,
                ("answer", "judge_reason"): 4000, ("timing", "query_text"): 4000,
                ("candidate", "title"): 200, ("candidate", "summary"): 2000, ("step", "label"): 120,
-               ("answer_override", "reason"): 500}
+               ("answer_override", "reason"): 500, ("timing", "error"): 1000}
 CUT = " […]"
 
 
@@ -1956,7 +1958,6 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         "selection_members": (params or {}).get("members") if kind == "quality" else None,
         "answerer_model": meta.get("answererModel"), "judge_model": meta.get("judgeModel"),
         "max_turns": meta.get("maxTurns"), "ended_at": meta.get("ended") or file_time(run / "run.json"),
-        "cost_usd": total(meta.get("answererCostUsd"), meta.get("judgeCostUsd")),
         "package": meta.get("package"), "host": host_of(meta.get("publisher")),
         "environment": meta.get("environment"),
         "published": bool(pv.get("id")) if isinstance(meta.get("packageVersion"), dict) else None}])
@@ -1992,7 +1993,7 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
             **base_row(st), "run_id": rid, "query_id": t.get("qid"), "source_name": t.get("source"),
             "median_ms": t.get("median_ms"), "max_ms": t.get("max_ms"), "served_from": served(t.get("served_from")),
             "bytes": t.get("query_cost_bytes"), "rows_sha": t.get("rows_sha"),
-            "stable": not t.get("unstable_rows"), "error": t.get("error"), "min_ms": t.get("min_ms"),
+            "stable": not t.get("unstable_rows"), "error": clip("timing", "error", t.get("error"), one_line=True), "min_ms": t.get("min_ms"),
             "query_text": clip("timing", "query_text", t.get("query")), "times_run": t.get("count")}
             for t in ex.rows_timings(run, meta)])
     if cid and (role in ("candidate", "confirm") or rerun):
@@ -3435,6 +3436,44 @@ def cmd_override(a) -> int:
     return 0
 
 
+REDACTED = (("answer", ("final_query", "answer_text", "judge_reason", "model_gap")),
+            ("answer_override", ("reason",)))
+
+
+def cmd_redact(a) -> int:
+    """Store a target's answers again with their text blank: the same keys,
+    so a keyed load replaces each row, and a later file wins locally. By
+    question (--qid) or by measurement (--run). Verdicts and numbers stay."""
+    if not (a.qid or a.run):
+        raise Refused("redact names what to blank.", "--qid <qid> or --run <run id>")
+    st = State.load(a.out)
+    rows_dir = a.rows
+    if rows_dir is None:
+        try:
+            got = storage(a)
+            rows_dir = got["dir"] if got["kind"] == "local" else None
+        except Refused:
+            rows_dir = None
+    if rows_dir is None or not rows_dir.is_dir():
+        raise Refused("redact reads the stored rows to blank, and none are here.",
+                      "--rows <a folder of the stored answer rows> (local storage is read by itself)")
+    where = {"target": a.target, **({"qid": a.qid} if a.qid else {}), **({"run_id": a.run} if a.run else {})}
+    n = int(st.get("redact_n", 0)) + 1
+    told = []
+    for table, cols in REDACTED:
+        rows = [{**{k: v for k, v in r.items() if k not in ("key", "content_sha")}, **{c: "" for c in cols}}
+                for r in read_rows(rows_dir, table, **where)]
+        # One batch per run, named after the run's own: it sorts after it, so
+        # a reader that takes the later batch takes the blank row.
+        for run in sorted({r["run_id"] for r in rows}):
+            write(a.out, table, f"{run}_rd{n}", [r for r in rows if r["run_id"] == run])
+        told.append(f"{len(rows)} {table}")
+    st["redact_n"] = n
+    st.save()
+    print(f"# redacted: {', '.join(told)} row(s); load them to replace the stored text", file=sys.stderr)
+    return 0
+
+
 def cmd_judge_check(a) -> int:
     """Judge a sample of one quality run's answers again (`check_judge.py
     --from-run`), and store how often a verdict changed as a `judge_check` row.
@@ -4186,6 +4225,13 @@ def parser() -> argparse.ArgumentParser:
     rv.add_argument("--select", default=None, help="qids: retired questions to measure again")
     rv.add_argument("--reviewer", default=None, help="who decided")
 
+    rd = P("redact", "store a target's answers again with their text blank (by question or by measurement)")
+    rd.add_argument("--target", required=True)
+    rd.add_argument("--qid", default=None)
+    rd.add_argument("--run", default=None, help="a measurement's run id")
+    rd.add_argument("--rows", type=pathlib.Path, default=None,
+                    help="the stored rows to blank; default: local storage's folder")
+
     ov = P("override", "a person's correction of one answer's verdict; the judge's row stays")
     ov.add_argument("--run", required=True, help="the measurement's run id")
     ov.add_argument("--qid", required=True)
@@ -4238,7 +4284,7 @@ VERBS = {"begin": cmd_begin, "measure": cmd_measure, "check": cmd_check, "candid
          "decide": cmd_decide, "predict": cmd_predict, "reject": cmd_reject, "pr": cmd_pr,
          "candidate-status": cmd_candidate_status, "end": cmd_end, "exec": cmd_exec,
          "sample-logs": cmd_sample_logs, "options": cmd_options, "push": cmd_push,
-         "set-rows": cmd_set_rows, "parquet": cmd_parquet, "review": cmd_review, "override": cmd_override, "repair": cmd_repair,
+         "set-rows": cmd_set_rows, "parquet": cmd_parquet, "review": cmd_review, "override": cmd_override, "redact": cmd_redact, "repair": cmd_repair,
          "flush": cmd_flush, "judge-check": cmd_judge_check}
 
 

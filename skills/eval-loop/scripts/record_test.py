@@ -2804,6 +2804,18 @@ class OverrideTest(Base):
         self.assertEqual(r.stdout.splitlines(), ["pass|fail|person|a person", str(len(QIDS))])
 
 
+class RedactTest(Base):
+    def test_redact_blanks_the_text_and_keeps_the_verdict(self):
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.fake.attempt = {"answer_text": "the total is 42", "final_query": "run: s -> v"}
+        self.R("measure")
+        self.assertIn("--qid", self.refused("redact", "--target", TARGET))
+        self.R("redact", "--target", TARGET, "--qid", "q1", "--rows", str(self.out))
+        got = {r["qid"]: r for r in record.read_rows(self.out, "answer")}
+        self.assertEqual((got["q1"]["answer_text"], got["q1"]["final_query"], got["q1"]["outcome"]), ("", "", "pass"))
+        self.assertEqual(got["q2"]["answer_text"], "the total is 42")
+
+
 class HistoryModelTest(unittest.TestCase):
     """Both kinds of stored table are read, and one row per key survives:
     the highest revision, then the batch read last."""
@@ -3075,7 +3087,7 @@ class StoredTextTest(Base):
         self.assertEqual(a["entities_delivered"], "measure:s:total")
         (m,) = self.rows("opt_measurement__")
         self.assertEqual((m["answerer_model"], m["judge_model"], m["max_turns"]), ("sonnet", "opus", "30"))
-        self.assertAlmostEqual(float(m["cost_usd"]), 2.0)
+        self.assertNotIn("cost_usd", m)  # a measurement's cost is the sum of its answers' cost_usd
         self.assertTrue(m["ended_at"])
 
     def test_an_old_ledger_stores_empty_columns(self):
@@ -3146,7 +3158,7 @@ class SchemaTest(unittest.TestCase):
         have = {(t, c) for t, (_, cols) in record.SCHEMA.items() if t not in record.SET_TABLES
                 for c, _, _ in cols if c in text and (t, c) != ("log_sample", "label")}
         # A person's reason for an override is free text too (its name is a code elsewhere).
-        self.assertEqual(have | {("answer_override", "reason")}, set(record.STORED_TEXT))
+        self.assertEqual(have | {("answer_override", "reason"), ("timing", "error")}, set(record.STORED_TEXT))
         # A judge's reason is stored whole: a long one is not cut at a few lines.
         self.assertEqual(record.clip("answer", "judge_reason", "x" * 999), "x" * 999)
         self.assertEqual(record.clip("answer", "judge_reason", "x" * 9999)[-len(record.CUT):], record.CUT)

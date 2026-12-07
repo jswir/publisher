@@ -59,16 +59,16 @@ Storage holds two kinds of rows:
   `STORED_TEXT` is the whole list, with each column's length limit; a longer
   value is cut and ends with `[…]`.
   - Per answer: the answerer's final query (4,000 characters), its answer
-    (2,000), and the judge's reason as one line (300). Also seconds, turns,
+    (2,000), and the judge's reason as one line (4,000). Also seconds, turns,
     tool calls, cost, and the entities the golden depends on with the ones
     retrieval delivered. Who scored it (`scorer`: `llm` or `code`), and
     every judge vote (`judge_votes`, `judge_agree`).
   - Per set version: one `judge_check` row from `R judge-check`, counts
     only: how many answers were judged again, how many verdicts the judge was
     sure of changed, and how many split.
-  - Per measurement: the answerer and judge models, the turn limit, when it
-    ended and what it cost.
-  - Per replayed query: its text (4,000), its fastest repeat (with the
+  - Per measurement: the answerer and judge models, the turn limit and when
+    it ended. What it cost is the sum of its answers' `cost_usd`.
+  - Per replayed query: its error as one line (1,000), its text (4,000), its fastest repeat (with the
     slowest, its noise band) and how often the workload says it ran.
   - Per diagnosed issue: its kind (`code`, one of eval-diagnose's codes, or
     `OTHER`) and `issue_key`, which names the same gap in every run.
@@ -85,6 +85,12 @@ Storage holds two kinds of rows:
   reason can quote one, so these rows are as private as the goldens. You do
   not read them: not the `answer` CSVs in `<out>`, and not `-opt`'s
   `answers` source (the blind rule).
+
+**Blanking stored text.** `R redact --target T --qid Q` (or `--run R`)
+stores those answers again with their text blank (the final query, the
+answer, the judge's reason and the model gaps) under the same keys, so a load
+replaces the stored rows; verdicts and numbers stay. It reads local storage
+by itself; with a loader command, pass `--rows` with the rows to blank.
 
 **A person corrects a verdict** with `R override --run R --qid Q --outcome
 pass|fail --reviewer P --why "..."`. Only the person runs it, after reading
