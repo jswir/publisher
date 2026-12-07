@@ -82,11 +82,18 @@ The rules, whichever store it is:
 ### The store holds the answer key
 
 The verdicts carry the goldens and the transcripts carry answers, so the agent
-under test must never be able to read the store. On a host where a database is
-a connection every model in its environment can read, that means an
-environment of its own, holding nothing the agent under test is scoped to. A
-run package or the history page registers on the truth server for the same
-reason.
+under test must never be able to read the store. A separate environment does
+not give that: on a host, modelers and admins read every connection in an
+environment, so a schema or an environment of its own hides nothing from
+them. Three things keep the keys from the answering agent instead: the
+server it answers from serves only the target (`R measure` checks this
+before every measurement), the target's model never names a stored table
+(`R measure` refuses one that does), and the key audit reads what the agents
+did after the run and voids any answer that read `gold/`, `truth/` or a
+`goldens` query. So the store, and the history package that reads it, sit in
+the same environment as their targets. A run package or the history page
+registers on the truth server for the same reason: never on the model
+server.
 
 ## Tables for a warehouse
 

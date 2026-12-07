@@ -25,7 +25,7 @@ or from an array: `flags=(--count-rows --label s1); R exec -- EVAL simulate --se
 
     # 1. a truth package for the target, outside the target's folder
     python3 skills/eval-answer/scripts/init_truth_package.py \
-      --package <repo>/<target> --out <work>/<target>-opt --name <target>-opt
+      --package <repo>/<target> --out <work>/optimization --name optimization
 
     # 2. eval.toml in <set> (below), then two Publishers, both watching
     E serve model --set <set> --watch-env <model env> --reinit
@@ -43,7 +43,7 @@ keys".
 
     # 4. the history app, once
     python3 skills/eval-loop/scripts/history_model.py --target <target> \
-      --local <work>/<target>-opt/rows --package <work>/<target>-opt \
+      --local <work>/optimization/rows --package <work>/optimization \
       --set <set> --new-package
 
 Then start Claude Code in the clone and say, for example:
@@ -86,7 +86,7 @@ Put it in `<set>`, the folder a run works on. Paths resolve from the file.
 
     [truth]                     # the server only the scripts reach
     environment = "opt"
-    package_dir = "<work>/<target>-opt"
+    package_dir = "<work>/optimization"
     port        = 4881
     mcp_port    = 4882
 
@@ -94,9 +94,9 @@ Put it in `<set>`, the folder a run works on. Paths resolve from the file.
     workdir = "<work>/runs-root"
 
     [storage]
-    kind = "local"              # rows go to <work>/<target>-opt/rows/
+    kind = "local"              # rows go to <work>/optimization/rows/
 
-`set.json` names the truth package: `"truthPackage": "<target>-opt"`. Leave
+`set.json` names the truth package: `"truthPackage": "optimization"`. Leave
 `[storage]` out and the conductor asks you whether you want local files or a
 loader command, and writes your answer here.
 
@@ -140,9 +140,9 @@ what the answerer held in its `run.json`: `answererManifest` and
 ## Why two servers, and why both watch
 
 - **The model server** serves only the target. An answerer can reach
-  anything it serves, so `<target>-opt`, which holds every answer key, is
+  anything it serves, so the history package, which holds every answer key, is
   never served there. `R measure` refuses a server that serves it.
-- **The truth server** serves `<target>-opt`: the truth model the keys are
+- **The truth server** serves the history package: the truth model the keys are
   derived on, the history model, the app, and the rows under `rows/`.
 - **The model server must watch the target.** The improve loops edit the
   target's files and reload them. A published version never changes, so a
@@ -153,7 +153,7 @@ what the answerer held in its `run.json`: `answererManifest` and
   `publisher_data/<env>/`.
   The fix: stop the server, then `E serve model --set <set> --watch-env <env>`,
   with `--reinit` once if the package was first loaded without watching.
-- **The truth server watches `<target>-opt`** so the app reads new rows as
+- **The truth server watches the history package** so the app reads new rows as
   soon as `R push` writes them, with no rebuild.
 
 ## How each "host's setup" step is done locally
@@ -164,7 +164,7 @@ what the answerer held in its `run.json`: `answererManifest` and
 | load the rows | `R push` |
 | an editable copy of the target | the watched package in your repository. Work on a branch. |
 | open a pull request | yours to open from that branch. Run `R pr --url <url>` only once one exists. |
-| an editable copy of `<target>-opt` | `<work>/<target>-opt` itself. There is no pull request. |
+| an editable copy of the history package | `<work>/optimization` itself. There is no pull request. |
 | the logs query | none locally. For a latency workload, write `workload.jsonl`, or read the model server's log with `E local-history --set <set> --log <server root>/publisher.log --out <dir>`. |
 | a token | none: a local Publisher takes no token. |
 
@@ -173,9 +173,9 @@ what the answerer held in its `run.json`: `answererManifest` and
 | What | Where |
 |---|---|
 | each run (answers, transcripts, verdicts) | `[paths] workdir`/`runs/<label>/` |
-| the rows `R` stores | `<work>/<target>-opt/rows/<table>/`, one file per batch |
+| the rows `R` stores | `<work>/optimization/rows/<table>/`, one file per batch |
 | `R`'s state, and CSVs not yet pushed | `<work>/opt/` |
-| the app | `http://localhost:4881/environments/opt/packages/<target>-opt/index.html` |
+| the app | `http://localhost:4881/environments/opt/packages/optimization/index.html?target=<target>` |
 
 Rebuild the app (step 4) only when `eval-loop` changes. Add `?check=1` to
 its address to see a banner that says whether any section failed.

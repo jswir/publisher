@@ -122,7 +122,7 @@ def check_truth(cfg: config.Config) -> tuple[list[str], list[str]]:
         return problems, []
     served_at = cfg.get("truth", "publisher")
     if served_at and cfg.get("truth", "package_dir") is None:
-        # Served by someone else, over REST: `<target>-opt`'s truth/ on a
+        # Served by someone else, over REST: the history package's truth/<target>/ on a
         # host's Publisher. Keys are derived and verified there, so
         # there is no local truth package to check.
         version = cfg.get("truth", "version")

@@ -25,10 +25,10 @@ before measuring, and say which and why:
         --rows <logs>/queries.jsonl > <logs>/workload.jsonl
 
   The window is chosen as in `sample-logs` step 2.
-- **A written workload**: `workload.jsonl` in `<target>-opt`, written by a
+- **A written workload**: `workload.jsonl` in the history package, written by a
   person. Read its `workloadNote` in `set.json`; it may say the counts mean
   something else. It is not part of `<set>`: pass it with `R measure
-  --workload <file>`. A hosted run cannot read it, because `<target>-opt` is
+  --workload <file>`. A hosted run cannot read it, because the history package is
   not mounted while measuring; there, use the logs.
 - **Synthesized**, when there are no logs and no written workload: the
   model's named views and queries, each with count 1. Say it is synthetic:

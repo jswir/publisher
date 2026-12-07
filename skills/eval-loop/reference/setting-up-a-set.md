@@ -128,8 +128,11 @@ It also says what it could not carry:
 A set of criteria goldens or bare questions needs no truth package; `check`
 notes its absence and moves on.
 
-On a hosted target, publish the truth package on the host instead, outside the
-answerer's workspace, and verify with `--truth-mcp-url`
+On a hosted target, the truth model goes into the environment's history
+package (`optimization`, `workflows/concepts.md`) as `truth/<target>/`, one
+folder per quality target, and the target goes on the target list (`R target
+--add <target> --environment <env>`). The truth model stays outside the
+answerer's workspace; verify with `--truth-mcp-url`
 (`reference/replaying-a-logged-session.md`, "Number keys against a hosted truth
 package").
 

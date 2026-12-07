@@ -2,19 +2,25 @@
 
 Read `concepts.md` first.
 
-**Goal:** a package `<target>-opt` whose data app shows every workflow run on
-the target, local and hosted: what each measured, each candidate and what
-became of it, and the pull requests. A person can open any run, then a
-measurement in it, then one answer (the question, the verdict, the judge's
-reason, the answer and its final query), and any question or candidate from
-wherever it is named. Its Glossary page defines every word it uses. It is its own package so the target's
-model never reads its own history.
+**Goal:** the history package (`optimization`, one per environment;
+`concepts.md`) holds a data app that shows every workflow run on every
+target, local and hosted, one target at a time: what each run measured, each
+candidate and what became of it, and the pull requests. A person picks the
+target on the Overview (it stays in the address as `?target=<target>`), then
+can open any run, then a measurement in it, then one answer (the question,
+the verdict, the judge's reason, the answer and its final query), and any
+question or candidate from wherever it is named. Its Glossary page defines
+every word it uses. It is its own package so a target's model never reads its
+own history.
 
-Every other workflow in this folder ends with "Rebuild the app" below, so the
-app is up to date after each run. This workflow is the same steps on their
-own, for when you only want the app:
+When every batch is merged into its keyed table, the model is the same after
+every run: a run adds rows and publishes nothing. Rebuild the app only when
+`eval-loop` changes, when the package is first made, or when a quality target
+is added (its truth model goes into `truth/<target>/`). This workflow is that
+rebuild:
 
-1. `R begin --task build-history-app --target <target>`.
+1. `R begin --task build-history-app --target <target>` (any listed target:
+   the rebuild covers them all).
 2. Rebuild the app (below).
 3. `R end`.
 
@@ -26,18 +32,18 @@ Three cases, by how the rows were loaded (`[storage]` in the set's
 - **Local files** (`kind = "local"`). The model reads each table's folder
   whole, so it names no batch and prints `static yes`. Rebuild it once, and
   again only when `eval-loop` changes; new rows show without a rebuild. The
-  copy is the local `<target>-opt` package itself: there is no pull request
+  copy is the local history package itself: there is no pull request
   (see `reference/optimizing-locally.md`).
-
-- **Each batch is its own table** (a computer without `load_database_table`, or
-  a schema `opt` that does not exist yet). The app
-  reads only the tables that exist when you write its model, so every run
-  rebuilds it, in its own pull request.
 - **Every batch was merged into its keyed table** (`opt.<table>`). The
   model then names no batch: `history_model.py` prints `static yes`. When
-  the published `<target>-opt` model's `// Tables read:` line is the same as
+  the published history model's `// Tables read:` line is the same as
   the one just written, there is nothing to rebuild: skip steps 1 and 5 and
   give the published app's address.
+- **Each batch is its own table** (a computer without `load_database_table`, or
+  a schema `opt` that does not exist yet). The app reads only the tables that
+  exist when you write its model, so every run would have to rebuild it, in
+  its own pull request. The one history package for every target needs
+  keyed loads: where a host cannot merge into a keyed table, say so and stop.
 
 **Stored tables, when pages are slow.** Every page deduplicates the stored
 rows as it reads them, so pages slow down as the history grows. Add
@@ -46,7 +52,7 @@ measurements `#(materialize)`. A built table is as old as its last build, so
 use it only with a `rebuild` command in `[storage]`, which `R push` runs after
 every load that loaded something:
 
-    rebuild = "malloy-pub materialize --environment <env> --package <target>-opt --force-refresh --wait"
+    rebuild = "malloy-pub materialize --environment <env> --package optimization --force-refresh --wait"
 
 Until the first build, those sources answer live, as before.
 
@@ -56,8 +62,11 @@ There these steps are not recorded, because the step has already ended; a
 step left open would show as running in the app until a later step of the
 run begins.
 
-1. **Get an editable copy of `<target>-opt`** (a new package if there is
-   none; your host's setup says how). If an earlier run left an editable copy
+1. **Get an editable copy of the history package** (a new package if there is
+   none; your host's setup says how). A new one starts with `truth/` and its
+   note, `prices.malloy` (public list prices, written once: a person may
+   edit them) and `cost.malloy` (rough dollar estimates over them, which the
+   app never shows). If an earlier run left an editable copy
    that is not merged yet, use that one: this rebuild replaces its app.
 2. **List the stored tables** and write every name, one a line, to
    `<out>/tables.txt`: every schema, so the keyed tables appear as
@@ -68,9 +77,9 @@ run begins.
    `--tables` in step 3.
 3. **Write the app:**
 
-       python3 <eval-loop>/scripts/history_model.py --target <target> \
+       python3 <eval-loop>/scripts/history_model.py \
          --database <db> --tables <out>/tables.txt --package <copy> --run <W> \
-         --set <set> [--publisher <url> --environment <env> --package-name <target>-opt]
+         --set <set> [--publisher <url> --environment <env> --package-name optimization]
 
    `<W>` is this workflow run's id (`state.json`'s `workflow`); leave
    `--run` out when this workflow runs on its own. It writes the model
@@ -86,7 +95,7 @@ run begins.
    version. It refuses, writing nothing, when the listing lacks a table the
    model it replaces read, or the set holds questions and the listing names
    no `case` or `golden` table: the model would lose those rows. The model reads only the tables
-   `record.py` writes, keeps the target's rows, and defines every status and
+   `record.py` writes, every target's rows, and defines every status and
    number the app shows. Never edit the model or the page by hand: if a page
    is wrong or missing something, say so; the template is fixed in
    `eval-loop`, not in the copy.
@@ -120,8 +129,9 @@ run begins.
    shows the new runs once that version is published.
 
 **The app's address** is the first line of every workflow's reply:
-`index.html` of the new version of `<target>-opt` (your host's setup says
-how to write its address), then the app's pull request. Say that its
+`index.html?target=<target>` of the history package (your host's setup says
+how to write its address), then the app's pull request when this run rebuilt
+it. Say that its
 Overview opens with a link to this run's page, and that the page exists once
 a person merges that pull request and the version is published. The app is
 one page: a console lists every `.html` file under `public/` as a data app

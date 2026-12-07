@@ -7,9 +7,11 @@ MCP calls than the host observed as tool uses.
 
 With a target package (`--target-package`), also when a tool call names a
 package other than the target (an MCP call's `packageName`, `package`, or a
-`scopes` entry), names `<target>-opt` anywhere, or names a stored table
-(`STORED_TABLE`) anywhere. `<target>-opt` holds the goldens, and only its
-model reads the stored tables: an answerer that reached either may have read the key.
+`scopes` entry), names the history package (`HISTORY_PACKAGE`, one per
+environment) in a package path, names an older per-target history package
+(`<target>-opt`) anywhere, or names a stored table (`STORED_TABLE`) anywhere.
+The history package holds the goldens, and only its model reads the stored
+tables: an answerer that reached either may have read the key.
 
   python check_contamination.py --log tool_uses.json [options]
 
@@ -78,6 +80,12 @@ HOST_FILE_TOOLS = (
 # ends in `opt.` (`users.opt.name`, `feederwatch-opt.md`).
 STORED_TABLE = re.compile(r"(?<![a-z0-9_.-])opt(?:_[a-z0-9_]*?__[a-z0-9_]+|\.[a-z_][a-z0-9_]*)", re.IGNORECASE)
 PACKAGE_KEYS = ("packageName", "package", "package_name")
+# The package that holds every target's history and answer keys in an
+# environment. The one definition: record.py reads it. The word alone is
+# common ("optimization"), so only a package path names it here; an MCP
+# call's package field is caught as a package other than the target.
+HISTORY_PACKAGE = "optimization"
+HISTORY_PATH = re.compile(rf"packages/{HISTORY_PACKAGE}(?![a-z0-9_.-])", re.IGNORECASE)
 
 
 def _packages_named(value: Any) -> list[str]:
@@ -107,6 +115,8 @@ def package_breaches(entry: dict[str, Any], target: str) -> list[str]:
             out.append(f"{name} named package {pkg}, not {target}")
     if f"{target}-opt".lower() in hay and not any(f"{target}-opt" in r for r in out):
         out.append(f"{name} named {target}-opt")
+    if HISTORY_PATH.search(hay) and not any(HISTORY_PACKAGE in r for r in out):
+        out.append(f"{name} named the history package {HISTORY_PACKAGE}")
     tables = sorted(set(STORED_TABLE.findall(hay)))
     if tables:
         out.append(f"{name} named the stored table {tables[0]}")
@@ -247,7 +257,7 @@ def main() -> None:
     ap.add_argument("--model-path", default=None)
     ap.add_argument("--reported-calls", type=int, default=None)
     ap.add_argument("--target-package", default=None,
-                    help="void a call that names another package, <target>-opt or a stored table")
+                    help="void a call that names another package, the history package, <target>-opt or a stored table")
     args = ap.parse_args()
     try:
         with open(args.log) as f:

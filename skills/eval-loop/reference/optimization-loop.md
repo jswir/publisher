@@ -399,8 +399,9 @@ It writes `<optimization package>/export-history/<table>.csv` for every table
 of both models (`manifest.json` names each and its rows), and a package to
 publish beside them, `<optimization package>-hosted/`: both models reading each
 table from the database, cast to the local model's types, and the same app. On
-Credible, load and publish in an environment of its own, since the tables hold
-verdicts, production answers and the answer key:
+a host, load and publish it in the same environment as the served package, and
+let only modelers read it, since the tables hold verdicts, production answers
+and the answer key (`sharing-runs.md`, "The store holds the answer key"):
 
 ```bash
 cred add database history

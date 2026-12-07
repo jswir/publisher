@@ -97,8 +97,8 @@ What is stored, and what is not:
 - The eval set is stored: the tables `case`, `golden`, `review`, `case_ask`
   and `set_meta` hold each target's questions, their goldens with both
   derivation queries, a person's review of a golden, the asks each log sample
-  found, and the set's own description. Only `<target>-opt`'s model reads
-  them (Malloy is the only way in), and only modelers can read `-opt`. A row
+  found, and the set's own description. Only the history package's model
+  reads them (Malloy is the only way in), and only modelers can read it. A row
   is never changed: a change is a new row with a higher `revision`, and
   readers take the highest revision per key (`set_store.py`).
 - A run's rows hold ids, verdicts, timings, classes, numbers and versions,
@@ -109,7 +109,7 @@ What is stored, and what is not:
   candidate, its title and summary; per step, what it did and, when it
   stopped early, why as one code (`R end --reason`). An answer that
   passed states its golden, so these rows are as private as the goldens:
-  only `<target>-opt`'s model reads them. The history app shows goldens to
+  only the history package's model reads them. The history app shows goldens to
   the person; nothing R prints holds one. Nothing else an agent wrote is
   stored: no transcript, diagnosis prose or rejection note. Those stay in
   the run folder and <out>/notes/<candidate>.md.
@@ -636,11 +636,13 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("changed_by", "varchar", V)]),
 }
 
-# The package that holds every target's history in an environment: the
-# history model over these tables, its app, and each quality target's frozen
-# truth model under truth/<target>/. One per environment, readable by
-# modelers only. It is never a target and never served to an answerer.
-HISTORY_PACKAGE = "optimization"
+# The package that holds every target's history in an environment (the history
+# package): the history model over these tables, its app, and each quality
+# target's frozen truth model under truth/<target>/. One per environment,
+# readable by modelers only, never a target and never served to an answerer.
+# Defined in check_contamination.py, which voids an answer that names it.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent / "eval-answer" / "scripts"))
+from check_contamination import HISTORY_PACKAGE  # noqa: E402
 
 
 # The text columns of a run's rows, and the most characters each holds. A
@@ -1170,7 +1172,7 @@ def storage_note(a) -> None:
 # own rows, never table names: the facts are columns. A folder of rows is any
 # of: R's out folder (`opt_<table>__<batch>.csv`), a local store
 # (`<table>/<order>__<batch>.csv`), or files the conductor saved from the
-# `-opt` package, one per table (`<table>.jsonl`, or `<table>.json` holding a
+# history package, one per table (`<table>.jsonl`, or `<table>.json` holding a
 # list), which `R begin --resume <W> --print-queries` says how to fetch.
 
 def table_of(f: pathlib.Path) -> str | None:
@@ -1219,7 +1221,7 @@ def truthy(v) -> bool:
     return str(v).lower() == "true"
 
 
-# The tables resume reads, and the `-opt` package's source for each: the
+# The tables resume reads, and the history package's source for each: the
 # model `history_model.py` writes, which only modelers can read.
 RESUME_TABLES = {"workflow": "workflows", "step": "steps", "measurement": "measurements", "check": "checks",
                  "candidate": "candidates", "candidate_run": "candidate_runs", "candidate_event": "candidate_events",
@@ -1228,7 +1230,7 @@ RESUME_TABLES = {"workflow": "workflows", "step": "steps", "measurement": "measu
 
 
 def print_resume_queries(wf: str) -> int:
-    print(f"# Save each query's rows as <folder>/<table>.jsonl, one row a line, from the <target>-opt "
+    print(f"# Save each query's rows as <folder>/<table>.jsonl, one row a line, from the {HISTORY_PACKAGE} "
           f"package's history model, then: R begin --resume {wf} --rows <folder>", file=sys.stderr)
     for table, source in RESUME_TABLES.items():
         print(json.dumps({"table": table, "file": f"{table}.jsonl",
@@ -1540,7 +1542,7 @@ def cmd_exec(a) -> int:
 
 # ---------------------------------------------------------------- what is served
 
-# Only `<target>-opt`'s model may name a stored table: in any other model it
+# Only the history package's model may name a stored table: in any other model it
 # would publish the key to that model's users. What a stored table's name looks
 # like is defined once, beside the answerer's own check.
 from check_contamination import STORED_TABLE  # noqa: E402
@@ -1550,7 +1552,7 @@ import publisher_rest  # noqa: E402
 def served_guards(a, st: State, role: str) -> None:
     """Before every measurement, from what the model server serves:
 
-    1. no package with models but the target (`<target>-opt`, or another
+    1. no package with models but the target (the history package, or another
        package in the chat's scope, would put the key or other answers within
        the answerer's reach);
     2. no model of the target names a stored table (an edit that did would
@@ -1583,13 +1585,13 @@ def served_guards(a, st: State, role: str) -> None:
                       "start or reload the model server, then measure")
     if others:
         raise Refused(f"the model server also serves {', '.join(sorted(others))}, with models: an answerer "
-                      f"could reach them.", f"serve only {target} on the model server ({target}-opt belongs on the truth "
+                      f"could reach them.", f"serve only {target} on the model server ({HISTORY_PACKAGE} belongs on the truth "
                       f"server, never here), then measure")
     named = {path: sorted(set(STORED_TABLE.findall(text))) for path, text in models.items()}
     named = {k: v for k, v in named.items() if v}
     if named:
         raise Refused("the target's model names stored tables: " + "; ".join(
-            f"{k}: {', '.join(v)}" for k, v in sorted(named.items())) + ". Only <target>-opt may read them.",
+            f"{k}: {', '.join(v)}" for k, v in sorted(named.items())) + f". Only {HISTORY_PACKAGE} may read them.",
                       "remove those references from the target, reload, then measure")
     if role not in ("", "baseline", "confirm") or st.get("base_candidate"):
         return
@@ -3198,7 +3200,7 @@ def cmd_sample_logs(a) -> int:
     if rc2 != 0:
         return rc2
     # The only writer of golden.status. It re-runs both derivations on the
-    # truth model the set's eval.toml [truth] names (`<target>-opt`'s truth/,
+    # truth model the set's eval.toml [truth] names (the history package's truth/<target>/,
     # often over REST) and marks a key verified where they agree. A refusal key has
     # no value to re-derive and is verified here. Exit 3 means no truth model:
     # expected, and every key with a value then needs a person's review.
@@ -3976,10 +3978,10 @@ def cmd_parquet(a) -> int:
 # Where the rows go is eval.toml's [storage], set once per set. `kind` is one of:
 #
 #   local    files, no host needed: each batch is copied to <dir>/<table>/ as
-#            <order>__<batch>.csv, and <target>-opt's model reads every file
+#            <order>__<batch>.csv, and the history package's model reads every file
 #            of a table with one glob (history_model.py --local <dir>). <dir>
 #            is [storage] dir, else <[truth] package_dir>/rows: inside the
-#            -opt package, so the server that serves it may read the files.
+#            history package, so the server that serves it may read the files.
 #   command  a loader your host gives you, run by the shell. `append` loads a
 #            batch into its keyed table, `create` loads it as a table of its
 #            own; either may be left out. Placeholders, each shell-quoted:
@@ -3994,7 +3996,7 @@ def cmd_parquet(a) -> int:
 # `rebuild` (any kind but manual, optional): a command R push runs after it
 # loaded anything, to rebuild the history model's stored tables
 # (history_model.py --materialize), for example
-#   rebuild = "malloy-pub materialize --environment <env> --package <target>-opt --force-refresh --wait"
+#   rebuild = "malloy-pub materialize --environment <env> --package optimization --force-refresh --wait"
 # No placeholders. A built table is as old as its last build, so a model
 # written with --materialize needs it.
 #
@@ -4017,7 +4019,7 @@ def storage(a) -> dict:
         raise Refused(f"{cfg.file_hint if cfg.path else a.set_dir / 'eval.toml'} has no [storage]: R does not "
                       f"know where the rows go.",
                       "ask the person which they want, then write it into eval.toml: "
-                      "[storage] kind = \"local\" (files beside <target>-opt, no host needed), or "
+                      "[storage] kind = \"local\" (files beside the history package, no host needed), or "
                       "kind = \"command\" with the append/create commands their host gives them")
     kind = st.get("kind")
     if kind not in STORAGE_KINDS:
@@ -4028,7 +4030,7 @@ def storage(a) -> dict:
             pkg = cfg.get("truth", "package_dir")
             if not pkg:
                 raise Refused("[storage] kind = \"local\" names no dir, and [truth] has no package_dir.",
-                              "set [storage] dir, or [truth] package_dir (the <target>-opt package)")
+                              "set [storage] dir, or [truth] package_dir (the history package)")
             d = pathlib.Path(pkg) / "rows"
         st["dir"] = pathlib.Path(d)
     if kind == "command":
@@ -4205,7 +4207,7 @@ def parser() -> argparse.ArgumentParser:
     b.set_defaults(database=None)
     b.add_argument("--resume", metavar="WORKFLOW")
     b.add_argument("--print-queries", action="store_true",
-                   help="with --resume: print the queries that fetch the run's rows from the -opt package")
+                   help="with --resume: print the queries that fetch the run's rows from the history package")
     b.add_argument("--rows", type=pathlib.Path, default=None,
                    help="with --resume: a folder of the run's stored rows (the out folder, a local store's "
                         "rows folder, or <table>.jsonl files from --print-queries)")

@@ -1,0 +1,39 @@
+// A rough estimate in dollars of what each replayed row and each simulated
+// option costs the warehouse, at the list prices in prices.malloy. The history
+// app shows bytes and time, never these dollars; read them here when you want a
+// price. Only bytes a warehouse reported are priced: a row with none stays null.
+import "history.malloy"
+import "prices.malloy"
+
+#(doc) Each replayed row, priced as BigQuery on demand bills it: its bytes, at least the per-query minimum, times the price per TiB. A row the result cache answered (0 bytes) is free.
+source: timing_costs is timings extend {
+  join_one: price is prices on price.warehouse = 'bigquery'
+  dimension:
+    usd_once is pick null when `bytes` is null pick 0.0 when `bytes` = 0
+      else greatest(`bytes`, price.min_bytes_per_query) / 1099511627776.0 * price.usd_per_tib_scanned
+    usd_as_run is usd_once * coalesce(times_run, 1)
+  measure:
+    usd_once_total is usd_once.sum()
+    usd_as_run_total is usd_as_run.sum()
+  #(doc) One replay's estimated cost: each row once, and as often as the workload runs it. Filter by target.
+  view: by_replay is {
+    group_by: target, run_id, measurement_label, measured_at
+    aggregate: usd_once_total, usd_as_run_total, priced_rows is count(`bytes`), rows is count()
+    order_by: measured_at desc
+  }
+}
+
+#(doc) Each simulated option, priced: a day of the warehouse's reads with it and one refresh of its tables, per TiB scanned, and its stored tables a month at the warehouse's storage price.
+source: option_costs is options extend {
+  join_one: price is prices on price.warehouse = 'bigquery'
+  dimension:
+    warehouse_usd_per_day is warehouse_bytes_per_day / 1099511627776.0 * price.usd_per_tib_scanned
+    build_usd_once is build_bytes / 1099511627776.0 * price.usd_per_tib_scanned
+    storage_usd_per_month is stored_bytes / 1073741824.0 * price.usd_per_gib_month_stored
+  #(doc) Every option's estimate, the newest simulation first. Filter by target.
+  view: by_option is {
+    select: target, simulation_id, `option`, kind, `source`, warehouse_usd_per_day, build_usd_once,
+      storage_usd_per_month, simulated_at
+    order_by: simulated_at desc
+  }
+}

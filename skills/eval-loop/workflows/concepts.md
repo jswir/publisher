@@ -29,9 +29,23 @@ Two things about a target can be optimized:
 
 ## The words
 
+- **history package**: one package per environment, named `optimization`,
+  that holds every target's history: the history model over the stored
+  tables (`history.malloy`, one model for every target), its data app (which
+  shows one target at a time), and each quality target's frozen truth model
+  in `truth/<target>/`. It holds every answer key, so only modelers can read
+  it, it is never a target, and it is never served to an answerer. A run
+  never publishes it: a run only adds rows to the stored tables. A person
+  publishes it when the harness changes or a quality target is added. An
+  older set may still use a package of its own per target (`<target>-opt`);
+  `pull_set.py --package` names it.
+- **target list**: the packages the loops optimize in an environment, and
+  which loops are on for each (`R target`, the `target` table). A run that is
+  told no target takes the listed one whose loop ran longest ago
+  (`targets -> next_quality` or `next_latency` in the history model).
 - **set**: the target's questions and their goldens. They are stored as
   rows (`case`, `golden`, `review`, `case_ask`, `set_meta`; Recording,
-  below) and read through `<target>-opt`'s model. A run works on a copy,
+  below) and read through the history package's model. A run works on a copy,
   `<set>`, which `pull_set.py` writes as `cases.jsonl`, `gold/`, `set.json`
   and `slices.json`. Only a question whose state is `selected` is measured
   (Set states, below). Each question has a **split**, chosen once and never
@@ -46,7 +60,7 @@ Two things about a target can be optimized:
   says how many it skipped; `--include-unscorable` answers them anyway).
 - **stored table**: a table `R` writes in storage. Its name is
   `opt_<table>__<batch>` (one batch) or `opt.<table>` (the keyed table
-  every batch is merged into by key). Only `<target>-opt`'s model may name one.
+  every batch is merged into by key). Only the history package's model may name one.
 - **set version**: the set as one run measured it, named by a hash of
   `cases.jsonl` and `set.json` (`set_sha`). `R` stores each version a run
   measured, with every question in it, so two runs measured the same set when
@@ -124,7 +138,7 @@ Two things about a target can be optimized:
 
 You never read a golden: not `cases.jsonl`, `gold/`, `as-received/`,
 `judge-regressions.jsonl` or `new_cases.jsonl`, and never a query of
-`<target>-opt`'s `goldens`, `key_history` or `answers` source. You never
+the history package's `goldens`, `key_history` or `answers` source. You never
 open the history app's page of a question or an answer: it shows the key to
 the person. You never answer a question yourself. The scripts start separate agents that hold the goldens: the
 answerer (never sees them), the judge, the flip classifier and the key
@@ -208,7 +222,7 @@ Each answer has one **outcome** (`answer.outcome`): `pass` (match), `fail`
 (no match), `near` (near match, or a person must decide) or `none` (no
 verdict). An answer is **scored** when its outcome is not `none`, so a near
 match is scored and is not a pass. A pass rate is passes of scored answers,
-in `R check`, the history app and every view of `<target>-opt`.
+in `R check`, the history app and every view of the history package.
 
 ## Which questions are stable
 

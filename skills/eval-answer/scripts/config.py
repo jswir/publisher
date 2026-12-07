@@ -70,9 +70,9 @@ SCHEMA: dict[str, dict[str, Any]] = {
               # false installs it in place. Unset, the server's default (on).
               "versioning": bool},
     # `version`: the published version of the truth package to read (on a
-    # published server, `<target>-opt`). Unset, `latest`. Name it when the newest
+    # published server, the history package). Unset, `latest`. Name it when the newest
     # version is not latest: a version whose search index failed to build is
-    # served but never made latest. Every read of `<target>-opt` takes it:
+    # served but never made latest. Every read of the history package takes it:
     # the truth model, its queries, the set and the stored answers.
     "truth": {"environment": str, "port": int, "mcp_port": int,
               "publisher": str, "package_dir": "path", "version": str},
@@ -172,7 +172,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
     # The server that holds the target's published version: its address
     # and environment. With it, record.py checks before a baseline that the
     # served model is the published version (a host may hand a run an open
-    # draft), and pull_set.py can read the set from `<target>-opt` there.
+    # draft), and pull_set.py can read the set from the history package there.
     "published": {"publisher": str, "environment": str},
     # Where record.py's rows go (eval-loop's record.py, "storage"): `local`
     # files in `dir` (default <[truth] package_dir>/rows), a `command`

@@ -682,7 +682,7 @@ def path_breaches(events: list[dict[str, Any]],
     # Absolute, always: passed `--set .`, a relative path becomes the needle "."
     # and matches every tool input, voiding every verdict in the run.
     # With the package under test named, a call that names another package,
-    # `<package>-opt` (where the goldens live) or a stored table voids
+    # the history package (where the goldens live) or a stored table voids
     # the attempt too.
     r = path_check({"tool_uses": uses}, eval_paths=[str(set_dir.resolve())], target_package=package)
     return list(r["reasons"])

@@ -33,7 +33,7 @@ set measures what people ask and not only what someone wrote down.
    question about the data. Add back a real question the rules set aside.
    Note each change and why.
 6. `R sample-logs keys`. A separate agent derives each golden on the truth
-   model in `<target>-opt` (the set's eval.toml `[truth]` names where it is
+   model in the history package (the set's eval.toml `[truth]` names where it is
    served), never on the target, or marks the question as having two
    readings or no answer. A question the data cannot answer (a season it
    does not hold), confirmed by two different queries, gets a refusal as its
@@ -53,7 +53,7 @@ set measures what people ask and not only what someone wrote down.
 
 The new cases reach storage as rows, and the next `pull_set.py` brings them
 into every later run's set. No file in any package changes. A key that needs
-review shows in `<target>-opt`'s app, under "Keys to review", without its
+review shows in the history package's app, under "Keys to review", without its
 value. A person's decision on it is stored with `review-set.md`.
 
 **Reply:** the window, asks read, the share with no question text, what was

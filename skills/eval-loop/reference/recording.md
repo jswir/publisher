@@ -18,10 +18,10 @@ says so, and `R push` refuses), stop before the first measurement and ask
 the person which they want, with one line on each:
 
 - **Local files** (`kind = "local"`): the rows stay on this machine, in the
-  `rows/` folder of the `<target>-opt` package, and a local Publisher serves
+  `rows/` folder of the the history package package, and a local Publisher serves
   the history app from them. Nothing to set up; nobody else sees them.
 - **A loader command** (`kind = "command"`): the rows go to your host's
-  storage, where the team's hosted `<target>-opt` reads them. The person
+  storage, where the team's hosted the history package reads them. The person
   gives the `append` and `create` commands their host provides.
 
 Write the answer into `eval.toml` and go on:
@@ -83,7 +83,7 @@ Storage holds two kinds of rows:
   Nothing else an agent wrote is stored: no transcript, no diagnosis prose,
   no rejection note. An answer that passed states its golden, and a judge's
   reason can quote one, so these rows are as private as the goldens. You do
-  not read them: not the `answer` CSVs in `<out>`, and not `-opt`'s
+  not read them: not the `answer` CSVs in `<out>`, and not the history package's
   `answers` source (the blind rule).
 
 **Blanking stored text.** `R redact --target T --qid Q` (or `--run R`)
@@ -103,7 +103,7 @@ workflow row names the skills commit it ran with (`harness_commit`, and
 question's page and an answer's page show the key's value (or, for a
 question the data cannot answer, the refusal that is right), its canonical
 and verify queries and each revision. The app is for the people optimizing,
-and only modelers can read `<target>-opt`. You are not one of its readers:
+and only modelers can read the history package. You are not one of its readers:
 the scripts never print a golden to you, and you never query the sources
 that hold one.
 
@@ -118,8 +118,8 @@ refused: put it in your reply. A command `R` runs stores its own exit
 (`exit N`). A step that is never ended shows in the app as "no end
 recorded", which tells the person nothing: always end it.
 
-Only `<target>-opt`'s model may read these tables, and only modelers can read
-`<target>-opt`. The target's own model never names a stored table, and is
+Only the history package's model may read these tables, and only modelers can read
+the history package. The target's own model never names a stored table, and is
 the only model package served to an answerer: `R measure` refuses otherwise.
 Your notes on a candidate (why it was rejected, what you learned) go in
 `<out>/notes/`, and into the pull request.
@@ -128,7 +128,7 @@ Your notes on a candidate (why it was rejected, what you learned) go in
 rebuilds the run's state from its own stored rows: its steps, checks,
 measurements, candidates and their events, and the keys it repaired or held.
 The folder is R's out folder, a local store's rows folder, or one
-`<table>.jsonl` per table that you save from `<target>-opt`'s history model:
+`<table>.jsonl` per table that you save from the history package's history model:
 `R begin --resume <W> --print-queries` prints the query for each. A resume
 that finds no row of the run refuses, rather than start over and write over
 them. A resumed run's batch names carry a tag of their own, so none repeats a

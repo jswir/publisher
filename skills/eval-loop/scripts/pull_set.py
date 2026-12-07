@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a run's set directory from the stored eval set. Stdlib only.
 
-  # through <target>-opt's model on a Publisher (a host's, with
+  # through the history package's model on a Publisher (a host's, with
   # EVAL_PUBLISHER_TOKEN set, or a local one):
   python3 pull_set.py --target feederwatch --out /tmp/set \
     --publisher <url> --environment <env>
@@ -13,14 +13,15 @@
 
 The questions and goldens live in storage (record.py's `case`, `golden`,
 `review` and `set_meta` tables; eval.toml's [storage] says where), and Malloy
-is the only way in: this reads them through `<target>-opt`'s model
-(`history.malloy`: the sources `questions`, `goldens`, `golden_reviews`,
+is the only way in: this reads them through the history package's model
+(`optimization` by default, one per environment; `history.malloy`: the sources `questions`, `goldens`, `golden_reviews`,
 `set_meta`), over REST, with `Authorization: Bearer $EVAL_PUBLISHER_TOKEN`
-when it is set.
-`<target>-opt` is never served to an answerer; only modelers can read it.
+when it is set. Every query is filtered to the target: the model holds every
+target's rows. The history package is never served to an answerer; only
+modelers can read it.
 
 Then it adds this run's own rows (`--local`, default /tmp/opt when it is
-there): until storage can append, `-opt`'s published model names only the
+there): until storage can append, the history package's published model names only the
 tables it knew when it was last merged, so a question this run just stored
 is in the local CSVs and not yet in the model. Local rows are read last and
 win a tie.
@@ -48,9 +49,9 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
 import set_store  # noqa: E402
-from record import PREFIX, columns, slug  # noqa: E402
+from record import HISTORY_PACKAGE, PREFIX, columns, slug  # noqa: E402
 
-# The stored table each source of `-opt`'s model reads, and the column a page
+# The stored table each source of the history model reads, and the column a page
 # of rows is ordered and cut by.
 SOURCES = {"case": ("questions", "qid"), "golden": ("goldens", "qid"), "review": ("golden_reviews", "key"),
            "set_meta": ("set_meta", "key")}
@@ -146,7 +147,7 @@ def write_answers(run: Callable[[str], list[dict]], target: str, workflow: str, 
 
 def eval_toml_version(set_dir: pathlib.Path) -> str | None:
     """[truth] version from the set's eval.toml: the one place the pinned
-    <target>-opt version is written, so the set, the truth model and the
+    history package version is written, so the set, the truth model and the
     stored answers are all read from the same version."""
     try:
         import config
@@ -161,14 +162,14 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--target", required=True)
     ap.add_argument("--out", type=pathlib.Path, default=pathlib.Path("/tmp/set"))
     ap.add_argument("--publisher", default=None,
-                    help="the Publisher serving <target>-opt (a host's address, or a local one)")
-    ap.add_argument("--environment", default=None, help="the environment <target>-opt is in")
-    ap.add_argument("--package", default=None, help="default <target>-opt")
+                    help="the Publisher serving the history package (a host's address, or a local one)")
+    ap.add_argument("--environment", default=None, help="the environment the history package is in")
+    ap.add_argument("--package", default=None, help=f"the history package; default {HISTORY_PACKAGE} (an older per-target one: <target>-opt)")
     ap.add_argument("--model", default="history.malloy")
     # A version whose search index failed to build is served but never made
-    # latest, so the newest -opt model can sit behind an older latest. Name it.
+    # latest, so the newest history model can sit behind an older latest. Name it.
     ap.add_argument("--version", default=None,
-                    help="the <target>-opt version to read (default: [truth] version in "
+                    help="the history package version to read (default: [truth] version in "
                          "<out>/eval.toml, else its latest)")
     ap.add_argument("--csv", type=pathlib.Path, action="append", default=[],
                     help="offline: a folder of stored CSVs, or local storage's folder (repeatable)")
@@ -183,11 +184,11 @@ def main(argv: list[str]) -> int:
     if a.publisher and not a.environment:
         ap.error("--publisher needs --environment")
     version = a.version or eval_toml_version(a.out)
-    run = rest_runner(a.publisher, a.environment, a.package or f"{a.target}-opt", a.model,
+    run = rest_runner(a.publisher, a.environment, a.package or HISTORY_PACKAGE, a.model,
                       version) if a.publisher else None
     if a.answers:
         if not run:
-            ap.error("--answers reads through -opt's model: pass --publisher URL")
+            ap.error("--answers reads through the history package's model: pass --publisher URL")
         n = write_answers(run, a.target, a.answers, a.rows_out)
         print(json.dumps({"answers": n, "rows_out": str(a.rows_out), "version": version or "latest"}))
         return 0

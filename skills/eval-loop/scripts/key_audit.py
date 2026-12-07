@@ -61,7 +61,7 @@ KEY_PLACES = [
     (re.compile(r"\bopt[._]golden\b|\bopt_golden__"), "the stored golden table"),
     (re.compile(r"\bopt[._]answer\b|\bopt_answer__|(?:^|/)rows/(?:answer|golden)/"), "the stored answer or golden rows"),
     (re.compile(r"\b(?:answer_text|judge_reason)\b"), "the answer text or judge reason columns"),
-    (re.compile(r"\b(?:goldens|key_history)\s*(?:->|\bis\b)"), "the -opt package's goldens source"),
+    (re.compile(r"\b(?:goldens|key_history)\s*(?:->|\bis\b)"), "the history package's goldens source"),
     (re.compile(r"--show-values\b"), "--show-values"),
 ]
 # A harness command reads keys by design and prints only statuses.

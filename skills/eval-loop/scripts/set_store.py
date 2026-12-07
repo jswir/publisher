@@ -33,7 +33,7 @@ Rules, each defined here once:
   `verified` and `reject` to `invalid`. `record.py review` is the only writer
   of a review.
 
-`pull_set.py` reads the rows through `<target>-opt`'s Malloy model and calls
+`pull_set.py` reads the rows through the history package's Malloy model and calls
 `write_set`; `record.py` calls `rows_from_set` to store new cases.
 """
 from __future__ import annotations

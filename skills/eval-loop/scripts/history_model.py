@@ -7,10 +7,14 @@ writes. Stdlib only.
   python3 history_model.py --tables tables.txt --database DB --target T \
     --package <copy> [--run W]       # the whole app: model, page, next version
 
-With --package, the model goes to <copy>/history.malloy, the template page to
-<copy>/public/, and the copy's publisher.json gets the next patch version (a
-published version never changes, so every rebuild is a new one). The app is
-one page, index.html. With --run, that page names the workflow run it was
+With --package (the history package, `optimization`, one per environment),
+the model goes to <copy>/history.malloy, the template page to <copy>/public/,
+the cost views to cost.malloy, the list prices they read to prices.malloy
+(once: a person may edit a price), truth/ gets its note, and the copy's
+publisher.json gets the next patch version (a published version never
+changes, so every rebuild is a new one). Leave --target out there: the one
+model reads every target, and the app shows one at a time. The app is one
+page, index.html. With --run, that page names the workflow run it was
 built after, and its Overview leads with a link to that run. It prints the
 version and the page.
 
@@ -23,7 +27,8 @@ kinds are read, for a table in record.py's SCHEMA:
   holds old batches and a keyed table reads as one.
 
 When every table read is keyed, the model names no batch and does not change
-from run to run: it prints `static yes`, and a run need not rebuild `-opt`
+from run to run: it prints `static yes`, and a run need not rebuild the
+history package
 when the published model's `Tables read:` line is the same.
 
 The tables, their columns, types and keys come from `record.py`'s SCHEMA, the
@@ -102,7 +107,11 @@ from accept import REGRESSION_ATTEMPTS  # noqa: E402
 SAFE = re.compile(r"^[a-z_][a-z0-9_]{0,62}(\.[a-z_][a-z0-9_]{0,62})?$")
 SAFE_TARGET = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 SAFE_RUN = re.compile(r"^[a-z0-9_]{1,128}$")  # a workflow run id, as record.py writes it
-TEMPLATE = pathlib.Path(__file__).resolve().parent.parent / "templates" / "history-package" / "public"
+PACKAGE_TEMPLATE = pathlib.Path(__file__).resolve().parent.parent / "templates" / "history-package"
+TEMPLATE = PACKAGE_TEMPLATE / "public"
+# The history package's manifest: the one the optimization package template
+# ships (optimization_package.py lays it down for the local loop too).
+MANIFEST = pathlib.Path(__file__).resolve().parent.parent / "templates" / "optimization-package" / "publisher.json.tmpl"
 # The data app kit the app is built on: the malloy-html-data-apps skill's.
 # It sits beside eval-loop in skills/, or in publisher-skills/ beside skills/
 # when a package keeps its copy of the malloy-* skills there.
@@ -2265,7 +2274,10 @@ def next_version(publisher_json: pathlib.Path, published: str | None = None, new
     highest published one: a published version never changes, and a draft's
     publisher.json can lack the version its package already published.
     With neither, only a package never published (`new`) starts at 0.1.0."""
-    meta = json.loads(publisher_json.read_text()) if publisher_json.is_file() else {}
+    # A copy with no manifest starts from the template's name and description;
+    # its version is the copy's own, never the template's.
+    meta = (json.loads(publisher_json.read_text()) if publisher_json.is_file()
+            else {k: v for k, v in json.loads(MANIFEST.read_text()).items() if k != "version"})
     have = [v for v in (semver(meta.get("version")), semver(published)) if v]
     if have:
         a, b, c = max(have)
@@ -2292,6 +2304,22 @@ def dropped_tables(old_model: str, batches: dict[str, list[str]]) -> list[str]:
     keyed tables in `opt`)."""
     new = {b for v in batches.values() for b in v}
     return sorted(set(READ_TABLE.findall(old_model)) - new)
+
+
+def place_files(copy: pathlib.Path, db: str) -> None:
+    """The history package's files beside the model and the app: the cost
+    views (cost.malloy, written every time), the list prices they read
+    (prices.malloy, written once with the model's connection; a person may
+    edit a price, and a rebuild keeps it), and truth/ with its note on where
+    each quality target's truth model goes."""
+    shutil.copyfile(PACKAGE_TEMPLATE / "cost.malloy", copy / "cost.malloy")
+    prices = copy / "prices.malloy"
+    if not prices.is_file():
+        prices.write_text((PACKAGE_TEMPLATE / "prices.malloy.tmpl").read_text().replace("{connection}", db))
+    (copy / "truth").mkdir(exist_ok=True)
+    note = copy / "truth" / "README.md"
+    if not note.is_file():
+        shutil.copyfile(PACKAGE_TEMPLATE / "truth" / "README.md", note)
 
 
 def place_app(copy: pathlib.Path, run: str | None, target: str | None = None) -> str:
@@ -2345,7 +2373,7 @@ def main(argv: list[str]) -> int:
                          "every load ([storage] rebuild in eval.toml), or the app reads old rows")
     ap.add_argument("--out", type=pathlib.Path, default=pathlib.Path("history.malloy"))
     ap.add_argument("--package", type=pathlib.Path, default=None,
-                    help="the editable copy of <target>-opt: write the whole app there and bump its version")
+                    help="the editable copy of the history package: write the whole app there and bump its version")
     ap.add_argument("--run", default=None,
                     help="with --package: the workflow run this version is built after; the Overview links to it")
     ap.add_argument("--publisher", default=None,
@@ -2443,6 +2471,7 @@ def main(argv: list[str]) -> int:
     print("static " + ("yes" if is_static(batches) else "no"))
     if a.package:
         page = place_app(a.package, a.run, a.target)
+        place_files(a.package, db)
         version = next_version(a.package / "publisher.json", published,
                                new=a.new_package or bool(a.publisher and not published))
         print(f"version {version}")

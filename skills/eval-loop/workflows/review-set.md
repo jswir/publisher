@@ -12,9 +12,9 @@ Before step 1, your host's setup has pulled the set into `<set>`
 
 1. `R begin --task review-set --target <target>`.
 2. **Get the decisions from the instruction**, each by its question id. The
-   app's "Keys to review" page in `<target>-opt` lists the goldens that
+   app's "Keys to review" page in the history package lists the goldens that
    wait, without their values. The person reads a golden's value themselves,
-   in `<target>-opt`'s `goldens` source. If the instruction names a question
+   in the history package's `goldens` source. If the instruction names a question
    by its text and not its id, or a decision is not clear, ask: the app
    shows each question's id. Do not open `<set>/cases.jsonl` to look one up.
 3. Store them, in one command:

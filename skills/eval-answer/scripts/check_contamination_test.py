@@ -154,6 +154,16 @@ class PackageTests(unittest.TestCase):
                           "input": {"search_targets": [{"search_text": "feederwatch-opt goldens"}]}})
         self.assertEqual(r, ["mcp__publisher__get_context named feederwatch-opt"])
 
+    def test_the_history_package_in_a_rest_path_is_a_breach_and_the_word_alone_is_not(self):
+        r = self.reasons({"name": "Shell", "input": {"command": "curl -s localhost:4000/api/v0/environments/demo/"
+                                                                "packages/optimization/models/history.malloy/query"}})
+        self.assertEqual(r, ["Shell named the history package optimization"])
+        r = self.reasons({"name": "mcp__publisher__get_context",
+                          "input": {"scopes": [{"environment": "demo", "package": "optimization"}]}})
+        self.assertEqual(r, ["mcp__publisher__get_context named package optimization, not feederwatch"])
+        self.assertEqual(self.reasons({"name": "mcp__publisher__get_context",
+                                       "input": {"search_targets": [{"search_text": "route optimization"}]}}), [])
+
     def test_a_stored_table_is_a_breach(self):
         r = self.reasons({"name": "mcp__publisher__execute_query",
                           "input": {"packageName": "feederwatch",
