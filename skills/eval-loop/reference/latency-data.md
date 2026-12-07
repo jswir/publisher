@@ -149,7 +149,11 @@ query has no cost of its own (`costmodel.warehouse_usd` prices the day).
   time and budget (`build_ms_per_day`, `max_build_ms_per_day`), the
   warehouse's day (`warehouse_bytes_per_day`, `warehouse_ms_per_day`),
   `stored_bytes`, and the day's dollars (`usd_per_day` and its three parts).
-  A dollar column is null when a price it needs is not set.
+  `stored_bytes` is null when any table's size is unknown (`options.json`
+  counts them in `stored_bytes_unreported`). A dollar column is null when a
+  price it needs is not set, or a time or size it prices is unknown. When
+  options are compared on cost, one with a known cost ranks before one
+  without, and dollars are never compared with warehouse time.
 - `option_query`: per option and replayed query, `before_ms` and
   `predicted_ms` (ms for one run), `covered` (a table of the option answers
   it), `stored_table`, `why_not`, and `bytes` the warehouse reads for it with

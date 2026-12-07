@@ -1346,6 +1346,9 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     # read; a check's measured bytes beat both.
     builds = []
     stored_bytes = lake_stored = 0.0
+    # Tables whose stored size nothing says: a sum without them is not the
+    # whole, so the stored bytes and their price are unknown, never 0.
+    size_unknown = 0
     for t in serving:
         on = [r for r in rows if (r.get("shape") or {}).get("sourceName") == t["source"]]
         ms = max((r["median_ms"] for r in on), default=0.0) * (obj.get("build_factor") or 1.0)
@@ -1371,7 +1374,10 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                        "table": table_name(t), "kind": t["kind"], "source": t["source"],
                        "grain": ",".join(t.get("grain") or []),
                        "location": table_location(t, obj)})
-        size = table_bytes(t, obj) or 0.0
+        size = table_bytes(t, obj)
+        if size is None:
+            size_unknown += 1
+            continue
         stored_bytes += size
         lake_stored += size if table_location(t, obj) == LAKE else 0.0
     build = sum(b["ms"] for b in builds)
@@ -1384,10 +1390,12 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     # answers from it; the warehouse runs every build's query either way.
     lake_build_day = round(sum(b["ms"] for b in builds if b["location"] == LAKE) * per_day, 1)
     wh_usd, wh_how = costmodel.warehouse_usd(obj, live, builds, per_day)
-    cr_compute, cr_storage = costmodel.credible_usd(obj, lake_read_ms, lake_build_day, lake_stored)
-    wh_storage = (stored_bytes - lake_stored) / 1e9 * (obj.get("usd_per_gb_month") or 0) / 30
-    usd = (None if wh_usd is None or cr_compute is None
-           else round(wh_usd + cr_compute + cr_storage + wh_storage, 4))
+    cr_compute, cr_storage = costmodel.credible_usd(obj, lake_read_ms, lake_build_day,
+                                                    None if size_unknown else lake_stored)
+    wh_storage = costmodel.storage_usd(obj, None if size_unknown else stored_bytes - lake_stored,
+                                       "usd_per_gb_month")
+    parts = (wh_usd, cr_compute, cr_storage, wh_storage)
+    usd = None if any(x is None for x in parts) else round(sum(parts), 4)
     # Bytes a day, None when any query or build it adds up did not report
     # its bytes: a sum missing some would read as the whole. Then
     # `bytes_unreported` counts what was missing.
@@ -1501,8 +1509,11 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             "builds": count_by(b["bytes_basis"] or "unknown" for b in builds)},
         "build_usd_per_day": None if build_only is None or lake_build_usd is None else round(
             build_only + lake_build_usd, 4),
-        "storage_usd_per_day": round(cr_storage + wh_storage, 4) if stored_bytes else None,
-        "stored_bytes": round(stored_bytes) if stored_bytes else None,
+        "storage_usd_per_day": (None if cr_storage is None or wh_storage is None
+                                else round(cr_storage + wh_storage, 4) if stored_bytes else None),
+        "stored_bytes": None if size_unknown else round(stored_bytes) if stored_bytes else None,
+        # Tables whose stored size is unknown: stored_bytes is null when any is.
+        "stored_bytes_unreported": size_unknown,
         "staleness_hours": round(24 / per_day, 2),
         "usd_per_day": usd,
         "warehouse_usd_per_day": None if wh_usd is None else round(wh_usd, 4),
@@ -1695,7 +1706,10 @@ def choose(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     def rank(ts: list[dict[str, Any]]) -> tuple[dict[str, Any], tuple[Any, Any]]:
         o, _ = score(rows, ts, obj, "x")
         after: Any = o["objective_after"] if o["objective_after"] is not None else math.inf
-        spend: Any = o["usd_per_day"] if o["usd_per_day"] is not None else o["warehouse_ms_per_day"]
+        # A known cost before an unknown one, never dollars against ms: with
+        # no price known anywhere, every option falls back to warehouse time.
+        spend: Any = ((False, o["usd_per_day"]) if o["usd_per_day"] is not None
+                      else (True, o["warehouse_ms_per_day"]))
         if obj["objective"] == "latency":
             # Build time breaks a tie and is never traded for speed: it is a
             # limit (max_build_ms_per_day), checked by score().
@@ -1797,8 +1811,8 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                 # cheapest of everything found, its own pick included.
                 def spend(x: list[dict[str, Any]]) -> tuple[bool, float]:
                     sc, _ = score(rows, x, o, "x")
-                    return (not sc["feasible"], sc["usd_per_day"] if sc["usd_per_day"] is not None
-                            else sc["warehouse_ms_per_day"])
+                    return (not sc["feasible"], sc["usd_per_day"] is None,
+                            sc["usd_per_day"] if sc["usd_per_day"] is not None else sc["warehouse_ms_per_day"])
                 best = min([ts, *found], key=spend)
                 if best is not ts:
                     ts, how = best, how + "; a pick from the fastest search was cheaper"

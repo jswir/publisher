@@ -88,6 +88,42 @@ class Credible(unittest.TestCase):
         self.assertEqual(cm.query_usd("credible", 1000, None, {"credible_usd_per_compute_hour": 0}), 0.0)
 
 
+class NullIsUnknown(unittest.TestCase):
+    """A time, a size or a price nobody gave is unknown, never 0
+    (reference/latency-data.md)."""
+
+    def test_an_unknown_time_or_an_unset_rate_prices_a_query_unknown(self):
+        self.assertIsNone(cm.query_usd("credible", None, None, {"credible_usd_per_compute_hour": 2.0}))
+        timed = {"warehouse_billing": "time", "usd_per_compute_hour": 3.6}
+        self.assertIsNone(cm.query_usd("warehouse", None, None, timed))
+        self.assertAlmostEqual(cm.query_usd("warehouse", 1000, None, timed), 0.001)
+        self.assertIsNone(cm.query_usd("warehouse", 1000, None, {"warehouse_billing": "time"}))
+
+    def test_bytes_with_no_per_byte_price_are_unknown_and_a_cache_hit_is_free(self):
+        self.assertIsNone(cm.scan_usd(1e9, {}))
+        self.assertEqual(cm.scan_usd(0, {}), 0.0)
+
+    def test_a_build_with_no_time_makes_a_bill_by_time_unknown(self):
+        obj = {"warehouse_billing": "time", "usd_per_compute_hour": 3.0}
+        usd, how = cm.warehouse_usd(obj, [q(1, 1000)], [{"ms": None, "bytes": None}], 1)
+        self.assertIsNone(usd)
+        self.assertIn("0 queries and 1 builds have no time", how)
+        for b in ("time", "uptime"):
+            self.assertIsNotNone(cm.warehouse_usd({**obj, "warehouse_billing": b}, [q(1, 1000)],
+                                                  [{"ms": 500, "bytes": None}], 1)[0])
+
+    def test_storage_is_unknown_when_its_size_or_its_price_is(self):
+        self.assertIsNone(cm.storage_usd({"usd_per_gb_month": 0.02}, None, "usd_per_gb_month"))
+        self.assertIsNone(cm.storage_usd({}, 3e9, "usd_per_gb_month"))
+        self.assertEqual(cm.storage_usd({}, 0, "usd_per_gb_month"), 0.0)
+        self.assertAlmostEqual(cm.storage_usd({"usd_per_gb_month": 0.03}, 3e9, "usd_per_gb_month"), 0.003)
+        self.assertIsNone(cm.credible_usd({}, 0, 0, 3e9)[1])
+
+    def test_the_history_models_rule_keeps_an_unknown_time_unknown(self):
+        sql = cm.query_usd_sql("ran_on", "ms", "b")
+        self.assertNotIn("coalesce(ms", sql)
+
+
 class Forecast(unittest.TestCase):
     OBJ = {"table_read_ms": 50.0, "table_read_band": (36.0, 150.0)}
     ROW = {"qid": "q1", "median_ms": 900.0}

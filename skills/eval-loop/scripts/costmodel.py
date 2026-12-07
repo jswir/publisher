@@ -113,7 +113,10 @@ def scan_usd(scanned: float | None, obj: dict[str, Any]) -> float | None:
     minimum. Unreported bytes (None) cost unknown, not nothing. The history
     model prices each logged query by the same rule (query_usd_sql)."""
     billed = billed_bytes(scanned, {**obj, "warehouse_billing": "bytes"})
-    return None if billed is None else billed * (per_byte(obj) or 0.0)
+    if billed == 0:
+        return 0.0
+    price = per_byte(obj)
+    return None if billed is None or price is None else billed * price
 
 
 def query_usd_sql(ran_on: str, ms: str, scanned: str, p: str = "p") -> str:
@@ -127,9 +130,9 @@ def query_usd_sql(ran_on: str, ms: str, scanned: str, p: str = "p") -> str:
     scan = (f"(case when {scanned} is null then null when {scanned} = 0 then 0.0 "
             f"else greatest({scanned}, coalesce({p}.min_bytes_per_query, {MIN_BYTES})) * {per} end)")
     return (f"(case when {ran_on} = 'credible' "
-            f"then coalesce({ms}, 0) / 3600000.0 * {p}.credible_usd_per_compute_hour "
+            f"then {ms} / 3600000.0 * {p}.credible_usd_per_compute_hour "
             f"when {billing} = 'bytes' then {scan} "
-            f"when {billing} = 'time' then coalesce({ms}, 0) / 3600000.0 * {p}.usd_per_compute_hour "
+            f"when {billing} = 'time' then {ms} / 3600000.0 * {p}.usd_per_compute_hour "
             f"when {billing} = 'fixed' then 0.0 end)")
 
 
@@ -138,16 +141,17 @@ def query_usd(ran_on: str, ms: float | None, scanned: float | None,
     """What one query cost where it ran: on Credible, compute time at
     Credible's rate; on the warehouse, its scan, its time, or nothing on a
     fixed-cost database. None on a warehouse billed by uptime, where one
-    query has no cost of its own (see warehouse_usd)."""
+    query has no cost of its own (see warehouse_usd), and None when its time
+    or the rate it needs is unknown: never $0."""
     if ran_on == "credible":
-        # An unset rate is unknown, not $0.
         rate = obj.get("credible_usd_per_compute_hour")
-        return None if rate is None else (ms or 0) / 3.6e6 * rate
+        return None if rate is None or ms is None else ms / 3.6e6 * rate
     b = billing(obj)
     if b == "bytes":
         return scan_usd(scanned, obj)
     if b == "time":
-        return (ms or 0) / 3.6e6 * (obj.get("usd_per_compute_hour") or 0.0)
+        rate = obj.get("usd_per_compute_hour")
+        return None if rate is None or ms is None else ms / 3.6e6 * rate
     if b == "fixed":
         return 0.0
     return None
@@ -185,15 +189,21 @@ def warehouse_usd(obj: dict[str, Any], live: list[dict[str, Any]],
             # never 0: a bill by bytes missing some of them is not known.
             return None, (f"billed by bytes at {unit}, and {unpriced[0]} queries and {unpriced[1]} "
                           f"builds report no bytes, so the cost is not known")
-        usd = sum((scan_usd(q["bytes"], obj) or 0.0) * q["count"] * (1 - q["cache"]) for q in live)
-        usd += sum((scan_usd(t["bytes"], obj) or 0.0) for t in builds) * per_day
+        # Every byte count is known here, and billing() says a per-byte price is set.
+        usd = sum(scan_usd(q["bytes"], obj) * q["count"] * (1 - q["cache"]) for q in live)
+        usd += sum(scan_usd(t["bytes"], obj) for t in builds) * per_day
         floor = obj.get("min_bytes_per_query") or MIN_BYTES
         return usd, f"bytes scanned at {unit}, at least {floor / MIB:g} MiB a query, cached runs free"
     rate = obj.get("usd_per_compute_hour")
-    if not rate:
+    if rate is None:
         return None, f"warehouse_billing is {b} but usd_per_compute_hour is not set"
+    untimed = (sum(1 for q in live if q["ms"] is None), sum(1 for t in builds if t["ms"] is None))
+    if any(untimed):
+        # A time nobody measured is unknown, never 0 s: a bill by time missing some is not known.
+        return None, (f"billed by {b} at ${rate:g}/hour, and {untimed[0]} queries and {untimed[1]} builds "
+                      f"have no time, so the cost is not known")
     run_ms = sum(q["ms"] * q["count"] * (1 - q["cache"]) for q in live)
-    build_ms = sum(t["ms"] or 0 for t in builds) * per_day
+    build_ms = sum(t["ms"] for t in builds) * per_day
     if b == "time":
         return (run_ms + build_ms) / 3.6e6 * rate, f"seconds queries and builds run at ${rate:g}/hour"
     # uptime
@@ -209,27 +219,43 @@ def warehouse_usd(obj: dict[str, Any], live: list[dict[str, Any]],
         # Queries further apart than the suspend each wake the warehouse;
         # closer together, it stays up through the whole window.
         up = runs * max(each + suspend, minimum) if gap >= suspend else min(window + suspend, DAY_S)
-    up += sum(max((t["ms"] or 0) / 1000 + suspend, minimum) for t in builds) * per_day
+    up += sum(max(t["ms"] / 1000 + suspend, minimum) for t in builds) * per_day
     return up / 3600 * rate, (f"hours the warehouse runs at ${rate:g}/hour: {runs:g} runs a day over "
                               f"{hours:g} h, suspending {suspend:g} s after the last, at least "
                               f"{minimum:g} s a resume")
 
 
 def credible_usd(obj: dict[str, Any], read_ms: float, write_ms: float,
-                 stored_bytes: float) -> tuple[float | None, float]:
+                 stored_bytes: float | None) -> tuple[float | None, float | None]:
     """(compute, storage) dollars a day on Credible: reads and build writes at
     `credible_usd_per_compute_hour`, stored bytes at `credible_usd_per_gb_month`.
-    Compute is None (unknown) when there are compute hours to pay for and
-    the rate is unset; a rate of 0 set on purpose prices them at $0.
+    Each is None (unknown) when there is something to pay for and its rate
+    is unset, or the stored bytes are unknown; a rate of 0 set on purpose
+    prices them at $0.
     A monthly free allowance (`credible_free_compute_hours_per_month`,
     `credible_free_storage_gb`) comes off first, spread over 30 days; it is
     the organization's, so leave it unset unless this package is all it runs."""
     rate = obj.get("credible_usd_per_compute_hour")
     hours = (read_ms + write_ms) / 3.6e6
     hours = max(0.0, hours - (obj.get("credible_free_compute_hours_per_month") or 0) / 30)
-    gb = max(0.0, stored_bytes / 1e9 - (obj.get("credible_free_storage_gb") or 0))
     compute = 0.0 if not hours else None if rate is None else hours * rate
-    return compute, gb * (obj.get("credible_usd_per_gb_month") or 0.0) / 30
+    return compute, storage_usd(obj, stored_bytes, "credible_usd_per_gb_month",
+                                obj.get("credible_free_storage_gb") or 0)
+
+
+def storage_usd(obj: dict[str, Any], stored_bytes: float | None, price_key: str,
+                free_gb: float = 0) -> float | None:
+    """Dollars a day to store `stored_bytes` at `obj[price_key]` per 10^9
+    bytes a month, less `free_gb`: nothing when nothing is stored, None when
+    the bytes are unknown or there is something to pay for and the price is
+    unset."""
+    if stored_bytes is None:
+        return None
+    gb = max(0.0, stored_bytes / 1e9 - free_gb)
+    if not gb:
+        return 0.0
+    price = obj.get(price_key)
+    return None if price is None else gb * price / 30
 
 
 # ------------------------------------------------------------------ read forecast

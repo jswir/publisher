@@ -78,7 +78,11 @@ class Options(unittest.TestCase):
         # Build time is a limit, never netted against the time saved.
         self.assertNotIn("net_ms_per_day", opt)
         self.assertEqual(opt["build_ms_per_day"], 800)
-        base, _ = sim.score(ROWS, [], OBJ, "baseline")
+        # Its stored size is unknown (no rows counted), so its cost is too: never $0 of storage.
+        self.assertEqual((opt["stored_bytes"], opt["stored_bytes_unreported"], opt["usd_per_day"]), (None, 1, None))
+        priced = {**OBJ, "usd_per_gb_month": 0.02}
+        opt, _ = sim.score(ROWS, [{**t, "rows": 40}], priced, "x")
+        base, _ = sim.score(ROWS, [], priced, "baseline")
         self.assertLess(opt["usd_per_day"], base["usd_per_day"])
         self.assertEqual(opt["usd_per_day"],
                          round(opt["warehouse_usd_per_day"] + opt["credible_usd_per_day"], 4))
@@ -86,8 +90,8 @@ class Options(unittest.TestCase):
         # lake bills nothing for it.
         self.assertEqual(opt["credible_usd_per_day"], 0.0)
         self.assertEqual(opt["locations"], {sim.table_name(t): "warehouse"})
-        on = {**OBJ, "table_storage": "credible", "credible_usd_per_compute_hour": 3.0}
-        same, _ = sim.score(ROWS, [t], on, "x")
+        on = {**priced, "table_storage": "credible", "credible_usd_per_compute_hour": 3.0}
+        same, _ = sim.score(ROWS, [{**t, "rows": 40}], on, "x")
         self.assertEqual((same["credible_usd_per_day"], same["usd_per_day"]),
                          (0.0, opt["usd_per_day"]))
         # A stored copy lives in the lake when table_storage allows it, and is
@@ -1429,6 +1433,11 @@ class LocalRunBugs(unittest.TestCase):
         opt, _ = sim.score([{**q, "query_cost_bytes": 1e9}], [copy],
                            {**lake, "credible_usd_per_compute_hour": 0.0}, "o")
         self.assertEqual(opt["credible_usd_per_day"], 0.0)
+        # Its storage price is still unset: the stored copy's storage, and the day, stay unknown.
+        self.assertEqual((opt["storage_usd_per_day"], opt["usd_per_day"]), (None, None))
+        opt, _ = sim.score([{**q, "query_cost_bytes": 1e9}], [copy],
+                           {**lake, "credible_usd_per_compute_hour": 0.0, "credible_usd_per_gb_month": 0.0}, "o")
+        self.assertEqual(opt["storage_usd_per_day"], 0.0)
         self.assertIsNotNone(opt["usd_per_day"])
 
 
