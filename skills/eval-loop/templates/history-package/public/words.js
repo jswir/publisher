@@ -17,7 +17,7 @@ export const GLOSSARY = [
   { term: 'Measurement', match: ['measurements'], plain: 'One eval run (every question answered once and judged) or one replay (every workload query timed). The app names one by when it ran and which model it measured.' },
   { term: 'Try', match: ['tries', 'try 1', 'try 2'], plain: 'One of the two measurements of a check. The same model is measured twice, try 1 and try 2, so that chance can be told from a real change.' },
   { term: 'Answer', match: ['answers'], plain: 'One question answered once in one measurement, with its verdict.' },
-  { term: 'Verdict', plain: 'The judge’s decision on one answer. Match is right. No match is wrong. Near match is neither, and is not counted as right. No verdict means the answer was cut off, errored, was set aside, or the question has no usable key.' },
+  { term: 'Verdict', plain: 'The judge’s decision on one answer. Match is right. No match is wrong. Near match is neither: it is scored, and counts as not right. No verdict means the answer was cut off, errored, was set aside, or the question has no usable key.' },
   { term: 'Check', match: ['checks'], plain: 'Two measurements (tries) of the same model, compared. A quality number counts only from a valid check. Storage calls the tries run a and run b.' },
   { term: 'VALID, INVALID, unverified', match: ['valid', 'invalid'], plain: 'A check is INVALID when the harness failed, not the model: too many answers had no verdict, the judge doubted too many keys, or a run failed. One measurement on its own is unverified.' },
   { term: 'Flip', match: ['flips', 'flipped'], plain: 'A question that passed in one measurement of a check and failed in the other. Each flip has a class that says who fixes it: the model, the set, the harness, or nobody.' },
@@ -119,7 +119,7 @@ export const range = (low, high) => (low === null || low === undefined ? '' : `$
 export const between = (lo, hi, n) => (lo === null || lo === undefined ? null : lo === hi ? `${lo} of ${n}` : `${lo} to ${hi} of ${n}`)
 /** A verdict in words, with a mark a reader can scan for. */
 export function outcomeText(outcome) {
-  return { right: '✓ Right', wrong: '✗ Wrong', 'no verdict': '– No verdict', 'not counted': '~ Near match, not counted' }[outcome] || outcome || ''
+  return { right: '✓ Right', wrong: '✗ Wrong', 'no verdict': '– No verdict', 'near match': '~ Near match, scored as not right' }[outcome] || outcome || ''
 }
 /** n things, with the word in the singular for one: plural(1, 'run') is "1 run". */
 export const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`

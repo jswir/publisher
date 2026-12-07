@@ -2684,6 +2684,36 @@ class SetVersionTest(Base):
         self.assertEqual(r.stdout.splitlines(), [f"{len(QIDS)}|1"])
 
 
+class OutcomeTest(Base):
+    """One definition of scored: a near match is scored and did not pass,
+    in the check's numbers and in every view of the history model."""
+
+    def test_each_verdict_has_one_outcome(self):
+        self.assertEqual([record.answer_outcome(v) for v in ("match", "no_match", "near_match", "needs_human", None, "")],
+                         ["pass", "fail", "near", "near", "none", "none"])
+
+    def test_every_view_counts_a_near_match_as_scored(self):
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.fake.verdicts = {}
+        self.fake.default = {**{q: "match" for q in QIDS}, "q1": "near_match", "q2": None, "q3": "no_match"}
+        self.R("measure")
+        answers = {a["qid"]: a["outcome"] for a in self.rows("opt_answer__")}
+        self.assertEqual((answers["q1"], answers["q2"], answers["q3"]), ("near", "none", "fail"))
+        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.out.glob(f"{record.PREFIX}{t}__*.csv"))]
+                 for t in record.SCHEMA}
+        src = history_model.sources(parts, TARGET)
+        def one(sql):
+            r = subprocess.run(["duckdb", "-list", "-noheader", "-c", sql], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout.strip()
+        n = len(QIDS)
+        self.assertEqual(one(f"select passed, decided, not_scored from ({src['measurement_totals']})"), f"{n - 3}|{n - 1}|1")
+        self.assertEqual(one(f"select passed, scored from ({src['measurement_splits']}) where split = 'all'"), f"{n - 3}|{n - 1}")
+        self.assertEqual(one(f"select sum(answers_scored) from ({src['question_status']})"), str(n - 1))
+
+
 class HistoryModelTest(unittest.TestCase):
     """Both kinds of stored table are read, and one row per key survives:
     the highest revision, then the batch read last."""

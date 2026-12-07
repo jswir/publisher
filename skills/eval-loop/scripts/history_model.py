@@ -345,7 +345,7 @@ CANDIDATE_STATUS = """with ev as (
       group by all
       union all
       select cr.candidate_id, cr.role, coalesce(nullif(m.side, ''), 'a'),
-        count(*) filter (where a.passed), count(*) filter (where a.passed is not null), null, null, null
+        count(*) filter (where a.outcome = 'pass'), count(*) filter (where {scored_a}), null, null, null
       from ({candidate_run}) cr
       join (select * from ({measurement_totals}) where rerun is null) m using (run_id)
       join ({answer}) a on a.run_id = cr.run_id
@@ -555,7 +555,7 @@ VERSION_WORDS = """(case when m.published = false
 # runs them (`bytes_weighted`), with how many rows recorded bytes at all
 # (`bytes_recorded`: a warehouse that reports none leaves them empty).
 MEASUREMENT_TOTALS = """select m.*,
-      a.questions, a.passed, a.decided, a.questions - a.decided as not_scored,
+      a.questions, a.passed, a.scored as decided, a.questions - a.scored as not_scored,
       a.turns_total, a.input_tokens, a.output_tokens, a.answers_with_tokens,
       case when m.parts > 1 then sum(a.passed) over (partition by m.workflow_run_id, m.check_n, m.side) end
         as try_passed,
@@ -566,8 +566,8 @@ MEASUREMENT_TOTALS = """select m.*,
       coalesce({usable}, false) as usable_replay
     from ({measurement_labelled}) m
     left join (select run_id, count(distinct qid) as questions,
-                      count(*) filter (where passed) as passed,
-                      count(*) filter (where passed is not null) as decided,
+                      count(*) filter (where outcome = 'pass') as passed,
+                      count(*) filter (where {scored}) as scored,
                       sum(turns)::bigint as turns_total, sum(input_tokens)::double as input_tokens,
                       sum(output_tokens)::double as output_tokens, count(input_tokens) as answers_with_tokens
                from ({answer}) group by run_id) a using (run_id)
@@ -613,8 +613,8 @@ QUESTION_STATUS = """select q.*, {key_label} as key_status_label from (
     left join ({golden}) g on g.target = c.target and g.qid = c.qid
     left join ({review}) r on r.target = g.target and r.qid = g.qid and r.revision = g.revision
       and (nullif(r.golden_sha, '') is null or nullif(g.content_sha, '') is null or r.golden_sha = g.content_sha)
-    left join (select qid, count(*) filter (where passed) as answers_right,
-                      count(*) filter (where passed is not null) as answers_scored
+    left join (select qid, count(*) filter (where outcome = 'pass') as answers_right,
+                      count(*) filter (where {scored}) as answers_scored
                from ({answer}) group by qid) a on a.qid = c.qid
     left join (select qid, sum(asks) as asks, max(users) as users, min(first_seen) as first_seen,
                       max(last_seen) as last_seen
@@ -647,14 +647,19 @@ SET_VERSIONS = """select v.*, m.first_measured, m.last_measured, coalesce(m.meas
                from ({measurement}) where nullif(set_sha, '') is not null group by target, set_sha) m
       using (target, set_sha)"""
 
+# An answer is scored when it has an outcome other than `none`
+# (record.ANSWER_OUTCOMES): a near match is scored and did not pass. Every
+# count of scored answers here uses this, and record.quality_summary the same.
+SCORED = "outcome in ('pass', 'fail', 'near')"
+
 # One row per answer, with what a page of it shows: the question's text, the
 # measurement it belongs to, and the class of its flip when the two runs of
 # its check disagreed on it.
-ANSWER_DETAIL = """select a.*, c.question, m.label as measurement_label, m.started_at as measured_at,
+ANSWER_DETAIL = """select a.* exclude (outcome), a.outcome as outcome_code, c.question, m.label as measurement_label, m.started_at as measured_at,
       m.role as measurement_role, m.check_n, m.base_version, m.draft,
       f.cause as flip_cause, f.owner as flip_owner, {cause_label} as flip_cause_label,
-      case when a.passed then 'right' when a.passed = false then 'wrong'
-           when a.verdict is null then 'no verdict' else 'not counted' end as outcome
+      case a.outcome when 'pass' then 'right' when 'fail' then 'wrong'
+           when 'near' then 'near match' else 'no verdict' end as outcome
     from ({answer}) a
     left join ({case}) c on c.target = a.target and c.qid = a.qid
     left join ({measurement_labelled}) m on m.run_id = a.run_id
@@ -668,12 +673,12 @@ ANSWER_DETAIL = """select a.*, c.question, m.label as measurement_label, m.start
 MEASUREMENT_SPLITS = """select run_id, split, run_id || '|' || split as split_key, passed, scored, questions,
       questions - scored as not_scored, {low} as low, {high} as high
     from (select run_id, coalesce(nullif(split, ''), 'none') as split,
-                 count(*) filter (where passed) as passed,
-                 count(*) filter (where verdict is not null) as scored, count(*) as questions
+                 count(*) filter (where outcome = 'pass') as passed,
+                 count(*) filter (where {scored}) as scored, count(*) as questions
           from ({answer}) group by all
           union all
-          select run_id, 'all', count(*) filter (where passed),
-                 count(*) filter (where verdict is not null), count(*)
+          select run_id, 'all', count(*) filter (where outcome = 'pass'),
+                 count(*) filter (where {scored}), count(*)
           from ({answer}) group by run_id)"""
 
 # The quality number over time: one row per VALID check of a model people
@@ -706,9 +711,9 @@ RECENTLY_ASKED = """with k as (select workflow_run_id, check_n, role, candidate_
                from ({check})),
     r as (select workflow_run_id, check_n, unnest(string_split(run_a || ',' || run_b, ',')) as run_id from k),
     q as (select r.workflow_run_id, r.check_n, a.qid, max(coalesce(nullif(a.split, ''), 'none')) as split,
-            bool_and(coalesce(a.passed, false)) as passed
+            bool_and(a.outcome = 'pass') as passed
           from r join ({answer}) a on a.run_id = r.run_id
-          where a.verdict is not null group by all),
+          where {scored_a} group by all),
     asked as (select k.workflow_run_id, k.check_n, ca.qid, sum(ca.asks)::bigint as asks, max(ca.users) as users
               from k join ({case_ask}) ca
                 on ca.last_seen >= k."at" - interval {days} day and ca.first_seen <= k."at"
@@ -750,14 +755,12 @@ CANDIDATE_EVIDENCE = """select e.*, e.candidate_id || '|' || e.qid as evidence_k
       (e.base_attempts > 0 and e.base_failed = 0 and e.candidate_failed >= 2 and not e.is_target) as regression
     from (select cr.candidate_id, a.qid, max(a.target) as target, max(a.split) as split,
             bool_or(list_contains(string_split(k.target_qids, ','), a.qid)) as is_target,
-            count(*) filter (where cr.role = 'baseline' and a.verdict is not null) as base_attempts,
-            count(*) filter (where cr.role = 'baseline' and a.verdict is not null and a.passed is distinct from true) as base_failed,
-            count(*) filter (where cr.role = 'candidate' and a.verdict is not null) as candidate_attempts,
-            count(*) filter (where cr.role = 'candidate' and a.verdict is not null and a.passed is distinct from true) as candidate_failed,
-            arg_max(a."key", a.run_id) filter (where cr.role = 'candidate' and a.verdict is not null
-                                                 and a.passed is distinct from true) as failed_answer_key,
-            arg_max(a.judge_reason, a.run_id) filter (where cr.role = 'candidate' and a.verdict is not null
-                                                        and a.passed is distinct from true) as failed_judge_reason
+            count(*) filter (where cr.role = 'baseline' and {scored_a}) as base_attempts,
+            count(*) filter (where cr.role = 'baseline' and a.outcome in ('fail', 'near')) as base_failed,
+            count(*) filter (where cr.role = 'candidate' and {scored_a}) as candidate_attempts,
+            count(*) filter (where cr.role = 'candidate' and a.outcome in ('fail', 'near')) as candidate_failed,
+            arg_max(a."key", a.run_id) filter (where cr.role = 'candidate' and a.outcome in ('fail', 'near')) as failed_answer_key,
+            arg_max(a.judge_reason, a.run_id) filter (where cr.role = 'candidate' and a.outcome in ('fail', 'near')) as failed_judge_reason
           from ({candidate_run}) cr
           join ({answer}) a on a.run_id = cr.run_id
           join ({candidate}) k on k.candidate_id = cr.candidate_id
@@ -1170,10 +1173,11 @@ source: answers is {db}.sql(\"\"\"{answer_detail}\"\"\") extend {{
   primary_key: `key`
   measure:
     answer_count is count()
-    passed_count is count() {{ where: passed = true }}
-    decided_count is count() {{ where: passed is not null }}
+    passed_count is count() {{ where: outcome_code = 'pass' }}
+    // Scored: any outcome but none (record.ANSWER_OUTCOMES); a near match is scored.
+    decided_count is count() {{ where: outcome_code != 'none' }}
     # percent
-    pass_rate is count() {{ where: passed = true }} / nullif(count() {{ where: passed is not null }}, 0)
+    pass_rate is count() {{ where: outcome_code = 'pass' }} / nullif(count() {{ where: outcome_code != 'none' }}, 0)
   // One question across every measurement, newest first, filtered by qid.
   view: by_run is {{
     select: `key`, run_id, workflow_run_id, measurement_label, measured_at, measurement_role, split, verdict,
@@ -1869,7 +1873,8 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
         """`template` with each part it reads (`reads`, space-separated)
         as a select from that part's name, and `words` filled in."""
         needs[name] = reads.split()
-        body[name] = template.format(**{r: "select * from " + CTE.format(r) for r in needs[name]}, **words)
+        body[name] = template.format(**{r: "select * from " + CTE.format(r) for r in needs[name]},
+                                     scored=SCORED, scored_a="a." + SCORED, **words)
 
     part("steps", STEPS, "step")
     part("kind_status", KIND_STATUS, "steps")

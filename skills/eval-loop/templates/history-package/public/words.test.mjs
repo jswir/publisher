@@ -49,7 +49,7 @@ test('an answer key splits into its measurement and question', () => {
   assert.deepEqual(answerKey('q-w-1a|some-question|0'), { run: 'q-w-1a', qid: 'some-question', attempt: '0' })
 })
 test('every verdict has words', () => {
-  for (const o of ['right', 'wrong', 'no verdict', 'not counted']) assert.notEqual(outcomeText(o), o)
+  for (const o of ['right', 'wrong', 'no verdict', 'near match']) assert.notEqual(outcomeText(o), o)
 })
 test('the glossary defines each word once, in a sentence', () => {
   const terms = GLOSSARY.map((g) => g.term.toLowerCase())

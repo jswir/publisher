@@ -279,6 +279,17 @@ V = None  # any value
 from set_store import CASE_STATES, GOLDEN_STATUSES, REVIEW_DECISIONS  # noqa: E402
 # The tables that hold the eval set rather than a run's results.
 SET_TABLES = ("case", "golden", "review", "case_ask", "set_meta")
+# What one answer's verdict means: it passed, it failed, the judge said
+# neither (a near match, or a person must decide), or it has no verdict.
+ANSWER_OUTCOMES = ("pass", "fail", "near", "none")
+
+
+def answer_outcome(verdict: str | None) -> str:
+    """ANSWER_OUTCOMES for a verdict, by flip_table.outcome's one reading."""
+    import flip_table
+    if verdict in (None, ""):
+        return "none"
+    return {"pass": "pass", "fail": "fail"}.get(flip_table.outcome(verdict), "near")
 # table -> (key columns, [(column, type, allowed values or None)])
 SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | None]]]] = {
     "workflow": (("workflow_run_id",), [
@@ -330,7 +341,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("qid", "varchar", V), ("attempt", "integer", V),
         ("split", "varchar", ("dev", "holdout", "test", "")), ("verdict", "varchar", V),
-        ("passed", "boolean", V), ("golden_revision", "varchar", V),
+        ("passed", "boolean", V),
+        # ANSWER_OUTCOMES, the one reading of a verdict (answer_outcome).
+        # An answer is scored when its outcome is not `none`: a near match is
+        # scored and did not pass.
+        ("outcome", "varchar", ANSWER_OUTCOMES), ("golden_revision", "varchar", V),
         # The judge doubted this golden in this run: what `R check` needs to
         # count doubts when the run folder is gone.
         ("doubted", "boolean", V),
@@ -1699,8 +1714,8 @@ def quality_summary(run: pathlib.Path, set_dir: pathlib.Path) -> dict:
                         and e.get("verdict") is None and str(e.get("reason") or "").startswith("golden_")})
     return {"rows": rows, "verdicts": {r["qid"]: r.get("verdict") for r in rows},
             "no_golden": no_golden, "detail": answer_detail(run, events, cases),
-            # Any verdict counts as scored, near_match included; only a missing one does not.
-            "scored": sum(r.get("verdict") is not None for r in rows),
+            # Scored: any outcome but `none` (ANSWER_OUTCOMES), a near match included.
+            "scored": sum(answer_outcome(r.get("verdict")) != "none" for r in rows),
             "passed": sum(r.get("passed") is True for r in rows),
             "splits": split_counts(rows),
             "doubted": sorted({d.get("qid") for d in meta.get("doubtedGoldens") or [] if d.get("qid")})}
@@ -1878,6 +1893,7 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         write(a.out, "answer", rid, [{
             **base_row(st), "run_id": rid, "qid": r["qid"], "attempt": r.get("sample") or 0,
             "split": r.get("split") or "", "verdict": r.get("verdict"), "passed": r.get("passed"),
+            "outcome": answer_outcome(r.get("verdict")),
             "golden_revision": key_rev(r),
             "golden_sha": (shas.get(r["qid"]) or {}).get("golden_sha") or (sc.get(r["qid"]) or {}).get("goldenSha") or "",
             "case_sha": (shas.get(r["qid"]) or {}).get("case_sha") or (sc.get(r["qid"]) or {}).get("caseSha") or "",

@@ -202,6 +202,14 @@ no quote it is not a slip.
 | `run_failed` | Timeout, error, turn limit or contamination | the harness |
 | `answerer_slip` | The model says which reading is right, and one answer ignored that line | nobody: noise |
 
+## What counts as scored
+
+Each answer has one **outcome** (`answer.outcome`): `pass` (match), `fail`
+(no match), `near` (near match, or a person must decide) or `none` (no
+verdict). An answer is **scored** when its outcome is not `none`, so a near
+match is scored and is not a pass. A pass rate is passes of scored answers,
+in `R check`, the history app and every view of `<target>-opt`.
+
 ## How sure a pass rate is
 
 `R check` reports each run's pass rate, per split and for the whole set,
