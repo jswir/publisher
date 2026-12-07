@@ -1351,6 +1351,27 @@ class LatencyTest(Base):
         self.assertEqual((day["serving_state"], month["serving_state"]), ("", ""))
         self.assertEqual(len({r["build_id"] for r in rows.values()}), 3)
 
+    def test_source_sizes_come_from_the_replay_the_simulation_and_the_set(self):
+        self.fake.replay_summary = {"source_rows": {"orders": 1200, "users": None}}
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.assertEqual(self.R("measure")[0], 0)
+        (self.set / "eval.toml").write_text('[performance]\nsource_bytes = { orders = 640000 }\n')
+        sims = self.tmp / "sims"
+        sim = sims / "sim-a"
+        sim.mkdir(parents=True)
+        (sim / "options.csv").write_text("option,kind\nall,materialize\n")
+        (sims / "row-counts.json").write_text(json.dumps({f"{TARGET}|rollup|orders|region|day": 40,
+                                                          f"{TARGET}|materialized|users": None}))
+        self.assertEqual(self.R("options", "--simulation", str(sim))[0], 0)
+        got = {(r["method"], r["source"], r["kind"], r["grain"]): (r["rows"], r["bytes"], r["error"])
+               for r in self.rows("opt_source_size__")}
+        self.assertEqual(got[("replay_count", "orders", "source", "all")], ("1200", "", ""))
+        self.assertEqual(got[("replay_count", "users", "source", "all")][:2], ("", ""))
+        self.assertIn("failed", got[("replay_count", "users", "source", "all")][2])
+        self.assertEqual(got[("simulate_count", "orders", "rollup", "region,day")], ("40", "", ""))
+        self.assertEqual(got[("simulate_count", "users", "materialized", "all")][:2], ("", ""))
+        self.assertEqual(got[("eval_toml", "orders", "source", "all")], ("", "640000", ""))
+
     def test_served_from_is_a_set_and_never_writes_the_retired_name(self):
         self.assertEqual(record.served('["none", "database", "none"]'), "none,database")
         self.assertEqual(record.served(["storage", "none", "extract"]), "extract,none")
@@ -2533,7 +2554,7 @@ class NamesTest(unittest.TestCase):
                       for t in record.TASK_KIND for c in (True, False)]
             names.append(record.table_name("step", record.step_batch(wf, seq, "ended")))
         for lab in labels:
-            for t in ("answer", "timing", "issue", "build"):
+            for t in ("answer", "timing", "issue", "build", "source_size"):
                 names.append(record.table_name(t, lab))
             names.append(record.table_name("issue", f"{lab}_d"))
             for role, k in (("baseline", None), ("candidate", 3), ("confirm", 3), ("", None)):
@@ -2545,7 +2566,7 @@ class NamesTest(unittest.TestCase):
                 names.append(record.table_name("check_split", record.check_batch(wf, 12, role, k, v)))
         names += [record.table_name("flip", f"{wf}_12_fl_half-a"), record.table_name("candidate", cid),
                   record.table_name("candidate_run", f"{cid}_b"), record.table_name("option", f"{wf}_o9"),
-                  record.table_name("option_query", f"{wf}_oq9"),
+                  record.table_name("option_query", f"{wf}_oq9"), record.table_name("source_size", f"{wf}_ss9"),
                   record.table_name("log_sample", f"{wf}_ask_20261231")]
         names += [record.table_name("judge_check", lab) for lab in labels]
         names += [record.table_name("candidate_event", f"{cid}_{record.EVENT_CODE[e]}") for e in record.EVENTS]

@@ -286,6 +286,8 @@ DRY_RUNS = ("serves", "no_table_serves", "not_checkable", "not_run")
 
 V = None  # any value
 BUILD_FROM = ("replay", "production", "forecast")
+SIZE_METHODS = ("replay_count", "simulate_count", "eval_toml")
+ALL_ROWS = "all"  # source_size.grain of a count of every row
 BUILD_STATUSES = ("built", "failed", "building", "unknown")
 # A table's serve verdict (publisher_rest.serve_verdicts), or `expired`: a
 # freshness window with no refresh schedule stops serving after one window.
@@ -594,6 +596,15 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("stored_bytes", "bigint", V), ("status", "varchar", BUILD_STATUSES), ("error", "varchar", V),
         ("refresh", "varchar", V), ("serving_state", "varchar", (*SERVING_STATES, "")),
         ("data_as_of", "varchar", V)]),
+    # How large a source, or one of its tables, was each time it was
+    # measured: a replay's count() per source, `simulate --count-rows`, or
+    # the set's `[performance] source_bytes`. `grain` is `all` for every
+    # row. Readers take the newest row per source, kind and grain.
+    "source_size": (("target", "source", "kind", "grain", "measured_at"), [
+        ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("run_id", "varchar", V),
+        ("simulation_id", "varchar", V), ("source", "varchar", V), ("kind", "varchar", V),
+        ("grain", "varchar", V), ("measured_at", "timestamp", V), ("rows", "bigint", V),
+        ("bytes", "bigint", V), ("method", "varchar", SIZE_METHODS), ("error", "varchar", V)]),
     # A version of the set a quality run measured, by its hash
     # (measurement.set_sha): written the first time a workflow run measures
     # it, with a `set_member` row per question and the `case` and `golden`
@@ -2074,9 +2085,56 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
             "tags": ",".join((raw.get(t.get("qid")) or {}).get("tags") or []) or None}
             for t in ex.rows_timings(run, meta)])
         write(a.out, "build", rid, build_rows(st, rid, cid, meta.get("materialization") or {}))
+        write(a.out, "source_size", rid, replay_sizes(st, run, meta))
     if cid and (role in ("candidate", "confirm") or rerun):
         write(a.out, "candidate_run", f"{rid}_{role_code(link_role or role, cand)}", [{
             **base_row(st), "candidate_id": cid, "run_id": rid, "role": link_role or role}])
+    return out
+
+
+def replay_sizes(st: State, run: pathlib.Path, meta: dict) -> list[dict]:
+    """A `source_size` row per source the replay counted (its summary's
+    `source_rows`). A count that failed is null rows, and says so."""
+    try:
+        counted = json.loads((run / "summary.json").read_text()).get("source_rows") or {}
+    except (OSError, ValueError, AttributeError):
+        return []
+    at = meta.get("started") or file_time(run / "run.json") or now()
+    return [{**base_row(st), "run_id": run.name, "source": src, "kind": "source", "grain": ALL_ROWS,
+             "measured_at": at, "rows": n, "method": "replay_count",
+             "error": None if n is not None else "the replay's count() of this source failed"}
+            for src, n in sorted(counted.items())]
+
+
+def simulation_sizes(a, st: State) -> list[dict]:
+    """`source_size` rows from what a simulation measured or was told: the
+    simulations folder's `row-counts.json` (`simulate --count-rows`, keyed
+    `package|kind|source|grain...`, when the file was written) and the set's
+    `[performance] source_bytes`."""
+    out = []
+    counts = a.simulation.parent / "row-counts.json"
+    try:
+        known = json.loads(counts.read_text()) if counts.is_file() else {}
+    except ValueError:
+        known = {}
+    at = file_time(counts)
+    for k, n in sorted(known.items()) if isinstance(known, dict) else []:
+        parts = str(k).split("|")
+        if len(parts) < 3:
+            continue
+        out.append({**base_row(st), "simulation_id": a.simulation.name, "source": parts[2], "kind": parts[1],
+                    "grain": ",".join(parts[3:]) or ALL_ROWS, "measured_at": at,
+                    "rows": int(n) if isinstance(n, (int, float)) else None, "method": "simulate_count",
+                    "error": None if isinstance(n, (int, float)) else "the count failed"})
+    try:
+        import config
+        given = config.load(a.set_dir).get("performance", "source_bytes") or {}
+    except Exception:  # noqa: BLE001 -- no eval.toml: nothing was given
+        given = {}
+    when = now()
+    out += [{**base_row(st), "simulation_id": a.simulation.name, "source": src, "kind": "source",
+             "grain": ALL_ROWS, "measured_at": when, "bytes": int(b), "method": "eval_toml"}
+            for src, b in sorted(given.items()) if isinstance(b, (int, float))]
     return out
 
 
@@ -3882,6 +3940,7 @@ def cmd_options(a) -> int:
                 "stored_table": p.get("table") or None, "why_not": p.get("why_not") or None,
                 "bytes": p.get("bytes") if p.get("bytes") not in (None, "") else None}
                 for p in csv.DictReader(f) if p.get("option") and p.get("qid")])
+    write(a.out, "source_size", f"{st.wf}_ss{st['option_n']}{resumed_tag(st)}", simulation_sizes(a, st))
     st.save()
     names = [r.get("option") or "?" for r in rows]
     print(f"# recorded {len(rows)} option{'s' if len(rows) != 1 else ''} from {a.simulation.name} "

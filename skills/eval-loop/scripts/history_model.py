@@ -1864,6 +1864,18 @@ source: builds is {db}.sql(\"\"\"{build}\"\"\") extend {{
   }}
 }}
 
+// How large each source, or one of its tables, was each time it was measured
+// (record.py's `source_size`). `grain` is `all` for every row.
+source: source_sizes is {db}.sql(\"\"\"{source_size}\"\"\") extend {{
+  primary_key: `key`
+  // Every measurement, the newest first; filter by `source`.
+  view: by_source is {{
+    select: `source`, kind, grain, measured_at, `rows`, `bytes`, method, error, run_id, simulation_id
+    order_by: measured_at desc, `source`
+    limit: 2000
+  }}
+}}
+
 // What the app calls each run, measurement, question and candidate, in one answer.
 source: names is {db}.sql(\"\"\"{names}\"\"\") extend {{
   primary_key: name_key

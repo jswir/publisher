@@ -100,7 +100,7 @@ row per source, kind and grain.
 
 | Column | Unit | Null means |
 |---|---|---|
-| `kind` | `source` (the source's own rows) or a table kind (`rollup`, `materialize`, ...) | |
+| `kind` | `source` (the source's own rows) or the kind of table `simulate` counted (`rollup`, `materialized`, `extract`) | |
 | `grain` | a rollup's grain, comma-joined; `all` for every row | |
 | `measured_at` | when it was measured, or when the value was recorded | |
 | `rows` | rows | the count failed (`error` says why) |
