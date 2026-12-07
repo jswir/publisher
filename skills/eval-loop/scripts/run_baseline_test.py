@@ -3265,5 +3265,19 @@ class PreviousOutcomes(unittest.TestCase):
         # b's key moved, and c's verdict was neither pass nor fail.
         self.assertEqual(got, {"a": "pass"})
 
+class ProgressLine(unittest.TestCase):
+    """A rebuilt attempt has no wall time; the line must not read `Nones`."""
+
+    def test_no_wall_time_prints_no_time(self):
+        line = rb.progress_line(1, 7, ".", "q1", {"n_get_context": 1, "n_execute": 1,
+                                                  "wall_seconds": None})
+        self.assertEqual(line, "  [1/7] . q1 (1gc/1eq)")
+
+    def test_a_wall_time_is_printed(self):
+        line = rb.progress_line(2, 7, "!", "q2", {"n_get_context": 3, "n_execute": 0,
+                                                  "wall_seconds": 12.6})
+        self.assertEqual(line, "  [2/7] ! q2 (3gc/0eq 12.6s)")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2704,6 +2704,15 @@ def derive_attempt(events: list[dict[str, Any]], case: dict[str, Any],
     }
 
 
+def progress_line(i: int, n: int, flag: str, qid: str, att: dict) -> str:
+    """One answered case. A rebuilt attempt has no wall time (it is None, not
+    missing), so the time is left out rather than printed as `Nones`."""
+    secs = att.get("wall_seconds")
+    took = f" {secs}s" if secs is not None else ""
+    return (f"  [{i}/{n}] {flag} {qid} "
+            f"({att.get('n_get_context', 0)}gc/{att.get('n_execute', 0)}eq{took})")
+
+
 def run_answerer(case: dict[str, Any], a: argparse.Namespace,
                  art: pathlib.Path) -> dict[str, Any]:
     """Answer one case and derive its attempt. The composition of the two above."""
@@ -2870,9 +2879,7 @@ def answer_all(cases: list[dict[str, Any]], a: argparse.Namespace,
                 "mcp server" in b or "unreachable" in b for b in att.get("breaches") or [])
             strikes = strikes + 1 if (att.get("error") or dead) else 0
             flag = "!" if att.get("error") else ("." if att["submitted"] else "?")
-            print(f"  [{i}/{len(cases)}] {flag} {c['qid']} "
-                  f"({att.get('n_get_context',0)}gc/{att.get('n_execute',0)}eq "
-                  f"{att.get('wall_seconds','?')}s)", flush=True)
+            print(progress_line(i, len(cases), flag, c["qid"], att), flush=True)
             spent += att.get("cost_usd") or 0
             if strikes >= 4 and not aborted:
                 aborted, abort_reason = True, "four_strikes"
