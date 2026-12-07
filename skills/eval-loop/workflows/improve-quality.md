@@ -42,7 +42,9 @@ of up to 3 candidates and what became of each. Candidates are screened on
       them; the history's `question_stability` source has them over every
       run). Make each one stable before trying a stable failure: usually it
       has two readings, and the fix is a doc that picks the default, or a
-      dimension that makes one reading the obvious query. The keep rule
+      dimension that makes one reading the obvious query. When no model edit
+      can decide which reading is meant, start the repair agent for it
+      instead (`concepts.md`, "When something is stuck"). The keep rule
       counts it as fixed once it passes 5 tries in a row with the candidate.
       An unstable question whose diagnosed owner is `agent-skill` is not
       yours to fix: the answering agent's shared skill is at fault, which no
