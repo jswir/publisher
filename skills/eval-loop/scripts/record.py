@@ -3917,6 +3917,13 @@ def cmd_parquet(a) -> int:
 #   manual   R prints each file to load; your host loads it with its own
 #            tool, and `R flush --loaded <table> ...` confirms it.
 #
+# `rebuild` (any kind but manual, optional): a command R push runs after it
+# loaded anything, to rebuild the history model's stored tables
+# (history_model.py --materialize), for example
+#   rebuild = "malloy-pub materialize --environment <env> --package <target>-opt --force-refresh --wait"
+# No placeholders. A built table is as old as its last build, so a model
+# written with --materialize needs it.
+#
 # With no [storage], R push and R flush refuse: the conductor asks the person
 # which they want and writes it into eval.toml (workflows/concepts.md).
 
@@ -4060,7 +4067,7 @@ def cmd_push(a) -> int:
                       f"holds the old rows: {', '.join(stale)}.",
                       "do not edit a batch file by hand: run the R verb that wrote it again, which writes "
                       "changed rows under a new batch name (<batch>_w2), then R push")
-    failed = 0
+    failed = loaded_now = 0
     if st["kind"] == "local":
         init_local_store(st["dir"])
     for f in sorted(a.out.glob(f"{PREFIX}*.csv")):
@@ -4071,10 +4078,20 @@ def cmd_push(a) -> int:
             failed += 1
             continue
         print(f"{f.stem}: loaded into {name}")
+        loaded_now += 1
         loaded.append([f.name, name])
         seen.add(f.name)
         with done.open("a") as m:
             m.write(f"{f.name}\t{name}\t{digests(f)[0]}\n")
+    if st.get("rebuild") and loaded_now and not failed:
+        rc, out = run_loader(st["rebuild"])
+        if rc != 0:
+            print(out.strip()[-2000:], file=sys.stderr)
+            print(f"# the rows are loaded, but [storage] rebuild failed (exit {rc}): the history app reads its "
+                  f"stored tables as of their last build until a rebuild succeeds", file=sys.stderr)
+            failed += 1
+        else:
+            print("# rebuilt the history model's stored tables", file=sys.stderr)
     if st["kind"] == "local":
         print(f"# history_model.py reads it with --local {st['dir']}", file=sys.stderr)
     else:

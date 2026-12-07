@@ -39,6 +39,17 @@ Three cases, by how the rows were loaded (`[storage]` in the set's
   the one just written, there is nothing to rebuild: skip steps 1 and 5 and
   give the published app's address.
 
+**Stored tables, when pages are slow.** Every page deduplicates the stored
+rows as it reads them, so pages slow down as the history grows. Add
+`--materialize` in step 3 to mark the stored tables' sources and the
+measurements `#(materialize)`. A built table is as old as its last build, so
+use it only with a `rebuild` command in `[storage]`, which `R push` runs after
+every load that loaded something:
+
+    rebuild = "malloy-pub materialize --environment <env> --package <target>-opt --force-refresh --wait"
+
+Until the first build, those sources answer live, as before.
+
 Rebuild it last: inside another workflow, after that workflow's `R end` and
 after `R push` (or `R flush`) has loaded every CSV `R` wrote.
 There these steps are not recorded, because the step has already ended; a

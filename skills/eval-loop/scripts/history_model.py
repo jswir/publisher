@@ -1867,7 +1867,16 @@ source: workflows is {db}.sql(\"\"\"{workflow_named}\"\"\") extend {{
 """
 
 
-def build(batches: dict[str, list[str]], db: str, target: str | None = None) -> str:
+# The sources `--materialize` marks `#(materialize)`: each stored table read
+# whole, one row per key, and each measurement's totals, which the app reads
+# on almost every page. Every app query deduplicates these live otherwise, so
+# pages slow down as the history grows. A built table is as old as its last
+# build: rebuild after every load (record.py's [storage] rebuild).
+MATERIALIZED = ("goldens", "golden_reviews", "set_meta", "case_asks", "set_members", "issues", "judge_checks",
+                "check_splits", "candidate_events", "decisions", "check_runs", "candidate_targets", "measurements")
+
+
+def build(batches: dict[str, list[str]], db: str, target: str | None = None, materialize: bool = False) -> str:
     sql = sources(batches, target)
     names = sorted(b for v in batches.values() for b in v)
     head = ["// Written by eval-loop/scripts/history_model.py from record.py's SCHEMA.",
@@ -1876,6 +1885,12 @@ def build(batches: dict[str, list[str]], db: str, target: str | None = None) -> 
             "// Tables read: " + hashlib.sha256("\n".join(names).encode()).hexdigest()[:16] + "."]
     undecided_words = "reason ? " + " ".join(f"pick '{v}' when '{k}'" for k, v in UNDECIDED_LABEL.items()) + " else null"
     body = MALLOY.format(db=db, undecided_words=undecided_words, **{k: "\n    " + v + "\n  " for k, v in sql.items()})
+    if materialize:
+        for name in MATERIALIZED:
+            decl = f"\nsource: {name} is {db}.sql("
+            if body.count(decl) != 1:
+                raise SystemExit(f"--materialize: the model declares no source {name!r} once.")
+            body = body.replace(decl, f"\n#(materialize)\nsource: {name} is {db}.sql(")
     return "\n".join(head) + "\n" + body
 
 
@@ -2118,6 +2133,9 @@ def main(argv: list[str]) -> int:
                           "read whole; inside the package, so its server may read it")
     ap.add_argument("--database", help="with --tables: the connection that holds the tables")
     ap.add_argument("--target", default=None, help="keep only this target's rows in every source")
+    ap.add_argument("--materialize", action="store_true",
+                    help="mark the stored tables' sources and measurements #(materialize); rebuild after "
+                         "every load ([storage] rebuild in eval.toml), or the app reads old rows")
     ap.add_argument("--out", type=pathlib.Path, default=pathlib.Path("history.malloy"))
     ap.add_argument("--package", type=pathlib.Path, default=None,
                     help="the editable copy of <target>-opt: write the whole app there and bump its version")
@@ -2213,7 +2231,7 @@ def main(argv: list[str]) -> int:
             raise SystemExit("--publisher needs --environment.")
         published = highest_published(a.publisher, a.environment, a.package_name or a.package.name)
         print(f"highest published {published or 'none'}")
-    a.out.write_text(build(batches, db, a.target))
+    a.out.write_text(build(batches, db, a.target, a.materialize))
     print(f"{a.out}: " + ", ".join(f"{t} {len(v)}" for t, v in batches.items()))
     print("static " + ("yes" if is_static(batches) else "no"))
     if a.package:

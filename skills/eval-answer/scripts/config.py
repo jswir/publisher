@@ -179,7 +179,7 @@ SCHEMA: dict[str, dict[str, Any]] = {
     # loader your host gives you (`append`, `create`, `database`), or
     # `manual` (your host loads what R prints). Unset, R push refuses and
     # the conductor asks the person which they want.
-    "storage": {"kind": str, "dir": "path", "database": str, "append": str, "create": str},
+    "storage": {"kind": str, "dir": "path", "database": str, "append": str, "create": str, "rebuild": str},
     "optimization": {"package_dir": "path", "production_environment": str,
                      "exclude_environments": "names", "judge_sample": "count"},
 }

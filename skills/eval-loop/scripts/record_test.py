@@ -2321,6 +2321,13 @@ class PushTest(Base):
         self.assertEqual((self.out / "tables.txt").read_text().split(), ["opt.step", "opt.workflow"])
         self.assertIn("--tables", self.err)
 
+    def test_a_push_that_loaded_rows_runs_the_rebuild_once(self):
+        self.storage(self.COMMAND + 'rebuild = "fake-rebuild now"\n')
+        self.assertEqual(self.push(), 0)
+        self.assertEqual([c for c in self.cmds if c[0] == "fake-rebuild"], [["fake-rebuild", "now"]])
+        self.assertEqual(self.R("push")[0], 0)  # nothing new loaded: no rebuild
+        self.assertEqual(len([c for c in self.cmds if c[0] == "fake-rebuild"]), 1)
+
     def test_a_failed_append_falls_back_to_create(self):
         self.storage(self.COMMAND)
         self.append_rc = 1
@@ -2814,6 +2821,16 @@ class RedactTest(Base):
         got = {r["qid"]: r for r in record.read_rows(self.out, "answer")}
         self.assertEqual((got["q1"]["answer_text"], got["q1"]["final_query"], got["q1"]["outcome"]), ("", "", "pass"))
         self.assertEqual(got["q2"]["answer_text"], "the total is 42")
+
+
+class MaterializeTest(unittest.TestCase):
+    def test_materialize_marks_each_named_source_once(self):
+        plain = history_model.build({t: [] for t in record.SCHEMA}, "duckdb", TARGET)
+        marked = history_model.build({t: [] for t in record.SCHEMA}, "duckdb", TARGET, materialize=True)
+        self.assertNotIn("#(materialize)", plain)
+        self.assertEqual(marked.count("#(materialize)"), len(history_model.MATERIALIZED))
+        for name in history_model.MATERIALIZED:
+            self.assertIn(f"#(materialize)\nsource: {name} is duckdb.sql(", marked)
 
 
 class HistoryModelTest(unittest.TestCase):
