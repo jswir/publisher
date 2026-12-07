@@ -567,5 +567,19 @@ class EmbeddingKeyNames(unittest.TestCase):
         self.assertFalse(serve.has_embedding_key({"PUBLISHER_RETRIEVAL_EMBEDDING_API_KEY": " "}))
 
 
+class OldNode(unittest.TestCase):
+    """A server that exits on an old Node says which Node, and which it needs."""
+
+    def test_the_versions_are_named(self):
+        log = ("PUBLISHER_UNSUPPORTED_NODE required=>=24 detected=v20.19.6\n"
+               "Malloy Publisher supports Node.js 24 and newer\n")
+        msg = serve.old_node(log)
+        self.assertIn("needs Node >=24", msg)
+        self.assertIn("v20.19.6", msg)
+
+    def test_any_other_exit_is_not_blamed_on_node(self):
+        self.assertIsNone(serve.old_node("Error: listen EADDRINUSE :::4851\n"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

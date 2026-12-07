@@ -92,6 +92,7 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import signal
 import socket
 import subprocess
@@ -343,6 +344,19 @@ def warm_retrieval(port: int, mcp_port: int, environment: str, package: str,
 
 
 NPX_PACKAGE = "@malloy-publisher/server"
+
+
+def old_node(log: str) -> str | None:
+    """What to say when the server exited because Node is too old, or None.
+
+    Publisher's own check prints `PUBLISHER_UNSUPPORTED_NODE required=<range>
+    detected=<version>` and exits 1 before binding a port. Without reading it
+    here, all this script said was "server exited with 1"."""
+    m = re.search(r"PUBLISHER_UNSUPPORTED_NODE required=(\S+) detected=(\S+)", log)
+    if not m:
+        return None
+    return (f"the server needs Node {m[1]}, and the `node` it ran is {m[2]}. Fix: put a newer "
+            f"Node first on PATH (nvm use 24), then start it again as a separate command")
 
 
 def server_cmd(server: pathlib.Path | list[str], root: pathlib.Path, port: int,
@@ -675,7 +689,9 @@ def main(argv: list[str] | None = None) -> int:
         if p.poll() is not None:
             if changed:
                 restore_config(root, previous)
-            print(f"server exited with {p.returncode}; see {root / 'publisher.log'}")
+            mine = logfile.read_bytes()[log_start:].decode(errors="replace")
+            print(old_node(mine) or
+                  f"server exited with {p.returncode}; see {root / 'publisher.log'}")
             return 1
         mine = logfile.read_bytes()[log_start:].decode(errors="replace")
         failed = [l for l in mine.splitlines() if "PUBLISHER_INIT_FAILED" in l]
