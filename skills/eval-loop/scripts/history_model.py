@@ -1280,8 +1280,11 @@ OPTION_ROWS = """select p.*, p.before_ms - p.predicted_ms as saves_ms,
 # Each option's result per domain (record.py's `domain_result`), the
 # forecast with what a replay of the same option measured beside it, and
 # whether it is from the target's newest simulation (`newest`).
-DOMAIN_RESULTS = """with d as (select r.*, w.started_at as simulated_at from ({domain_result}) r
-      left join ({workflow}) w on w.workflow_run_id = r.workflow_run_id),
+DOMAIN_RESULTS = """with d as (select r.*, w.started_at as simulated_at, o.build_ms_per_day, o.warehouse_bytes_per_day,
+        o.warehouse_ms_per_day, o.stored_bytes
+      from ({domain_result}) r
+      left join ({workflow}) w on w.workflow_run_id = r.workflow_run_id
+      left join ({option}) o on o.simulation_id = r.simulation_id and o."option" = r."option"),
     m as (select simulation_id, "option", "domain", p95_ms as measured_p95_ms,
       report_load_ms as measured_report_load_ms, meets as measured_meets, run_id as measured_run_id
       from d where recorded_from = 'replay')
@@ -2020,12 +2023,14 @@ source: source_sizes is {db}.sql(\"\"\"{source_size}\"\"\") extend {{
 source: domain_results is {db}.sql(\"\"\"{domain_results}\"\"\") extend {{
   primary_key: `key`
   // Per domain, the option the newest simulation picked: the target and the
-  // result side by side, its cost a day and where it serves from.
+  // result side by side, its cost a day in time and bytes, and where it
+  // serves from. Its price is in cost.malloy's domain_costs, not here.
   view: by_domain is {{
     where: newest and chosen
     select: `domain`, serving, `option`, closest, freshness_hours, staleness_hours, refreshes_per_day,
       tail_ms, p95_ms, p95_basis, slowest_tile, slowest_tile_ms, slowest_report, report_load_ms, report_tiles,
-      report_load_basis, option_usd_per_day, price_basis, meets, why_not, measured_p95_ms,
+      report_load_basis, build_ms_per_day, warehouse_bytes_per_day, warehouse_ms_per_day, stored_bytes,
+      meets, why_not, measured_p95_ms,
       measured_report_load_ms, measured_meets, measured_run_id, simulation_id, simulated_at, demo
     order_by: meets, `domain`
     limit: 2000
@@ -2034,14 +2039,14 @@ source: domain_results is {db}.sql(\"\"\"{domain_results}\"\"\") extend {{
   view: by_option is {{
     where: newest
     select: `option`, `domain`, serving, chosen, closest, p95_ms, report_load_ms, staleness_hours,
-      option_usd_per_day, price_basis, meets, why_not
-    order_by: `domain`, chosen desc, option_usd_per_day
+      build_ms_per_day, warehouse_bytes_per_day, meets, why_not
+    order_by: `domain`, chosen desc, `option`
     limit: 5000
   }}
   // The picked option's result per domain in each simulation, oldest first.
   view: over_time is {{
     where: chosen
-    select: simulated_at, simulation_id, `domain`, p95_ms, report_load_ms, option_usd_per_day, meets,
+    select: simulated_at, simulation_id, `domain`, p95_ms, report_load_ms, build_ms_per_day, meets,
       measured_p95_ms, serving
     order_by: simulated_at, `domain`
     limit: 5000
@@ -2421,7 +2426,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("attention", ATTENTION, "workflow case question_status check kind_status candidate_status")
     part("option_chosen", OPTION_CHOSEN, "option candidate candidate_status workflow")
     part("option_rows", OPTION_ROWS, "option_query option_chosen")
-    part("domain_results", DOMAIN_RESULTS, "domain_result workflow")
+    part("domain_results", DOMAIN_RESULTS, "domain_result workflow option")
     part("prices", PRICES, "price_card workflow timing option", list_prices=", ".join(
         (f"'{v}'" if isinstance(v, str) else f"{v!r}::double") + f' as "{k}"'
         for k, v in costmodel.LIST_PRICES.items()))

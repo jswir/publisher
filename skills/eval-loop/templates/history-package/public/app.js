@@ -34,6 +34,8 @@
 //   #/query/<id>          one replayed query: its time in every replay, and whether it can get faster (its
 //                         predicted time under each option)                            -> option
 //   #/option/<key>        one simulated option: what it builds, what a refresh costs, each query with it
+//   #/domains             each domain's targets against what the picked option delivers, its cost a day and
+//                         where it serves from; every option of the newest simulation per domain
 //   #/glossary            every word the app uses
 //
 // Every number, status and label comes from a named view of history.malloy; this file lays them out and writes
@@ -107,6 +109,8 @@ const Q = {
   decisions: (id) => one('decisions', 'by_round', 'candidate_id', id),
   changes: (id) => one('candidate_evidence', 'by_change', 'candidate_id', id),
   query: (id) => one('timings', 'query_history', 'query_id', id),
+  domains: all('domain_results', 'by_domain'),
+  domainOptions: all('domain_results', 'by_option'),
 }
 
 // ---- What the app calls each thing: one query, so every id is shown as a label ----
@@ -1470,6 +1474,54 @@ function optionPage(s) {
   ]
 }
 
+// ---- Domains ----
+// A domain's cost a day is in what the warehouse does, like every cost here: the time its builds take and the bytes
+// a day of the workload reads with the option. The pick is the cheapest in money; cost.malloy's domain_costs has it.
+const costWords = (r) => [r.build_ms_per_day ? `builds ${span(r.build_ms_per_day)} a day` : 'nothing to build',
+  r.warehouse_bytes_per_day == null ? 'bytes read not reported' : `reads ${bytes(r.warehouse_bytes_per_day)} a day`].join('; ')
+const freshWords = (r) => `at most ${r.freshness_hours} h old; ${r.staleness_hours == null ? 'answered live, so always current' : `refreshed every ${r.staleness_hours} h (${r.refreshes_per_day} a day)`}`
+const tailWords = (r) => `${secs(r.p95_ms) ?? 'no runs'} (${r.p95_basis === 'measured' ? 'measured' : 'forecast'}) against ${secs(r.tail_ms)}`
+const reportWords = (r) => (r.slowest_report ? `${r.slowest_report}: ${r.report_tiles} tiles, about ${secs(r.report_load_ms)} to load (an estimate); slowest tile ${secs(r.slowest_tile_ms)}` : 'No report tiles')
+const meetsWords = (r) => (isTrue(r.meets) ? tone('Meets its targets', 'good') : [tone('Misses', 'bad'), `: ${r.why_not || 'no reason recorded'}`])
+// After the build, a replay measured the domain again: it meets, it misses where the forecast said it would meet
+// (the forecast was wrong), or it still misses as forecast.
+const measuredVerdict = (r) => (isTrue(r.measured_meets) ? tone('Meets', 'good') : isTrue(r.meets) ? tone('Forecast wrong', 'bad') : tone('Still misses', 'bad'))
+const measuredWords = (r) => (r.measured_p95_ms == null ? '' : [measuredVerdict(r), `: measured ${secs(r.measured_p95_ms)} slowest 5%${r.measured_report_load_ms == null ? '' : `, report about ${secs(r.measured_report_load_ms)}`}`])
+const DOMAIN_WHAT = `A domain is a source the package publishes. Each has two targets: how old its data may be (freshness), and a time its slowest 5% of runs, every report tile on its slowest repeat, and every report’s load must stay under (the tail target). The simulator picks the cheapest option that meets every domain’s targets. When none does, it picks the one that misses by least and says what misses. A report’s tiles load together, so its load time is an estimate: the tiles share a few parallel slots and load in waves, each as long as its slowest tile. Cost is the whole option’s a day, shared by its domains, not split between them. ${COST_NOTE} The simulator picks on price; cost.malloy has that price per domain.`
+function domainsPage() {
+  return [pageHead('Domains', 'Each domain’s targets against what the option the newest simulation picked delivers: how fresh the data is, how slow the slowest runs and reports are, what it costs a day, and where stored tables serve from.'),
+    blocks(
+      block({
+        kicker: 'Each domain against its targets', period: false, allowEmpty: true, reserve: 300, queries: () => [Q.domains],
+        what: DOMAIN_WHAT,
+        headline: ([rows]) => {
+          if (!rows.length) return 'No simulation has scored this package’s domains yet. An improve-latency run does, before it writes a candidate.'
+          const met = rows.filter((r) => isTrue(r.meets)).length
+          const o = rows[0]
+          const pick = isTrue(o.closest) ? `No option meets every target, so the simulator picked the one that misses by least, option “${o.option}”` : `The simulator picked option “${o.option}”, the cheapest that meets them`
+          return [b(`${met} of ${plural(rows.length, 'domain')} meet their targets`), `. ${pick}, serving from ${o.serving || 'an unrecorded place'}. Its cost to the warehouse: ${costWords(o)}.`]
+        },
+        draw: ([rows], body) => {
+          if (!rows.length) return put(body, state('No simulation has scored this package’s domains yet.'))
+          const demo = rows.find((r) => r.demo)
+          put(body, demo ? missing(`Demo data: made up by eval.py demo-data. Its times come from real measurements; its packages, domains and some prices do not.`) : null,
+            h('p', { text: `From the simulation of ${when(rows[0].simulated_at)} (${rows[0].simulation_id}).` }),
+            plainTable(rows, [{ label: 'Domain', cell: (r) => r.domain }, { label: 'Meets?', cell: meetsWords }, { label: 'Freshness: target, then delivered', cell: freshWords },
+              { label: 'Slowest 5% of runs', cell: tailWords }, { label: 'Slowest report', cell: reportWords }, { label: 'Cost a day (the whole option)', cell: costWords },
+              { label: 'Serves from', cell: (r) => r.serving ?? '' }, { label: 'After the build', optional: true, cell: measuredWords }]))
+        },
+      }),
+      block({
+        kicker: 'Every option, per domain', period: false, allowEmpty: true, reserve: 260, queries: () => [Q.domainOptions], headline: null,
+        what: 'Every option the newest simulation scored, and what each would deliver per domain. The picked option is marked. An option that misses one domain’s target is not picked, however cheap.',
+        draw: ([rows], body) => (rows.length ? put(body, plainTable(rows, [{ label: 'Domain', cell: (r) => r.domain }, { label: 'Option', cell: (r) => (isTrue(r.chosen) ? [r.option, ' ', tone('picked', 'good')] : r.option) },
+          { label: 'Slowest 5%', cell: (r) => secs(r.p95_ms) ?? '', num: true }, { label: 'Report load (estimate)', cell: (r) => secs(r.report_load_ms) ?? '', num: true }, { label: 'Refreshed every', cell: (r) => (r.staleness_hours == null ? 'live' : `${r.staleness_hours} h`) },
+          { label: 'Cost a day', cell: costWords }, { label: 'Meets?', cell: meetsWords }], { limit: 40 })) : hide(body)),
+      }),
+    ),
+  ]
+}
+
 // ---- Glossary ----
 const glossaryPage = () => [pageHead('Glossary', 'Every word this app uses, in one place. The workflows use the same words (eval-loop/workflows/concepts.md).'),
   h('dl', { class: 'glossary' }, GLOSSARY.map((g) => h('div', {}, h('dt', { text: g.term }), h('dd', { text: g.plain }))))]
@@ -1504,7 +1556,7 @@ function draw() {
     sources: { history: { name: 'Optimize history', by: 'The optimize workflows', what: 'What each workflow run recorded with record.py, in this environment’s storage, read through this package’s history.malloy.' } },
     pages: [
       page('overview', 'Overview', overview), page('use', 'What people use', usePage), page('runs', 'Runs', runsPage, { lists: 'run' }), page('set', 'The set', setPage), page('questions', 'Questions', questionsPage, { lists: 'question' }),
-      page('candidates', 'Candidates', candidatesPage, { lists: 'candidate' }), page('latency', 'Latency', latencyPage, { lists: 'query' }), page('glossary', 'Glossary', glossaryPage),
+      page('candidates', 'Candidates', candidatesPage, { lists: 'candidate' }), page('latency', 'Latency', latencyPage, { lists: 'query' }), page('domains', 'Domains', domainsPage), page('glossary', 'Glossary', glossaryPage),
       page('run', 'Run', runPage, { entity: 'run' }), page('measurement', 'Measurement', measurementPage, { entity: 'measurement' }), page('answer', 'Answer', answerPage, { entity: 'answer' }),
       page('question', 'Question', questionPage, { entity: 'question' }), page('candidate', 'Candidate', candidatePage, { entity: 'candidate' }), page('query', 'Query', queryPage, { entity: 'query' }),
       page('option', 'Option', optionPage, { entity: 'option' }),

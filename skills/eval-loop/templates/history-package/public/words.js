@@ -4,6 +4,9 @@
 // A word the app uses that is not here is a bug: add it, or use one that is.
 export const GLOSSARY = [
   { term: 'Target', plain: 'The package being optimized. This app covers one target.' },
+  { term: 'Domain', plain: 'A source the package publishes: an entry point its index.malloy exposes. Each has a freshness target and a tail target; nothing is set per query.' },
+  { term: 'Tail target', plain: 'The time a domain’s slowest 5% of runs, each report tile on its slowest repeat, and each report’s load must stay under. 1 second unless the domain sets its own.' },
+  { term: 'Report load time', plain: 'An estimate of how long a report takes to show every tile: its tiles share a few parallel slots and load in waves, each as long as its slowest tile.' },
   { term: 'Set', plain: 'The target’s questions and their keys. Only questions whose state is selected are measured.' },
   { term: 'Question', match: ['questions'], plain: 'One thing a person might ask the model. Storage calls it a case.' },
   { term: 'Key', match: ['keys', 'golden'], plain: 'A question’s answer key, also called a golden: the value or rows that are right, or, for a question the data cannot answer, the refusal that is right. A question’s page and an answer’s page show the key, with the two queries it was derived by. Only modelers can open this app. The agent that edits the model never reads a key, and no script prints one.' },
