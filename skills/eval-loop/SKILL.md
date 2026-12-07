@@ -205,15 +205,9 @@ that includes **improve** needs a local target.
    **Look for a set and for prior runs before you author either.** A minute of
    `find . -name cases.jsonl`, a glance at the set's workdir (`<workdir>/runs/`,
    `~/.malloy-eval/<set>-<hash>/runs/` unless `eval.toml` moves it) and at your host's
-   own transcripts for this repo. Two sessions fourteen minutes apart built the
-   same 29-case answer key from scratch, because the first had committed
-   nothing before it was deleted and the second had no way to know it existed.
-   Roughly a working day was spent twice, and three specific things were
-   rediscovered at cost: the MCP login flow, the retrieval gate's 401, and a
-   judge-rendering bug that had already cost $17 of arm once. The two keys,
-   independently authored from the same questions, differ by about ten points
-   on comparable answers -- which is the available measure of how much a key
-   depends on its author, and a reason to reuse one rather than rebuild it.
+   own transcripts for this repo. A rebuilt answer key costs a working day,
+   and two keys built from the same questions differ by about ten points
+   (`reference/setting-up-a-set.md`, "Reuse a set before you author one").
 
    **Audit the set's entity ids before the first arm.** `verify_goldens.py`
    checks that each id names something in the model; `check_findable.py` checks
@@ -240,17 +234,8 @@ that includes **improve** needs a local target.
    and confirm a trace lookup answers, so a call's ranked results can be
    recovered afterwards.
 
-   **Open-source Publisher has no trace lookup.** `PUBLISHER_MCP_TRACE=retrieval`
-   is set by `serve.py` and makes Publisher write one "Retrieval trace" line per
-   ranked call to its log (stage counts and timings, not the ranked results).
-   Nothing reads that line yet: there is no trace store and no trace tool, so
-   `traceId` is null on every local attempt. This
-   does not block a scored run, because attribution never depended on it:
-   `rankedSummary` is copied onto the `tool_call` event at capture, precisely so
-   the evidence survives without a store. So do not refuse a local run for want
-   of tracing -- an earlier version of this rule did, and it refused every local
-   run there has ever been. Refuse one whose `tool_call` events carry no
-   `rankedSummary`, which is what attribution actually reads.
+   Open-source Publisher has no trace lookup, and a local run needs none:
+   `reference/running-a-run.md`, "Tracing on open-source Publisher".
 
 3. Health-check: your host's status check until it reports serving, and inspect
    `loadErrors`. A dead database that still answers HTTP is an environment

@@ -244,3 +244,17 @@ Two failure modes worth pre-empting, because both produce a clean-looking run:
 - **Check the served revision is the one you edited.** Publisher serves a
   snapshot copy, so a model fix can be absent from the run that is supposed to
   measure it. Query the changed measure once before spending an arm on it.
+
+## Tracing on open-source Publisher
+
+Open-source Publisher has no trace lookup. `PUBLISHER_MCP_TRACE=retrieval`
+is set by `serve.py` and makes Publisher write one "Retrieval trace" line per
+ranked call to its log (stage counts and timings, not the ranked results).
+Nothing reads that line yet: there is no trace store and no trace tool, so
+`traceId` is null on every local attempt. This
+does not block a scored run, because attribution never depended on it:
+`rankedSummary` is copied onto the `tool_call` event at capture, precisely so
+the evidence survives without a store. So do not refuse a local run for want
+of tracing -- an earlier version of this rule did, and it refused every local
+run there has ever been. Refuse one whose `tool_call` events carry no
+`rankedSummary`, which is what attribution actually reads.

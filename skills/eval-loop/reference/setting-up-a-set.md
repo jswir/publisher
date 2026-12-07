@@ -293,3 +293,15 @@ and `skill:eval-report` for the write-up.
 Measured on the tour's local DuckDB data, with sonnet answering and judging:
 about $0.35 a case to run, and $0.60 and three minutes to diagnose one failed
 case. A warehouse over a proxy costs several times more per case.
+
+## Reuse a set before you author one
+
+Two sessions fourteen minutes apart built the
+same 29-case answer key from scratch, because the first had committed
+nothing before it was deleted and the second had no way to know it existed.
+Roughly a working day was spent twice, and three specific things were
+rediscovered at cost: the MCP login flow, the retrieval gate's 401, and a
+judge-rendering bug that had already cost $17 of arm once. The two keys,
+independently authored from the same questions, differ by about ten points
+on comparable answers -- which is the available measure of how much a key
+depends on its author, and a reason to reuse one rather than rebuild it.
