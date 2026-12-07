@@ -26,7 +26,10 @@ reads no data and is free.
 - It needs direct BigQuery access: a `bigquery` connection on the
   environment, a project to bill the dry run to (the connection's, or
   `--bq-project`), and the `bq` command. Through a proxy it skips, and the
-  report says why. Then unknown bytes stay unknown.
+  report says why, unless `--bq-project` names a project. Then `bq` sends
+  each dry run to that project directly, not through the proxy; the SQL
+  still comes from the local Publisher's compile. When it skips, unknown
+  bytes stay unknown.
 
 ## Checking reported bytes against BigQuery's job log
 
@@ -36,4 +39,4 @@ reads no data and is free.
 2. The check reads `region-<region>.INFORMATION_SCHEMA.JOBS` for those labels (`--bq-region`, default `us`), and adds up each query's jobs.
 3. It reports how many calls matched a job, and the reported bytes against what the log says was processed and billed, as a percentage difference. Billed bytes include BigQuery's minimum a query.
 
-A call no job matched is counted as unmatched, never as 0 bytes. Reading the job log is a real query, billed at its minimum. Without direct BigQuery access (the `bq` command, a `bigquery` connection, a project), it skips and says why.
+A call no job matched is counted as unmatched, never as 0 bytes. Reading the job log is a real query, billed at its minimum. Without direct BigQuery access (the `bq` command, a `bigquery` connection, a project), it skips and says why. Through a proxy, `--bq-project` reads the job log from that project directly.

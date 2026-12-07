@@ -74,6 +74,19 @@ class Run(unittest.TestCase):
             "20,971,520 billed (-100%)"])
         self.assertEqual(rj.lines({"skipped": "no bq"}), ["job log: skipped: no bq"])
 
+    def test_through_a_proxy_bq_project_reads_the_job_log_directly(self):
+        drb = rj.dry_run_bytes
+        proxy = [{"name": "bq", "type": "publisher"}]
+        with unittest.mock.patch.object(drb.shutil, "which", return_value="/usr/bin/bq"), \
+                unittest.mock.patch.object(drb.publisher_rest, "get_json", return_value=proxy):
+            skipped = rj.run("http://x", "e", "p", ROWS, "us", runner=bq(json.dumps(JOBS)))
+            run = bq(json.dumps(JOBS))
+            got = rj.run("http://x", "e", "p", ROWS, "us", project="mine-1", runner=run)
+        self.assertIn("through a proxy", skipped["skipped"])
+        self.assertEqual((got["project"], got["calls_matched"]), ("mine-1", 3))
+        self.assertIn("--project_id=mine-1", run.calls[0])
+        self.assertIn("`mine-1`.`region-us`.INFORMATION_SCHEMA.JOBS", run.calls[0][-1])
+
 
 if __name__ == "__main__":
     unittest.main()

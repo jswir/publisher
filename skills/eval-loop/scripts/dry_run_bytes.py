@@ -16,7 +16,10 @@ with 0: a query whose dry run failed keeps no number, and the reason is kept.
 
 It needs direct access to BigQuery: a `bigquery` connection on the
 environment, a project to bill the dry run to, and the `bq` command. Through
-a proxy (a `publisher` connection to a host) it skips, and says why.
+a proxy (a `publisher` connection to a host) it skips, and says why, unless
+`--bq-project` names a project: then `bq` sends each dry run straight to
+that project, never through the proxy. The SQL still comes from the local
+Publisher's compile.
 """
 from __future__ import annotations
 
@@ -43,7 +46,9 @@ def bigquery_access(base: str, environment: str, package: str,
                     project: str | None = None) -> tuple[str | None, str | None]:
     """(the project to bill dry runs to, None) when this machine can dry-run
     the package's BigQuery queries, else (None, why not). Read from the
-    connections the server lists for the environment, then the package."""
+    connections the server lists for the environment, then the package.
+    Through a proxy, `project` (--bq-project) says this machine can reach
+    BigQuery itself, so the dry run goes to it directly with `bq`."""
     if not shutil.which("bq"):
         return None, "the bq command is not installed, so no dry run can be sent to BigQuery"
     conns: list[dict[str, Any]] = []
@@ -58,8 +63,11 @@ def bigquery_access(base: str, environment: str, package: str,
     bq = [c for c in conns if c.get("type") == "bigquery"]
     if not bq:
         if "publisher" in types:
+            if project:
+                return project, None
             return None, ("the package reaches its warehouse through a proxy (a publisher connection), "
-                          "so this machine has no direct BigQuery access to dry-run against")
+                          "so this machine has no direct BigQuery access to dry-run against. "
+                          "Fix: pass --bq-project <project> to send it to BigQuery directly with bq")
         return None, (f"no BigQuery connection (the server lists {', '.join(types) or 'none'}), "
                       "so there is nothing to dry-run")
     if project:

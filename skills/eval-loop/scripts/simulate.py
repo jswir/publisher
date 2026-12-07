@@ -2279,7 +2279,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="with --check: compare the bytes the replay's calls reported with "
                          "BigQuery's job log (INFORMATION_SCHEMA.JOBS, matched on the query_id "
                          "label). Read-only, and billed as one small query. Needs direct BigQuery "
-                         "access: skips, and says why, through a proxy")
+                         "access: through a proxy it skips and says why, unless --bq-project names a project to "
+                         "read the log from directly")
     ap.add_argument("--bq-region", default="us",
                     help="the region of the job log --reconcile-jobs reads (default us)")
     ap.add_argument("--extracts", action="store_true",
@@ -2288,11 +2289,12 @@ def main(argv: list[str] | None = None) -> int:
                          "here are provisional, and an extract is a change to the model")
     ap.add_argument("--dry-run-bytes", action="store_true",
                     help="ask BigQuery, by a dry run (free; reads nothing), what each workload query "
-                         "and each table's build would scan. Needs direct BigQuery access: skips, "
-                         "and says why, through a proxy")
+                         "and each table's build would scan. Needs direct BigQuery access: through a "
+                         "proxy it skips and says why, unless --bq-project names a project")
     ap.add_argument("--bq-project",
-                    help="with --dry-run-bytes: the project to bill dry runs to, when the "
-                         "connection names none")
+                    help="with --dry-run-bytes or --reconcile-jobs: the project to bill, when the "
+                         "connection names none. Through a proxy, bq sends the dry runs and the "
+                         "job-log read to this project directly, never through the proxy")
     ap.add_argument("--answers", action="store_true",
                     help="also propose a stored answer table per query (a model change: each query "
                          "is rewritten to read its own table)")

@@ -80,6 +80,8 @@ class Access(WithServer):
         project, why = drb.bigquery_access(self.url, "e", "p")
         self.assertIsNone(project)
         self.assertIn("through a proxy", why)
+        self.assertIn("Fix: pass --bq-project <project>", why)
+        self.assertEqual(drb.bigquery_access(self.url, "e", "p", "mine"), ("mine", None))
 
     def test_without_the_bq_command_it_skips(self):
         with unittest.mock.patch.object(drb.shutil, "which", return_value=None):
@@ -148,6 +150,17 @@ class Annotate(WithServer):
         self.assertIn("through a proxy", got["skipped"])
         self.assertEqual(Server.compiled, [])
         self.assertNotIn("dry_run_bytes", rows[1])
+
+    def test_through_a_proxy_bq_project_sends_the_dry_run_to_bigquery_directly(self):
+        Server.connections = [{"name": "bq", "type": "publisher"}]
+        rows = [dict(r) for r in self.ROWS]
+        run = bq(json.dumps(JOB))
+        got = drb.annotate(self.url, "e", "p", rows, [], project="mine", run=run)
+        self.assertNotIn("skipped", got)
+        self.assertEqual(got["project"], "mine")
+        self.assertEqual(rows[1]["dry_run_bytes"], 1332943)
+        # bq bills the named project; nothing goes through the proxy.
+        self.assertTrue(run.calls and all("--project_id=mine" in argv for argv in run.calls))
 
 
 class InTheSimulation(unittest.TestCase):
