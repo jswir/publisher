@@ -476,7 +476,7 @@ function frontier(root, sim) {
         ["Time saved", (x) => secs(x.seconds_saved), 1],
         ["BigQuery bytes a day", (x) => bytes(scanDay(x)), 1], ["Scan ratio", (x) => (has(x.scan_ratio) ? pct(x.scan_ratio) : "unknown"), 1],
         ["Lake seconds a day", (x) => secs(x.lake_compute_seconds_per_day), 1],
-        ["Live, failing", (x) => `${x.queries_served_live ?? ""}, ${x.queries_failing ?? 0}`, 1],
+        ["Live, failing", (x) => `${x.queries_served_live ?? "unknown"}, ${x.queries_failing ?? "unknown"}`, 1],
         ["", (x) => (x.model_change ? pill("changes the model", "bad") : !x.feasible ? pill("over a limit", "grey") : x.on_frontier ? pill("frontier", "blue") : "")]],
         (x) => go("cost", "option", sim, x.option)));
       out.push(note("The range after each forecast is how sure it is: an option whose tables were built and timed has a narrow range; one never built is shown with no gain and a wide range until it is measured."));
@@ -540,7 +540,7 @@ function costOption(root, sim, option) {
         ["Scan ratio", has(x.scan_ratio) ? `${pct(x.scan_ratio)} of today's bytes` : "unknown: some bytes were not reported"],
         ["Lake seconds a day", secs(x.lake_compute_seconds_per_day)],
         ["Stored", has(x.stored_bytes) ? bytes(x.stored_bytes) : "unknown"],
-        ["Queries served live", x.queries_served_live], ["Queries failing", x.queries_failing ?? 0],
+        ["Queries served live", x.queries_served_live], ["Queries failing", x.queries_failing ?? "unknown"],
         ["Queries answered by a table", x.covered], ["Setpoints", [x.setpoint, x.setpoints].filter(Boolean).join(", ")],
         ["Changes the model", x.model_change ? "yes: never picked without approval" : "no: annotations only"],
         ["Within limits", x.feasible ? "yes" : `no: ${x.why_not || ""}`]])];
