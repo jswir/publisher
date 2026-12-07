@@ -288,6 +288,14 @@ ANSWER_OUTCOMES = ("pass", "fail", "near", "none")
 DECISION_RESULTS = ("kept", "rejected", "more_runs", "inconclusive")
 DECISION_ROLES = ("target", "regression", "held", "set_aside", "other")
 DECISION_RULE = "fisher_one_sided"
+# The kinds of gap a diagnosis names: eval-diagnose's primary codes, as its
+# SKILL.md tables list them. A code not in the list is stored as OTHER.
+ISSUE_CODES = ("AMBIGUOUS-REFERENCE", "AMBIGUOUS", "ASSUMED", "BAD-QUESTION", "BAD-REFERENCE",
+               "CORRECT-SUPERSET", "FILTER-LITERAL", "GATE-BLOCKED", "GRAIN", "GUIDANCE-DECLINED",
+               "GUIDANCE-NOT-RETRIEVED", "HOT-SOURCE", "LIVE-FALLBACK", "LOW-RANK", "MISLED", "MISSING",
+               "NEVER-ASKED", "NOT-RETURNED", "PERSIST-NOT-BUILT", "PERSIST-REFUSED", "QUESTION-VOCAB",
+               "RETRIEVAL", "SCOPE", "SLOW-QUERY", "STUMBLED", "SYNTAX", "UNDEFINED-TERM", "UNDERSPECIFIED",
+               "VAGUE", "WRONG-PICK", "WRONG-TYPE-OR-SCOPE", "OTHER")
 
 
 def answer_outcome(verdict: str | None) -> str:
@@ -330,6 +338,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # (`requested`), why it fell back (`reason`, FALLBACK_LABEL), the
         # seed, and how many questions it named (`members`).
         ("selection", "varchar", (*SELECTIONS, "")), ("selection_params", "varchar", V),
+        # The three the history app reads, as columns: what was asked for, why
+        # it fell back (FALLBACK_LABEL), and how many questions it named.
+        ("selection_requested", "varchar", (*SELECTIONS, "")), ("selection_reason", "varchar", V),
+        ("selection_members", "integer", V),
         # The round of a rerun of a candidate's chosen questions; empty for a
         # run of the whole set.
         ("rerun", "integer", V),
@@ -401,10 +413,12 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("min_ms", "double", V),
         # The replayed query, and how often the workload says it ran.
         ("query_text", "varchar", V), ("times_run", "double", V)]),
+    # `issue_id` is the diagnosis's own id, new each run. `issue_key` names
+    # the same gap from run to run: a hash of its target, code and component.
     "issue": (("run_id", "issue_id", "qid"), [
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
-        ("issue_id", "varchar", V), ("qid", "varchar", V), ("code", "varchar", V),
-        ("owner", "varchar", V), ("component", "varchar", V)]),
+        ("issue_id", "varchar", V), ("qid", "varchar", V), ("code", "varchar", ISSUE_CODES),
+        ("owner", "varchar", V), ("component", "varchar", V), ("issue_key", "varchar", V)]),
     "flip": (("run_a", "run_b", "qid"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("check_n", "integer", V),
         ("run_a", "varchar", V), ("run_b", "varchar", V), ("qid", "varchar", V),
@@ -413,7 +427,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     "check": (("workflow_run_id", "check_n"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("check_n", "integer", V),
         ("role", "varchar", (*ROLES, "")), ("candidate_id", "varchar", V),
-        ("run_a", "varchar", V), ("run_b", "varchar", V), ("verdict", "varchar", CHECK_VERDICTS),
+        ("verdict", "varchar", CHECK_VERDICTS),
         ("failed_test", "varchar", V), ("cases", "integer", V), ("unscored", "integer", V),
         ("no_golden", "integer", V),
         ("doubted", "integer", V), ("compared", "integer", V), ("flips", "integer", V),
@@ -421,6 +435,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("at", "timestamp", V),
         # The flip share's 95% Wilson range, as fractions: reported, never gated.
         ("flip_low", "double", V), ("flip_high", "double", V)]),
+    # The runs a check compared: each side's runs, in order (`position`).
+    "check_run": (("workflow_run_id", "check_n", "run_id"), [
+        ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("check_n", "integer", V),
+        ("side", "varchar", ("a", "b")), ("position", "integer", V), ("run_id", "varchar", V)]),
     # A check's pass rate per run and split (`all` is the whole set): passed
     # of scored, and the 95% Wilson range around it as fractions. One row per
     # run side and split, so a split's range is a row, not two more columns
@@ -432,15 +450,24 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     "candidate": (("candidate_id",), [
         ("candidate_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("kind", "varchar", ("quality", "latency")), ("base_version", "varchar", V),
-        ("option_id", "varchar", V), ("target_qids", "varchar", V),
+        # Its number in the workflow run ("Candidate 2"), and the simulated
+        # option it wrote: the option's name in that simulation.
+        ("n", "integer", V), ("option_id", "varchar", V), ("simulation_id", "varchar", V),
         # The kept candidate this one was built on, in the same workflow run;
         # empty when it started from the published model.
         ("base_candidate_id", "varchar", V),
         # `R candidate --title` and `--what`: what the edit is, and why.
         ("title", "varchar", V), ("summary", "varchar", V)]),
+    # `beside_confirm`: the baseline replayed beside a confirm replay on the
+    # same host, which that confirm (`paired_with`) is compared with.
     "candidate_run": (("candidate_id", "run_id"), [
         ("candidate_id", "varchar", V), ("run_id", "varchar", V), ("workflow_run_id", "varchar", V),
-        ("target", "varchar", V), ("role", "varchar", ROLES)]),
+        ("target", "varchar", V), ("role", "varchar", (*ROLES, "beside_confirm")),
+        ("paired_with", "varchar", V)]),
+    # A quality candidate's target questions, one row each.
+    "candidate_target": (("candidate_id", "qid"), [
+        ("candidate_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("qid", "varchar", V)]),
     "candidate_event": (("candidate_id", "event"), [
         ("candidate_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("at", "timestamp", V), ("event", "varchar", EVENTS), ("metric", "varchar", (*METRICS, "")),
@@ -1154,7 +1181,8 @@ def truthy(v) -> bool:
 # model `history_model.py` writes, which only modelers can read.
 RESUME_TABLES = {"workflow": "workflows", "step": "steps", "measurement": "measurements", "check": "checks",
                  "candidate": "candidates", "candidate_run": "candidate_runs", "candidate_event": "candidate_events",
-                 "golden": "goldens", "log_sample": "log_samples", "option": "options"}
+                 "golden": "goldens", "log_sample": "log_samples", "option": "options",
+                 "check_run": "check_runs", "candidate_target": "candidate_targets"}
 
 
 def print_resume_queries(wf: str) -> int:
@@ -1214,8 +1242,9 @@ def resume(a) -> int:
         n = cand_n(r["candidate_id"])
         if n is None:
             continue
+        targets = [t["qid"] for t in R["candidate_target"] if t.get("candidate_id") == r["candidate_id"]]
         st.cands()[str(n)] = {"id": r["candidate_id"], "last": "open", "kind": r.get("kind") or "",
-                              **({"targets": qid_list(r["target_qids"])} if r.get("target_qids") else {})}
+                              **({"targets": sorted(targets)} if targets else {})}
     for r in sorted(R["candidate_event"], key=lambda r: r.get("at") or ""):
         n = cand_n(r["candidate_id"])
         c = st.cands().setdefault(str(n), {"id": r["candidate_id"], "last": "open", "kind": ""})
@@ -1240,7 +1269,10 @@ def resume(a) -> int:
     # Checks, from their rows; a check measured and not yet compared is pending.
     for r in R["check"]:
         n = int(r["check_n"])
-        a_runs, b_runs = qid_list(r.get("run_a") or ""), qid_list(r.get("run_b") or "")
+        mine = sorted((x for x in R["check_run"] if str(x.get("check_n")) == str(n)),
+                      key=lambda x: int(x.get("position") or 0))
+        a_runs = [x["run_id"] for x in mine if x.get("side") == "a"]
+        b_runs = [x["run_id"] for x in mine if x.get("side") == "b"]
         st["checks"][str(n)] = {"role": r.get("role") or "", "cand": cand_n(r.get("candidate_id") or ""),
                                 "verdict": r.get("verdict") or "", "a": a_runs, "b": b_runs,
                                 "mark": mark_of(a_runs + b_runs)}
@@ -1854,8 +1886,15 @@ def write_issues(a, st: State, run: pathlib.Path, batch: str) -> None:
     events = read_jsonl(run / "events.jsonl")
     write(a.out, "issue", batch, [{
         **base_row(st), "run_id": run.name, "issue_id": e.get("issue_id"), "qid": q,
-        "code": e.get("primary_code"), "owner": e.get("owner"), "component": e.get("component")}
+        "code": e.get("primary_code") if e.get("primary_code") in ISSUE_CODES else "OTHER",
+        "owner": e.get("owner"), "component": e.get("component"),
+        "issue_key": issue_key(st["target"], e.get("primary_code"), e.get("component"))}
         for e in events if e.get("kind") == "issue" for q in (e.get("qids") or [])])
+
+
+def issue_key(target: str, code: str | None, component: str | None) -> str:
+    """The same gap's name from run to run: its target, kind and place."""
+    return hashlib.sha256(f"{target}|{code or ''}|{component or ''}".encode()).hexdigest()[:16]
 
 
 def served(v) -> str:
@@ -1895,6 +1934,9 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         "started_at": meta.get("started"), "status": meta.get("status"), "rerun": rerun,
         "selection": selection if kind == "quality" else "",
         "selection_params": json.dumps(params, sort_keys=True) if kind == "quality" and params else None,
+        "selection_requested": (params or {}).get("requested") or "" if kind == "quality" else "",
+        "selection_reason": (params or {}).get("reason") if kind == "quality" else None,
+        "selection_members": (params or {}).get("members") if kind == "quality" else None,
         "answerer_model": meta.get("answererModel"), "judge_model": meta.get("judgeModel"),
         "max_turns": meta.get("maxTurns"), "ended_at": meta.get("ended") or file_time(run / "run.json"),
         "cost_usd": total(meta.get("answererCostUsd"), meta.get("judgeCostUsd")),
@@ -2223,6 +2265,9 @@ def measure_latency(a, st: State, role: str, cand: int | None, cid: str, extra: 
             base = side_by_side_baseline(a, st, label, workload, extra)
             if base is None:
                 return 1
+            write(a.out, "candidate_run", f"{base}_{role_code(role, cand)}", [{
+                **base_row(st), "candidate_id": cid, "run_id": base, "role": "beside_confirm",
+                "paired_with": label}])
     elif role != "baseline":
         base = st.get("baseline_replay")
     # A candidate published as its own package (or a version not made
@@ -2590,8 +2635,10 @@ def finish_check(a, st: State, p: dict, verdict: str, failed: list[str], numbers
                    "doubted": len(r.get("doubted") or []), "passed_a": r["passed"]}
     write(a.out, "check", check_batch(st.wf, n, role, cand, verdict), [{
         **base_row(st), "check_n": n, "role": role, "candidate_id": p.get("cid") or "",
-        "run_a": ",".join(r["label"] for r in p["a"]), "run_b": ",".join(r["label"] for r in p["b"]),
         "verdict": verdict, "failed_test": ",".join(failed), "at": now(), **numbers}])
+    write(a.out, "check_run", check_batch(st.wf, n, role, cand, verdict), [
+        {**base_row(st), "check_n": n, "side": side, "position": i, "run_id": r["label"]}
+        for side in ("a", "b") for i, r in enumerate(p[side])])
     st["checks"][str(n)] = {"role": role, "cand": cand, "verdict": verdict,
                             "a": [r["label"] for r in p["a"]], "b": [r["label"] for r in p["b"]],
                             "sliced": any(r.get("slice") for r in p["a"] + p["b"])}
@@ -2691,11 +2738,13 @@ def cmd_candidate(a) -> int:
                           f"rule holds it for repair and it cannot count as fixed.",
                           "leave it out of --targets; start the repair agent for it (reference/repair-agent.md)")
     base_cand = st.get("base_candidate") if kind == "quality" else ""
-    write(a.out, "candidate", cid, [{**base_row(st), "candidate_id": cid, "kind": kind,
+    write(a.out, "candidate", cid, [{**base_row(st), "candidate_id": cid, "kind": kind, "n": n,
                                      "base_version": st.get("base_version"), "option_id": a.option or "",
-                                     "target_qids": ",".join(targets), "base_candidate_id": base_cand or "",
+                                     "simulation_id": (st.get("simulation_id") or "") if a.option else "",
+                                     "base_candidate_id": base_cand or "",
                                      "title": clip("candidate", "title", a.title, one_line=True),
                                      "summary": clip("candidate", "summary", a.what)}])
+    write(a.out, "candidate_target", cid, [{**base_row(st), "candidate_id": cid, "qid": q} for q in targets])
     event(a, st, cid, "open")
     if kind == "quality":
         ck = st["checks"][str(st["baseline_check"])]
@@ -3584,6 +3633,7 @@ def cmd_options(a) -> int:
         raise Refused(f"no options in {src}: the simulation wrote none.",
                       "R exec -- EVAL simulate --from <replay> again and read its report")
     st["option_n"] = int(st.get("option_n", 0)) + 1
+    st["simulation_id"] = a.simulation.name
     keep = [c for c, _, _ in SCHEMA["option"][1]]
     write(a.out, "option", f"{st.wf}_o{st['option_n']}{resumed_tag(st)}", [{
         **{k: r.get(k) for k in keep}, **base_row(st), "run_id": a.run or st.get("baseline_replay") or "",

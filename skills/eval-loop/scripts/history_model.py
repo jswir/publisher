@@ -278,19 +278,13 @@ KIND_STATUS_LABELLED = """select k.*, {kind} as kind_label, {status} as status_l
     from ({{kind_status}}) k""".format(
     kind=label("k.kind", KIND_LABEL), status=label("k.status", STATUS_LABEL), reason=step_reason_sql("k.reason"))
 
-# A candidate's measurements: the ones linked to it, and the baseline replayed
-# beside each confirm (record.py names it after the confirm, with `b`; it is
-# stored as a baseline of the run, linked to no candidate), as `beside_confirm`.
-CANDIDATE_RUNS_ALL = """select *, null::varchar as paired_with from ({candidate_run})
-    union all by name
-    select cr."key" || 'b' as "key", cr.candidate_id, m.run_id, cr.workflow_run_id, cr.target,
-      'beside_confirm' as role, cr.run_id as paired_with
-    from ({candidate_run}) cr
-    join ({measurement}) m on m.run_id = cr.run_id || 'b' and m.role = 'baseline'
-    where cr.role = 'confirm'"""
+# A candidate's measurements, the baseline replayed beside each confirm
+# included: record.py links it as `beside_confirm`, naming the confirm in
+# `paired_with`.
+CANDIDATE_RUNS_ALL = """select * from ({candidate_run})"""
 
 # What the app calls a candidate. The number is only a prefix: "Candidate 1: season doc".
-CANDIDATE_TITLE = "'Candidate ' || string_split(candidate_id, '_c')[-1] || coalesce(': ' || nullif(title, ''), '')"
+CANDIDATE_TITLE = "'Candidate ' || coalesce(n::varchar, '?') || coalesce(': ' || nullif(title, ''), '')"
 
 # An event's place in a candidate's life: the latest one reached is its status.
 # A confirm replay's outcome (OUTCOMES) is not a step further: a later replay
@@ -399,14 +393,16 @@ CANDIDATE_STATUS = """with ev as (
              c.total_ms as lv_confirm_total_ms, c.p50_ms as lv_confirm_p50_ms, c.p95_ms as lv_confirm_p95_ms,
              b.total_ms as lv_baseline_total_ms, b.p50_ms as lv_baseline_p50_ms, b.p95_ms as lv_baseline_p95_ms
            from lc join ({measurement_totals}) c on c.run_id = lc.confirm_run_id
-           left join ({measurement_totals}) b on b.run_id = lc.confirm_run_id || 'b' and b.role = 'baseline'),
+           left join ({candidate_run}) bc on bc.candidate_id = lc.candidate_id and bc.role = 'beside_confirm'
+             and bc.paired_with = lc.confirm_run_id
+           left join ({measurement_totals}) b on b.run_id = bc.run_id),
     -- whether a candidate's run is still going, and the last reason a step of it stored
     w as (select workflow_run_id, bool_or(status = 'running') as running,
             -- why the run stopped: the code its last workflow step was ended
             -- with (R end --reason). A command's own exit is not that.
             (list(nullif(reason, '') order by seq desc) filter (where not command))[1] as stop_reason
           from ({steps}) group by workflow_run_id),
-    c as (select candidate_id, workflow_run_id, kind, string_split(candidate_id, '_c')[-1] as n,
+    c as (select candidate_id, workflow_run_id, kind, n::varchar as n,
             nullif(title, '') as title, {candidate_title} as full_title
           from ({candidate})),
     j as (select c.*, ev.* exclude (candidate_id),
@@ -486,26 +482,21 @@ CANDIDATE_STATUS = """with ev as (
 # from here.
 MEASUREMENT_LABELLED = """select m.* replace (coalesce(nullif(m.selection, ''), 'all') as selection), {kind_label} as kind_label,
       {selection_label} as selection_label,
-      -- from selection_params, which record.py writes with sorted keys: what
-      -- was asked for, why it fell back, and how many questions it named
-      nullif(regexp_extract(m.selection_params, '"requested": "([a-z]+)"', 1), '') as selection_requested,
-      nullif(regexp_extract(m.selection_params, '"reason": "([a-z_]+)"', 1), '') as selection_reason,
       {reason_label} as selection_reason_label,
-      try_cast(nullif(regexp_extract(m.selection_params, '"members": ([0-9]+)', 1), '') as integer) as selection_members,
       -- the confirm check of the kept edits: a draft measured on every
       -- question, linked to the newest kept candidate as its confirm
       cf.confirm_run_id is not null as confirms_kept,
       (case when cf.confirm_run_id is not null then
-              'every kept edit (through candidate ' || string_split(m.candidate_id, '_c')[-1] || ') on every question'
+              'every kept edit (through candidate ' || coalesce(k.n::varchar, '?') || ') on every question'
             when m.role = 'candidate' then
-              'with candidate ' || string_split(m.candidate_id, '_c')[-1] || coalesce(': ' || nullif(k.title, ''), '')
+              'with candidate ' || coalesce(k.n::varchar, '?') || coalesce(': ' || nullif(k.title, ''), '')
             -- a candidate served as a package of its own, beside the untouched one
             when m.role = 'confirm' and {test_package} is not null then
-              'candidate ' || string_split(m.candidate_id, '_c')[-1] || ', published as ' || {test_package}
+              'candidate ' || coalesce(k.n::varchar, '?') || ', published as ' || {test_package}
             when m.role = 'confirm' then
-              'candidate ' || string_split(m.candidate_id, '_c')[-1] || ', ' || {version_words}
+              'candidate ' || coalesce(k.n::varchar, '?') || ', ' || {version_words}
             when m.rerun is not null then
-              'the model candidate ' || string_split(m.candidate_id, '_c')[-1] || ' started from'
+              'the model candidate ' || coalesce(k.n::varchar, '?') || ' started from'
             when m.role = 'baseline' then {version_words} || ' (before any edit)'
             else {version_words} end)
       || (case when m.kind = 'latency' then ' · replay'
@@ -707,9 +698,8 @@ MIN_HEADLINE = 10
 # headline questions hold, and a pass rate weighted by how many people asked
 # each, a point estimate with no range. Every window holds different
 # questions, so two checks are compared only by whether their ranges overlap.
-RECENTLY_ASKED = """with k as (select workflow_run_id, check_n, role, candidate_id, verdict, "at", run_a, run_b
-               from ({check})),
-    r as (select workflow_run_id, check_n, unnest(string_split(run_a || ',' || run_b, ',')) as run_id from k),
+RECENTLY_ASKED = """with k as (select workflow_run_id, check_n, role, candidate_id, verdict, "at" from ({check})),
+    r as (select workflow_run_id, check_n, run_id from ({check_run})),
     q as (select r.workflow_run_id, r.check_n, a.qid, max(coalesce(nullif(a.split, ''), 'none')) as split,
             bool_and(a.outcome = 'pass') as passed
           from r join ({answer}) a on a.run_id = r.run_id
@@ -901,21 +891,22 @@ TIMELINE = """select t.*, t.workflow_run_id || '|' || t.what || '|' || t.row_id 
       'Compared the two tries on ' || (case when cf.run_id is not null then
             'every kept edit, on every question (the confirm check)' else (case coalesce(k.role, '')
           when 'baseline' then 'the published model'
-          when 'candidate' then 'candidate ' || string_split(k.candidate_id, '_c')[-1]
+          when 'candidate' then 'candidate ' || coalesce(kc.n::varchar, '?')
           when 'confirm' then 'the published version' else 'the model' end) end),
       coalesce(k.passed_a::varchar, '?') || ' and ' || coalesce(k.passed_b::varchar, '?') || ' of '
         || coalesce(k.cases::varchar, '?') || ' right'
         || (case when coalesce(k.flips, 0) > 0 then ', ' || k.flips || ' flipped' else '' end)
         || (case when nullif(k.failed_test, '') is not null then '; not a valid number: ' || {test_words} else '' end),
       null, null, null, null,
-      k.verdict, k.verdict, null, 'measurement', string_split(k.run_a, ',')[1],
+      k.verdict, k.verdict, null, 'measurement', k.first_run,
       false, null, null, null, null, null, null, null
     from ({check}) k
+    left join ({candidate}) kc on kc.candidate_id = k.candidate_id
     left join (select distinct run_id from ({candidate_run}) where role = 'confirm') cf
-      on cf.run_id = string_split(k.run_a, ',')[1]
+      on cf.run_id = k.first_run
     union all
     select e.workflow_run_id, e."at", null, 'candidate', e.candidate_id || ' ' || e.event, null,
-      'Candidate ' || string_split(e.candidate_id, '_c')[-1] || ' ' || (case e.event
+      'Candidate ' || coalesce(c.n::varchar, '?') || ' ' || (case e.event
           when 'open' then 'opened' when 'kept' then 'kept by the keep rule' when 'rejected' then 'rejected'
           when 'inconclusive' then 'inconclusive: its targets never failed, but the runs allowed could not show a fix'
           when 'predicted' then 'predicted' when 'pr_opened' then 'in a pull request'
@@ -934,12 +925,22 @@ TIMELINE = """select t.*, t.workflow_run_id || '|' || t.what || '|' || t.row_id 
     from ({candidate_event}) e
     left join ({candidate}) c on c.candidate_id = e.candidate_id) t"""
 
+CHECK_WITH_RUNS = """select k.*, r.run_a, r.run_b, r.first_run from ({check_stored}) k
+    left join (select workflow_run_id, check_n,
+                      string_agg(run_id, ',' order by "position") filter (where side = 'a') as run_a,
+                      string_agg(run_id, ',' order by "position") filter (where side = 'b') as run_b,
+                      arg_min(run_id, "position") filter (where side = 'a') as first_run
+               from ({check_run}) group by all) r using (workflow_run_id, check_n)"""
+CANDIDATE_WITH_TARGETS = """select c.*, t.target_qids from ({candidate_stored}) c
+    left join (select candidate_id, string_agg(qid, ',' order by qid) as target_qids
+               from ({candidate_target}) group by candidate_id) t using (candidate_id)"""
+
 # A check with why it failed in words, and a flip with its class in words.
 # A check's selection is its first measurement's: run a and run b answer the
 # same questions. An old check reads as `all`.
 CHECK_LABELLED = """select k.*, {test_words} as failed_test_words, coalesce(m.selection, 'all') as selection
     from ({check}) k
-    left join (select run_id, selection from ({measurement_labelled})) m on m.run_id = string_split(k.run_a, ',')[1]"""
+    left join (select run_id, selection from ({measurement_labelled})) m on m.run_id = k.first_run"""
 FLIP_LABELLED = """select f.*, {cause_label} as cause_label from ({flip}) f"""
 
 # One row per replayed query, with where the time goes: `weighted_ms` is its
@@ -1035,8 +1036,8 @@ OPTION_CHOSEN = """select o.*, c.candidate_id, s.status as candidate_status, s.s
       c.candidate_id is not null as chosen, w.started_at as simulated_at
     from ({option}) o
     left join ({workflow}) w on w.workflow_run_id = o.workflow_run_id
-    left join ({candidate}) c on c.option_id = o.option and c.kind = 'latency'
-      and c.workflow_run_id = o.workflow_run_id
+    left join ({candidate}) c on c.option_id = o.option and c.simulation_id = o.simulation_id
+      and c.kind = 'latency'
     left join ({candidate_status}) s on s.candidate_id = c.candidate_id"""
 
 # One option's forecast for one replayed row, with the option's own facts:
@@ -1538,6 +1539,16 @@ source: decisions is {db}.sql(\"\"\"{decision}\"\"\") extend {{
   }}
 }}
 
+// The runs each check compared, by side and order, and each quality
+// candidate's targets: read by `R begin --resume` (record.RESUME_TABLES).
+source: check_runs is {db}.sql(\"\"\"{check_run}\"\"\") extend {{
+  primary_key: `key`
+}}
+
+source: candidate_targets is {db}.sql(\"\"\"{candidate_target}\"\"\") extend {{
+  primary_key: `key`
+}}
+
 source: candidates is {db}.sql(\"\"\"{candidate}\"\"\") extend {{
   primary_key: candidate_id
   join_one: candidate_status on candidate_id = candidate_status.candidate_id
@@ -1878,6 +1889,11 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     body["golden_all"] = raw_sql("golden", batches.get("golden", []), target, every_revision=True)
     body["case_all"] = raw_sql("case", batches.get("case", []), target, every_revision=True)
     body["kinds"] = KIND_ROWS
+    # A check with the runs it compared, as a person reads them (run_a,
+    # run_b), and its first run, which names its selection: from check_run,
+    # never split. A candidate with its targets, comma-joined for a person
+    # to read: from candidate_target.
+    body["check_stored"], body["candidate_stored"] = body["check"], body["candidate"]
     needs: dict[str, list[str]] = {}
 
     def part(name: str, template: str, reads: str, **words: str) -> None:
@@ -1887,6 +1903,8 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
         body[name] = template.format(**{r: "select * from " + CTE.format(r) for r in needs[name]},
                                      scored=SCORED, scored_a="a." + SCORED, **words)
 
+    part("check", CHECK_WITH_RUNS, "check_stored check_run")
+    part("candidate", CANDIDATE_WITH_TARGETS, "candidate_stored candidate_target")
     part("steps", STEPS, "step")
     part("kind_status", KIND_STATUS, "steps")
     part("steps_labelled", STEPS_LABELLED, "steps")
@@ -1899,8 +1917,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          kind_label=label("'measure_' || m.kind", KIND_LABEL), version_words=VERSION_WORDS,
          test_package=TEST_PACKAGE_WORDS,
          selection_label=label("coalesce(nullif(m.selection, ''), 'all')", SELECTION_LABEL),
-         reason_label=label("nullif(regexp_extract(m.selection_params, '\"reason\": \"([a-z_]+)\"', 1), '')",
-                            FALLBACK_LABEL))
+         reason_label=label("nullif(m.selection_reason, '')", FALLBACK_LABEL))
     part("measurement_totals", MEASUREMENT_TOTALS, "measurement_labelled answer timing", usable=USABLE_REPLAY)
     part("timing_detail", TIMING_DETAIL, "timing measurement_labelled")
     part("entity_needs", ENTITY_NEEDS, "answer case")
@@ -1921,7 +1938,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("quality_points", QUALITY_POINTS, "check_split check", low=low, high=high)
     all_low, all_high = wilson_sql("all_passed", "all_n")
     test_low, test_high = wilson_sql("test_passed", "test_n")
-    part("recently_asked", RECENTLY_ASKED, "check answer case_ask log_sample",
+    part("recently_asked", RECENTLY_ASKED, "check check_run answer case_ask log_sample",
          days=str(RECENT_DAYS), low=wilson_sql("passed", "n")[0], high=wilson_sql("passed", "n")[1],
          all_low=all_low, all_high=all_high, test_low=test_low, test_high=test_high)
     part("log_samples", LOG_SAMPLES, "log_sample case_ask")

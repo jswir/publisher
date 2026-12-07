@@ -70,6 +70,8 @@ Storage holds two kinds of rows:
     ended and what it cost.
   - Per replayed query: its text (4,000), its fastest repeat (with the
     slowest, its noise band) and how often the workload says it ran.
+  - Per diagnosed issue: its kind (`code`, one of eval-diagnose's codes, or
+    `OTHER`) and `issue_key`, which names the same gap in every run.
   - Per keep-rule round: what it decided, the statistic it decided on, and
     each question's role and tallies (`decision`, `decision_question`).
   - Per candidate: `R candidate`'s `--title` (200) and `--what` (2,000).

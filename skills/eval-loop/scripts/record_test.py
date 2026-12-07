@@ -190,7 +190,7 @@ class FakeEval:
             d = self.work / "runs" / flag("--run")
             with (d / "events.jsonl").open("a") as f:
                 f.write(json.dumps({"kind": "issue", "issue_id": "i1", "qids": ["q1", "q2"],
-                                    "primary_code": "model_gap", "owner": "model"}) + "\n")
+                                    "primary_code": "MISSING", "owner": "model"}) + "\n")
             return 0, ""
         return self.rc_for.get(words[0], 0), ""
 
@@ -466,7 +466,8 @@ class ImproveQualityTest(Base):
             self.R("measure", "--slice", s)
         self.R("check")
         (ck,) = self.rows("opt_check__")
-        self.assertEqual(ck["run_a"], f"q-{wf}-1a-half-a,q-{wf}-1a-half-b")
+        runs = sorted((r["side"], int(r["position"]), r["run_id"]) for r in self.rows("opt_check_run__"))
+        self.assertEqual([r[2] for r in runs if r[0] == "a"], [f"q-{wf}-1a-half-a", f"q-{wf}-1a-half-b"])
         self.assertEqual(ck["verdict"], "VALID")
         # A side's rate sums its slices.
         total = {r["side"]: r for r in self.rows("opt_check_split__") if r["split"] == "all"}
@@ -1082,7 +1083,7 @@ class StepsTest(Base):
         wf = self.state()["workflow"]
         self.R("exec", "--", "EVAL", "diagnose", "--set", str(self.set), "--run", f"q-{wf}-1a")
         issues = self.rows("opt_issue__")
-        self.assertEqual({(r["qid"], r["code"]) for r in issues}, {("q1", "model_gap"), ("q2", "model_gap")})
+        self.assertEqual({(r["qid"], r["code"]) for r in issues}, {("q1", "MISSING"), ("q2", "MISSING")})
         self.fake.rc_for["false"] = 2
         self.assertEqual(self.R("exec", "--", "false")[0], 2)
         ended = [r for r in self.rows("opt_step__") if r["event"] == "ended"]
@@ -1623,7 +1624,8 @@ class BatchedLoadTest(Base):
               f"{sorted(t.split('__')[0] for t in batched)}",
               file=sys.stderr)
         self.assertEqual(len(set(per_batch)), len(per_batch))
-        self.assertLessEqual(len(batched), len(per_batch) * 0.6)
+        # Each new table adds one load to every turn that writes it, so the share grows with the schema.
+        self.assertLessEqual(len(batched), len(per_batch) * 0.65)
         # Every row reached a loaded table, with its key, once.
         def keys(names, where):
             got = set()
@@ -1701,6 +1703,9 @@ class BatchedLoadTest(Base):
         q = {json.loads(l)["table"]: json.loads(l)["query"] for l in out.splitlines()}
         self.assertIn("step", q)
         self.assertIn("workflow_run_id = '261204070312_3fa9c1'", q["step"])
+        # Each query names a source the history model defines.
+        defined = set(re.findall(r"^source: ([a-z_]+) is", history_model.MALLOY, re.M))
+        self.assertEqual({t: v for t, v in record.RESUME_TABLES.items() if v not in defined}, {})
 
 class StepStatusTest(Base):
     def test_the_next_step_ends_the_one_left_open(self):
@@ -1806,7 +1811,8 @@ class AbandonTest(Base):
         self.R("measure")  # run a only
         self.assertEqual(self.R("check", "--abandon")[0], 0)
         (ck,) = self.rows("opt_check__")
-        self.assertEqual((ck["verdict"], ck["failed_test"], ck["check_n"], ck["run_b"]), ("INVALID", "abandoned", "1", ""))
+        self.assertEqual((ck["verdict"], ck["failed_test"], ck["check_n"]), ("INVALID", "abandoned", "1"))
+        self.assertEqual({r["side"] for r in self.rows("opt_check_run__")}, {"a"})
         self.assertIsNone(self.state()["pending"])
         # The next measure starts check 2 with run a.
         self.R("measure")
@@ -2450,6 +2456,8 @@ class NamesTest(unittest.TestCase):
         names += [record.table_name(t, f"{wf}_k99") for t in ("case", "golden", "case_ask", "review")]
         names += [record.table_name(t, f"{wf}_s99_r0a1b") for t in ("set_version", "set_member", "case", "golden")]
         names += [record.table_name(t, f"{cid}_d9_r0a1b") for t in ("decision", "decision_question")]
+        names += [record.table_name("candidate_target", cid)]
+        names += [record.table_name("check_run", record.check_batch(wf, 12, "confirm", 3, "unverified"))]
         names += [record.table_name(t, f"{record.slug(TARGET)}_seed_0123abcd") for t in ("case", "golden", "set_meta")]
         for n in names:
             self.assertLessEqual(len(n), 63, n)
@@ -2544,6 +2552,11 @@ class LatencyEffectTest(unittest.TestCase):
                     record.write(d, "candidate_run", f"{rid}_x", [{"candidate_id": cid, "run_id": rid,
                                                                    "workflow_run_id": wf, "target": "t",
                                                                    "role": role}])
+                elif rid.endswith("b"):
+                    record.write(d, "candidate_run", f"{rid}_x", [{"candidate_id": cid, "run_id": rid,
+                                                                   "workflow_run_id": wf, "target": "t",
+                                                                   "role": "beside_confirm",
+                                                                   "paired_with": rid[:-1]}])
         parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
                  for t in record.SCHEMA}
         body = history_model.sources(parts, "t")["candidate_status"]
@@ -2608,6 +2621,8 @@ class MeasurementLabelTest(unittest.TestCase):
                 ("l-4", "baseline", "", "", "0.2.4", "")]
         with contextlib.redirect_stdout(io.StringIO()):
             record.write(d, "workflow", wf, [{"workflow_run_id": wf, "target": "t", "origin": "local"}])
+            record.write(d, "candidate", cid, [{"candidate_id": cid, "workflow_run_id": wf, "target": "t",
+                                                "kind": "latency", "n": 1}])
             for rid, role, c, pkg, ver, pub in rows:
                 record.write(d, "measurement", rid, [{
                     "run_id": rid, "workflow_run_id": wf, "target": "t", "seq": 1, "kind": "latency", "role": role,
