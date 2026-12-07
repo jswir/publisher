@@ -292,9 +292,8 @@ DOMAIN_FROM = ("forecast", "replay")
 SIZE_METHODS = ("replay_count", "simulate_count", "eval_toml")
 ALL_ROWS = "all"  # source_size.grain of a count of every row
 BUILD_STATUSES = ("built", "failed", "building", "unknown")
-# A table's serve verdict (publisher_rest.serve_verdicts), or `expired`: a
-# freshness window with no refresh schedule stops serving after one window.
-SERVING_STATES = ("serves", "awaiting_build", "live", "expired")
+# A table's serve verdict (publisher_rest.serve_verdicts).
+SERVING_STATES = ("serves", "awaiting_build", "live")
 from set_store import CASE_STATES, GOLDEN_STATUSES, REVIEW_DECISIONS  # noqa: E402
 import costmodel  # noqa: E402
 import rules  # noqa: E402

@@ -87,7 +87,7 @@ told apart by `recorded_from`:
 | `status` | `built`, `failed`, `building` or `unknown` | |
 | `error` | why it failed, cut to 1,000 characters | it did not fail |
 | `refresh` | its refresh schedule, or `none` | not known |
-| `serving_state` | `serves`, `awaiting_build`, `live`, or `expired` (a `freshness.window` with no schedule stops serving after one window) | not known |
+| `serving_state` | `serves`, `awaiting_build` or `live` | not known |
 | `data_as_of` | the time its data is as of, as the server wrote it | not reported |
 
 A missing build time is null with status `unknown`, never 0 and never

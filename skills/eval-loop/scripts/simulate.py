@@ -910,42 +910,6 @@ def with_version(location: pathlib.Path) -> pathlib.Path:
     return copy
 
 
-def refresh_schedule(location: pathlib.Path) -> str | None:
-    """The package's refresh cron, `materialization.schedule` in its
-    publisher.json, or None when it declares none (or has no manifest)."""
-    try:
-        meta = json.loads((location / "publisher.json").read_text())
-    except (OSError, ValueError):
-        return None
-    mat = meta.get("materialization") if isinstance(meta, dict) else None
-    sched = mat.get("schedule") if isinstance(mat, dict) else None
-    return sched if isinstance(sched, str) and sched.strip() else None
-
-
-def unrefreshed_windows(tables: list[dict[str, Any]], obj: dict[str, Any]) -> list[str]:
-    """Why each table with a freshness window stops serving, when the
-    candidate was read (`obj["schedule_read"]`) and its package declares no
-    refresh schedule: nothing rebuilds the table, so it serves for one
-    window after its build and then is `not_serving: stale`. Its queries
-    then run live, or fail under `fallback=fail`. Under
-    `fallback=stale_ok` it keeps serving, so it is left out. The forecast is
-    of a steady day, so such an option is not feasible."""
-    if not obj.get("schedule_read") or obj.get("refresh_schedule"):
-        return []
-    out = []
-    for t in tables:
-        f = t.get("freshness") if isinstance(t.get("freshness"), dict) else {}
-        if not f.get("window") or f.get("fallback") == "stale_ok":
-            continue
-        after = "its queries fail" if f.get("fallback") == "fail" else "its queries run live"
-        out.append(f"{table_name(t)} declares freshness.window={f['window']} and the package declares no "
-                   f"refresh schedule, so nothing rebuilds it: it serves for {f['window']} after its "
-                   f"build, then stops (not_serving: stale) and {after}. Fix: a refresh that runs "
-                   f"within the window (a host's scheduled builds, or builds you run), or "
-                   f"materialization.schedule in publisher.json in place of the window")
-    return out
-
-
 # Dry-run warnings that say an annotation is an old form the server rewrote:
 # the server's word on it, beside the text check in rules.check_annotations.
 OLD_FORM_WARNINGS = ("storage-rewritten", "deprecated-preaggregate-annotation")
@@ -984,10 +948,6 @@ def dry_run_tables(base: str, environment: str, name: str, location: pathlib.Pat
                      measures=list(pre.get("measures") or []))
         else:
             t.update(kind="materialized", source=s.get("name"), grain=[], measures=[])
-        # The source's resolved freshness (source > file > package), for
-        # unrefreshed_windows.
-        if isinstance(s.get("freshness"), dict):
-            t["freshness"] = s["freshness"]
         tables.append(t)
     for name, why in (plan.get("refusedSources") or {}).items():
         said = (why.get("message") or why.get("reason") or json.dumps(why)) \
@@ -1459,7 +1419,6 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         why_not.append(f"{len(over)} quer{'y' if len(over) == 1 else 'ies'} still over "
                        f"max_query_ms: {', '.join(over[:5])}")
     why_not += stored_join_conflicts(serving, obj)
-    why_not += unrefreshed_windows(serving, obj)
     why_not += [f"a stored copy of {t['source']} is refused while this option stores {p_}, which "
                 f"{t['source']} extends, in a storage destination (upstream_table_unusable)"
                 for t, p_ in over_stored]
@@ -2457,13 +2416,7 @@ def assumptions(obj: dict[str, Any], tier: str) -> list[str]:
          else "no run is answered by the warehouse's result cache (set cache_hit_rate)"),
         ("tables refresh every " + (f"{stale if stale >= 24 else 24 / math.ceil(24 / stale):g} h "
                                     "to meet max_staleness_hours" if stale
-                                    else "hour (no max_staleness_hours set)")
-         + ("" if not obj.get("schedule_read") else
-            f"; the candidate's refresh schedule is {obj['refresh_schedule']}"
-            if obj.get("refresh_schedule") else
-            "; assumed: the candidate's publisher.json declares no materialization.schedule, so "
-            "only a host's or your own builds refresh its tables, and a table with a freshness "
-            "window and no refresh is marked not feasible")),
+                                    else "hour (no max_staleness_hours set)")),
         ("storage is priced from each table's size: a stored copy's source size, a counted "
          "table's rows times 8 bytes a column"
          if (obj.get("credible_usd_per_gb_month") or obj.get("usd_per_gb_month"))
@@ -2825,8 +2778,6 @@ def main(argv: list[str] | None = None) -> int:
         tables, errors, old_forms = dry_run_tables(
             cfg.model_publisher(), cfg.get("model", "environment"),
             f"{cfg.get('model', 'package')}-sim", a.candidate.resolve())
-        obj["schedule_read"] = True
-        obj["refresh_schedule"] = refresh_schedule(a.candidate.resolve())
     elif a.tables:
         tables = hand_tables(json.loads(a.tables.read_text()))
     else:

@@ -69,7 +69,9 @@ effect is measured after a person publishes.
       `malloy-materialization` skill's authoring rule says. A stored copy is
       `#(materialize)` on the source as it is written, with `storage=` where
       your host stores tables, and `freshness.window` for the cadence
-      (`"24h"`, or `"1h"`). Never add, split or restructure a source; if
+      (`"24h"`, or `"1h"`). `freshness.window` alone is refreshed by the
+      host's scheduler; a package-level `materialization.schedule` cannot
+      be combined with sources that declare freshness. Never add, split or restructure a source; if
       only a shape change would help, say so in the reply as a proposal for
       a person.
    5. **Dry run.** `R exec -- EVAL simulate --set <set> --from <baseline
