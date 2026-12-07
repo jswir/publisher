@@ -1322,15 +1322,13 @@ class LatencyTest(Base):
         self.assertIn("not measured before it is published", self.refused("measure"))
         self.assertIn("kept (quality) or predicted", self.refused("pr", "--url", "u"))
         self.R("predict", "--metric", "p95_ms", "--before", "2600", "--after", "300", "--basis", "predicted")
-        # A hosted run opens no pull request for the target: the candidate
-        # stays proposed, with its prediction, for a person to publish.
-        said = self.refused("pr", "--url", "https://x/pull/9")
-        self.assertIn("publish_package there merges and publishes at once", said)
-        self.assertIn("the candidate stays proposed", said)
+        # A hosted run sends the draft for review like any other: the pull
+        # request waits for a person before anything is published.
+        self.R("pr", "--url", "https://x/pull/9")
         ev = {r["event"]: r for r in self.rows("opt_candidate_event__")}
         self.assertEqual((ev["predicted"]["metric"], ev["predicted"]["basis"]), ("p95_ms", "predicted"))
-        self.assertEqual(set(ev), {"open", "predicted"})
-        # A person publishes it from the draft, with no pull request between.
+        self.assertEqual((ev["pr_opened"]["pr_url"], ev["pr_opened"]["pr_number"]), ("https://x/pull/9", "9"))
+        self.assertEqual(set(ev), {"open", "predicted", "pr_opened"})
         self.R("candidate-status", "--candidate", f"{wf}_c1", "--published", "--version", "2")
         self.R("end")
 

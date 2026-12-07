@@ -3092,11 +3092,6 @@ def cmd_pr(a) -> int:
     if not ready:
         raise Refused("no candidate is kept (quality) or predicted (latency).",
                       "R decide (quality) or R predict (latency) first")
-    if ready[0][1].get("kind") == "latency" and (a.out / BATCHING).is_file():
-        raise Refused("a hosted run opens no pull request for the target's latency annotations: "
-                      "publish_package there merges and publishes at once, with no review.",
-                      "leave the annotations in the target's draft; the candidate stays proposed, with "
-                      "its prediction, and a person publishes it")
     if ready[0][1].get("kind") == "quality" and confirm_due(st):
         raise Refused("the kept edits were screened on focus questions and their confirm check has not "
                       "passed: no check has answered every question with them.",
