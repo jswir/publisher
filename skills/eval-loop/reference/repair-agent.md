@@ -63,11 +63,21 @@ something to check, not a fact.
    - **Two keys.** Two questions' keys use different business logic for the
      same term. One is wrong: say which, and why, and repair that one. The
      model takes the right logic (a model finding).
-   - **The question.** It reads two fair ways, and nothing in the model
-     picks one. Reword it so it has one reading, with the reading the key
-     uses ("counting real users only"). Prefer a model fix that defines the
-     term when one would settle every question that uses it; reword as well,
-     so this question is fair now.
+   - **A question that reads two ways.** Never reword it. People ask
+     ambiguous questions, and an agent must handle them. The model settles
+     it in one of two ways, and both are model findings for the conductor
+     (step 5), never your edit:
+     - The model names a default ("unless asked otherwise, revenue means
+       net_revenue"). The key uses the default, and a right answer uses it
+       and says so.
+     - The model has several valid versions (gross, net and booked revenue)
+       and no default. A right answer gives each version, labelled, and asks
+       which was meant (`skill:malloy-analysis` step 1, `skill:eval-judge`
+       rule 13). The rubric marks each version `ACCEPT` or the key holds
+       them all; if it marks only one, repair the rubric.
+   - **The question is wrong.** It names a field, period or entity that does
+     not exist, or says something false about the data. Reword it so it asks
+     what its key answers. This is the only reason to change a question.
    - **Nothing.** The question, rubric, key and model agree, and the answers
      were wrong. Report it back: the answerer is at fault, and the improve
      loop owns it.
@@ -80,8 +90,9 @@ something to check, not a fact.
       each returned), `agreement: {"agree": true, "note": "..."}`,
       `derivedAt`, `truthPackage`. Then `R repair --qid <qid> --golden <file>
       [--record <file>] --reason "..."`.
-   2. For the wording: `R repair --qid <qid> --question "<new wording>"
-      --reason "..."`, with `--golden <file>` when the rubric changes too.
+   2. For a wrong question (never an ambiguous one): `R repair --qid <qid>
+      --question "<new wording>" --reason "..."`, with `--golden <file>`
+      when the rubric changes too.
    3. When you cannot settle it (the evidence does not pick a reading, a key
       cannot be derived twice, or `R` refuses a repair):
       `R repair --qid <qid> --hold --reason "..."`. The question is not scored
@@ -112,8 +123,10 @@ included, which is expected.
 5. **When a person lets an agent decide.** A person who reads a held question
    can ask an agent to decide it instead of deciding it themselves. Then you
    are started on that question with that request, and you choose: reword it
-   (`R repair --qid <qid> --question "..." --decide --reason "..."`) or retire
-   it (`R repair --qid <qid> --retire --decide --reason "..."`). `--decide` is
+   when it is wrong (`R repair --qid <qid> --question "..." --decide --reason
+   "..."`), or retire it (`R repair --qid <qid> --retire --decide --reason
+   "..."`). A question held only because it reads two ways is neither: report
+   the model finding, and leave it held until the model settles it. `--decide` is
    refused for a question that is not held, and records that the agent chose.
 
 **Reply to the conductor:** the question id; which parts you found wrong;

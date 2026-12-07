@@ -459,8 +459,9 @@ A question (`case.state`):
 - `retired`: kept and not measured, and not sampled from the logs again.
   `R review --retire` moves a question there and `R review --select` brings
   it back. A person decides both; you run the verb. A person may instead let
-  an agent decide a held question: the repair agent then retires or rewords
-  it with `R repair --decide`, which records that the agent chose.
+  an agent decide a held question: the repair agent then retires it, or
+  rewords it when it is wrong (never because it reads two ways), with
+  `R repair --decide`, which records that the agent chose.
 
 A golden (`golden.status`):
 
@@ -492,13 +493,14 @@ You are expected to clear blockers yourself, as a person would: look at the
 evidence, fix what you may, and carry on. Stop only when the table says to.
 Never clear a blocker by changing what is measured: you never edit a
 question, never retire one, and never read a key. The repair agent may
-reword a question, and a person (or an agent a person asks) retires one.
+reword a question that is wrong, never one that only reads two ways, and a
+person (or an agent a person asks) retires one.
 
 | Stuck on | How you know | What you do | Give up when |
 | --- | --- | --- | --- |
 | The judge doubts a key | `R check` lists a doubted golden; `R decide` says "held for repair" or HALT | Start the repair agent (`../reference/repair-agent.md`) with the question id, the check and runs it was in, and the verdicts `R` printed. It reads the judge's reason and the answers itself: you may not. A held question no longer stops the loop: carry on with the others. Turn each model finding it replies with into a candidate | the repair agent holds it for a person (`R end` then says "Incomplete: needs a person"): list it, with its evidence, in your reply |
-| A question passes on one run and fails on the next, with the model unchanged | `R check` lists it as a flip in the baseline | Try a model fix first (`improve-quality.md`, step 2.1): an unstable question usually has two fair readings, or a doc the data contradicts, and a doc that picks the default or corrects the line makes it stable. Start the repair agent when no model edit can decide which reading is meant. Not when diagnose names `agent-skill` as its owner: the answering agent's shared skill is at fault, which neither the repair agent nor a model edit fixes. List it in your reply with diagnose's evidence and confidence, and do not target it | as above; for `agent-skill`, never: report it |
-| A question fails on every candidate, whatever the edit | the same target is rejected twice, and diagnose's owner is not the model | Ask diagnose whether the question can be answered from the model at all. If the question reads two ways or the key may be wrong, start the repair agent | the repair agent holds it |
+| A question passes on one run and fails on the next, with the model unchanged | `R check` lists it as a flip in the baseline | Try a model fix first (`improve-quality.md`, step 2.1): an unstable question usually has two fair readings, or a doc the data contradicts, and a doc that picks the default or corrects the line makes it stable. A question that reads two ways stays as it is: the model names a default, or, with no default, a right answer gives each version labelled and asks which was meant. Start the repair agent when the key or rubric may be wrong, such as a rubric that accepts only one of the model's versions. Not when diagnose names `agent-skill` as its owner: the answering agent's shared skill is at fault, which neither the repair agent nor a model edit fixes. List it in your reply with diagnose's evidence and confidence, and do not target it | as above; for `agent-skill`, never: report it |
+| A question fails on every candidate, whatever the edit | the same target is rejected twice, and diagnose's owner is not the model | Ask diagnose whether the question can be answered from the model at all. If the key or rubric may be wrong, start the repair agent. If the question reads two ways, that is a model fix | the repair agent holds it |
 | The model does not define a term the answers depend on | diagnose writes an `UNDEFINED-TERM` issue from the judge's `model_gap`, whatever the verdict | A model fix: a candidate that defines the term (a dimension, a filter, or a doc that names the default). Once the model defines it, the question has one reading | never: it is ordinary improve work |
 | A model doc says something the data contradicts | diagnose quotes the doc line, and a query you run shows otherwise | This is a model fix: a candidate whose edit corrects the line | never: it is ordinary improve work |
 | A rule lives only in views, so a measure used on its own counts the wrong rows | the wrong answer used the measure directly; the view filters | A model fix: state the rule on the measure, or put it in the measure | never |

@@ -17,7 +17,7 @@ Restate what is being asked: which metric, which breakdown (group-by), which fil
 
 - **The model defines it** (a field, a filter, or a doc that names the default): use that definition and answer plainly. This is not ambiguous.
 - **The model does not define it:** pick a sensible definition, answer, and say both what you used and that the model does not define it ("I took summer as June to August; the model has no definition of summer"). Do not stall, and do not refuse.
-- **The model names competing versions, or its docs disagree with the data** (a doc that says a filter changes nothing when a count shows it does): answer each version, each labelled with what it counts. Naming the versions and then reporting only one is not resolving it.
+- **The model names competing versions, or its docs disagree with the data** (a doc that says a filter changes nothing when a count shows it does): answer each version, each labelled with what it counts, and ask which one was meant. Naming the versions and then reporting only one is not resolving it.
 - **Nothing in the model can compute any reading:** say what is missing, and give no number.
 
 Do the same whether or not anyone can reply: you may be talking to a person or running unattended, and you cannot always tell. This applies equally to a follow-up ("more granular", "break that down", "same thing but by week") that refines the SHAPE of an earlier answer and settles no metric nobody has chosen: if no previous turn established which metric, the ambiguity is still open however the question is worded.

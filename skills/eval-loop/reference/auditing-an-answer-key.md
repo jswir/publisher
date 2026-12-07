@@ -31,14 +31,16 @@ and handed the model a pass.
 So when the model or its docs pick a reading, the question is not ambiguous:
 it tests whether that reading gets followed, and it stays as it is.
 
-The one exception is a question with two fair readings that nothing in the
-model picks. The repair agent (`repair-agent.md`) may reword that one, with
-`R repair --question`, so it names the reading its key uses. That is a new
-revision of the case, its seal moves to the new wording with the old one
-recorded, and every earlier score of it is set aside. Prefer a model fix that
-defines the term as well, when one would settle every question that uses it.
-Anyone else holds an ambiguous question for a person (`R repair --hold`, or
-`BAD-QUESTION` per `skill:eval-diagnose`). Never edit the question by hand.
+A question with two fair readings that nothing in the model picks is not
+reworded either. People ask such questions, and the agent must handle them.
+The fix is in the model: a doc that names the default, or docs that say what
+each version counts. With no default, a right answer gives each version,
+labelled, and asks which was meant (`skill:eval-judge` rule 13), so the rubric
+accepts that answer. The repair agent (`repair-agent.md`) rewords a question
+only when it is wrong: it names something that does not exist, or says
+something false about the data. Anyone else holds a doubtful question for a
+person (`R repair --hold`, or `BAD-QUESTION` per `skill:eval-diagnose`). Never
+edit the question by hand.
 
 This is guarded, on any set imported through `skill:eval-import`. That skill
 stamps `questionSha` at conversion, and `verify_goldens.py` compares it against
