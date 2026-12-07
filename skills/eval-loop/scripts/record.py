@@ -285,6 +285,11 @@ BASES = ("exact", "predicted", "not_knowable")
 DRY_RUNS = ("serves", "no_table_serves", "not_checkable", "not_run")
 
 V = None  # any value
+BUILD_FROM = ("replay", "production", "forecast")
+BUILD_STATUSES = ("built", "failed", "building", "unknown")
+# A table's serve verdict (publisher_rest.serve_verdicts), or `expired`: a
+# freshness window with no refresh schedule stops serving after one window.
+SERVING_STATES = ("serves", "awaiting_build", "live", "expired")
 from set_store import CASE_STATES, GOLDEN_STATUSES, REVIEW_DECISIONS  # noqa: E402
 import rules  # noqa: E402
 # The tables that hold the eval set rather than a run's results.
@@ -572,6 +577,23 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("covered", "boolean", V), ("stored_table", "varchar", V), ("why_not", "varchar", V),
         # The bytes the warehouse reads for it with the option (0 when a table answers).
         ("bytes", "double", V)]),
+    # One table built: by a package when a replay read it (`replay`, from
+    # the newest materialization's manifest), by the host (`production`), or
+    # in a simulated option (`forecast`). Keyed by build, never by source:
+    # two tables of one source are two rows. A number the server did not
+    # report is null, and a build with no time is `unknown`, never `built`
+    # (reference/latency-data.md).
+    "build": (("build_id",), [
+        ("build_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("recorded_from", "varchar", BUILD_FROM), ("run_id", "varchar", V), ("candidate_id", "varchar", V),
+        ("simulation_id", "varchar", V), ("option", "varchar", V),
+        ("source", "varchar", V), ("kind", "varchar", V), ("grain", "varchar", V),
+        ("table_id", "varchar", V), ("physical_table", "varchar", V), ("storage_destination", "varchar", V),
+        ("started_at", "timestamp", V), ("ended_at", "timestamp", V),
+        ("build_ms", "double", V), ("rows", "bigint", V), ("scanned_bytes", "bigint", V),
+        ("stored_bytes", "bigint", V), ("status", "varchar", BUILD_STATUSES), ("error", "varchar", V),
+        ("refresh", "varchar", V), ("serving_state", "varchar", (*SERVING_STATES, "")),
+        ("data_as_of", "varchar", V)]),
     # A version of the set a quality run measured, by its hash
     # (measurement.set_sha): written the first time a workflow run measures
     # it, with a `set_member` row per question and the `case` and `golden`
@@ -657,7 +679,7 @@ from check_contamination import HISTORY_PACKAGE  # noqa: E402
 STORED_TEXT = {("answer", "final_query"): 4000, ("answer", "answer_text"): 2000,
                ("answer", "judge_reason"): 4000, ("timing", "query_text"): 4000,
                ("candidate", "title"): 200, ("candidate", "summary"): 2000, ("step", "label"): 120,
-               ("answer_override", "reason"): 500, ("timing", "error"): 1000}
+               ("answer_override", "reason"): 500, ("timing", "error"): 1000, ("build", "error"): 1000}
 CUT = " […]"
 
 
@@ -2051,9 +2073,39 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
                                    (raw.get(t.get("qid")) or {}).get("served_from")),
             "tags": ",".join((raw.get(t.get("qid")) or {}).get("tags") or []) or None}
             for t in ex.rows_timings(run, meta)])
+        write(a.out, "build", rid, build_rows(st, rid, cid, meta.get("materialization") or {}))
     if cid and (role in ("candidate", "confirm") or rerun):
         write(a.out, "candidate_run", f"{rid}_{role_code(link_role or role, cand)}", [{
             **base_row(st), "candidate_id": cid, "run_id": rid, "role": link_role or role}])
+    return out
+
+
+def build_rows(st: State, rid: str, cid: str, mat: dict) -> list[dict]:
+    """One `build` row per table the replayed package had built, from its
+    newest materialization (publisher_rest.materialization_state). A table
+    that reported no build time is `unknown`, never `built`."""
+    verdicts: dict[str, list[str]] = {}
+    for v in mat.get("serveVerdicts") or []:
+        verdicts.setdefault(str(v.get("source")), []).append(v.get("verdict"))
+    out, seen = [], set()
+    for b in mat.get("builds") or []:
+        name = b.get("table") or b.get("tableId") or b.get("source") or "table"
+        bid, n = f"{rid}:{name}", 2
+        while bid in seen:
+            bid, n = f"{rid}:{name}#{n}", n + 1
+        seen.add(bid)
+        said = verdicts.get(str(b.get("source"))) or []
+        out.append({
+            **base_row(st), "build_id": bid, "recorded_from": "replay", "run_id": rid,
+            "candidate_id": cid or None, "source": b.get("source"), "kind": b.get("origin"),
+            "table_id": b.get("tableId"), "physical_table": b.get("table"),
+            "storage_destination": b.get("storage"), "ended_at": b.get("builtAt"),
+            "build_ms": b.get("buildMs"), "rows": b.get("rows"), "scanned_bytes": b.get("scannedBytes"),
+            "status": "failed" if b.get("error") else "built" if b.get("buildMs") is not None else "unknown",
+            "error": clip("build", "error", b.get("error"), one_line=True),
+            # A verdict is per source: one only when the source has one table.
+            "serving_state": said[0] if len(said) == 1 and said[0] in SERVING_STATES else None,
+            "data_as_of": b.get("dataAsOf")})
     return out
 
 

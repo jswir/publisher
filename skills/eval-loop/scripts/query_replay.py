@@ -782,11 +782,12 @@ def build_summary(builds: list[dict[str, Any]] | None) -> dict[str, Any] | None:
     ms, no_ms = total("buildMs")
     by, no_by = total("scannedBytes")
     rows, _ = total("rows")
+    # One entry per table, never keyed by source: two tables of one source
+    # (two rollups at different grains) are two entries.
     return {"tables": len(builds), "build_ms": ms, "scanned_bytes": by, "rows": rows,
             "unreported": {"build_ms": no_ms, "scanned_bytes": no_by},
-            "by_source": {str(b["source"]): {"build_ms": b.get("buildMs"),
-                                             "scanned_bytes": b.get("scannedBytes"),
-                                             "rows": b.get("rows")} for b in builds}}
+            "each": [{"source": b.get("source"), "table": b.get("table"), "build_ms": b.get("buildMs"),
+                      "scanned_bytes": b.get("scannedBytes"), "rows": b.get("rows")} for b in builds]}
 
 
 def fmt_build(b: dict[str, Any] | None, before: dict[str, Any] | None = None) -> list[str]:

@@ -278,7 +278,8 @@ class BuildCosts(unittest.TestCase):
         got = publisher_rest.build_costs(manifest)
         self.assertEqual([b["source"] for b in got], ["a", "b", "bad"])  # sorted
         # A failed table is kept with its error: it cost a build and serves nothing.
-        self.assertEqual(got[2], {"source": "bad", "origin": "persist", "error": "boom"})
+        self.assertEqual(got[2], {"source": "bad", "origin": "persist", "table": None, "tableId": None,
+                                  "error": "boom"})
         self.assertEqual((got[0]["origin"], got[0]["buildMs"], got[0]["scannedBytes"]),
                          ("preaggregate", None, 2048))                  # null stays null
         self.assertEqual((got[1]["origin"], got[1]["rows"], got[1]["storage"]),
@@ -293,6 +294,16 @@ class BuildCosts(unittest.TestCase):
         self.assertEqual([v["source"] for v in got], ["r1", "r2"])
         self.assertEqual((got[0]["reason"], got[0]["fixes"]), ("served_copy", ["f"]))
         self.assertNotIn("reason", got[1])
+
+    def test_two_tables_of_one_source_are_two_rows_named_by_their_table(self):
+        manifest = {"entries": {
+            "r1@m": {"sourceName": "orders", "origin": "rollup", "physicalTableName": "s.orders_by_day",
+                     "materializedTableId": "t1", "rowCount": 30, "buildDurationMs": 50},
+            "r2@m": {"sourceName": "orders", "origin": "rollup", "physicalTableName": "s.orders_by_month",
+                     "materializedTableId": "t2", "rowCount": 1, "buildDurationMs": None}}}
+        got = publisher_rest.build_costs(manifest)
+        self.assertEqual([(b["source"], b["table"], b["tableId"], b["buildMs"]) for b in got],
+                         [("orders", "s.orders_by_day", "t1", 50), ("orders", "s.orders_by_month", "t2", None)])
 
     def test_no_manifest_is_no_builds(self):
         for m in (None, {}, {"entries": None}, "x"):

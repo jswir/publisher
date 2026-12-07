@@ -1326,6 +1326,31 @@ class LatencyTest(Base):
         self.assertEqual({k: rows["w1"][k] for k in ("served_from", "table_id", "engine", "tags")},
                          {"served_from": "none", "table_id": "", "engine": "warehouse", "tags": ""})
 
+    def test_a_replay_writes_one_build_row_per_table_and_an_unknown_time_stays_null(self):
+        self.fake.replay_meta = {"materialization": {
+            "builds": [{"source": "orders", "origin": "rollup", "table": "s.orders_by_day", "tableId": "t1",
+                        "rows": 30, "buildMs": 50, "scannedBytes": 4000, "builtAt": "2026-12-01T10:00:00Z"},
+                       {"source": "orders", "origin": "rollup", "table": "s.orders_by_month", "tableId": "t2",
+                        "rows": 1, "buildMs": None, "scannedBytes": None},
+                       {"source": "users", "origin": "persist", "error": "boom"}],
+            "serveVerdicts": [{"source": "users", "verdict": "awaiting_build"},
+                              {"source": "orders", "verdict": "serves"},
+                              {"source": "orders", "verdict": "live"}]}}
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        self.assertEqual(self.R("measure")[0], 0)
+        rows = {r["physical_table"] or r["source"]: r for r in self.rows("opt_build__")}
+        self.assertEqual(len(rows), 3)
+        day, month, users = rows["s.orders_by_day"], rows["s.orders_by_month"], rows["users"]
+        self.assertEqual((day["status"], day["build_ms"], day["rows"], day["recorded_from"]),
+                         ("built", "50", "30", "replay"))
+        # Not reported: null, and `unknown`, never 0 and never `built`.
+        self.assertEqual((month["status"], month["build_ms"], month["scanned_bytes"]), ("unknown", "", ""))
+        self.assertEqual((users["status"], users["error"], users["serving_state"]),
+                         ("failed", "boom", "awaiting_build"))
+        # Two tables of one source: a verdict per source names neither.
+        self.assertEqual((day["serving_state"], month["serving_state"]), ("", ""))
+        self.assertEqual(len({r["build_id"] for r in rows.values()}), 3)
+
     def test_served_from_is_a_set_and_never_writes_the_retired_name(self):
         self.assertEqual(record.served('["none", "database", "none"]'), "none,database")
         self.assertEqual(record.served(["storage", "none", "extract"]), "extract,none")
@@ -2508,7 +2533,7 @@ class NamesTest(unittest.TestCase):
                       for t in record.TASK_KIND for c in (True, False)]
             names.append(record.table_name("step", record.step_batch(wf, seq, "ended")))
         for lab in labels:
-            for t in ("answer", "timing", "issue"):
+            for t in ("answer", "timing", "issue", "build"):
                 names.append(record.table_name(t, lab))
             names.append(record.table_name("issue", f"{lab}_d"))
             for role, k in (("baseline", None), ("candidate", 3), ("confirm", 3), ("", None)):
@@ -3479,7 +3504,8 @@ class SchemaTest(unittest.TestCase):
         have = {(t, c) for t, (_, cols) in record.SCHEMA.items() if t not in record.SET_TABLES
                 for c, _, _ in cols if c in text and (t, c) != ("log_sample", "label")}
         # A person's reason for an override is free text too (its name is a code elsewhere).
-        self.assertEqual(have | {("answer_override", "reason"), ("timing", "error")}, set(record.STORED_TEXT))
+        self.assertEqual(have | {("answer_override", "reason"), ("timing", "error"), ("build", "error")},
+                         set(record.STORED_TEXT))
         # A judge's reason is stored whole: a long one is not cut at a few lines.
         self.assertEqual(record.clip("answer", "judge_reason", "x" * 999), "x" * 999)
         self.assertEqual(record.clip("answer", "judge_reason", "x" * 9999)[-len(record.CUT):], record.CUT)

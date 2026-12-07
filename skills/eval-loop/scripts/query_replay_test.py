@@ -680,10 +680,17 @@ class Replay(unittest.TestCase):
         self.assertEqual((b["tables"], b["build_ms"], b["scanned_bytes"], b["rows"]),
                          (2, 300, None, 11))
         self.assertEqual(b["unreported"], {"build_ms": 1, "scanned_bytes": 2})
+        self.assertEqual([(e["source"], e["build_ms"]) for e in b["each"]], [("orders", 300), ("items", None)])
         self.assertIn("build cost: 2 table(s), 300 ms to build (1 did not report a build time)", out)
         self.assertIn("(baseline: 1 table(s), 400 ms to build)", out)
         row = next(r for r in ri.set_runs(qr.config.load(self.set)) if r["run"] == "perf-2")
         self.assertEqual(row["build_ms"], 300)
+
+    def test_two_tables_of_one_source_are_two_entries(self):
+        b = qr.build_summary([{"source": "orders", "table": "s.by_day", "buildMs": 50, "rows": 30},
+                              {"source": "orders", "table": "s.by_month", "buildMs": None, "rows": 1}])
+        self.assertEqual([(e["table"], e["build_ms"]) for e in b["each"]], [("s.by_day", 50), ("s.by_month", None)])
+        self.assertEqual((b["build_ms"], b["unreported"]["build_ms"]), (50, 1))
 
     def test_a_package_with_no_built_table_has_no_build_cost(self):
         _, out, d = self.replay("perf-1")

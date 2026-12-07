@@ -328,7 +328,9 @@ def build_costs(manifest: Any) -> list[dict[str, Any]]:
     read, which is the recurring cost of keeping the source materialized).
     Each is null when the server did not report it: a reused table was not
     built again, and DuckDB reports no bytes. Null is not zero. The server
-    reports no size on disk, so rows is the only size here.
+    reports no size on disk, so rows is the only size here. Each row names
+    its table (`table`, the physicalTableName, and `tableId`): two tables
+    of one source are two rows.
     """
     entries = (manifest or {}).get("entries") if isinstance(manifest, dict) else None
     out = []
@@ -339,16 +341,21 @@ def build_costs(manifest: Any) -> list[dict[str, Any]]:
             # A table that failed to build costs a build and serves nothing:
             # kept, so a failed candidate is never read as free.
             out.append({"source": e.get("sourceName"), "origin": e.get("origin") or "persist",
+                        "table": e.get("physicalTableName"), "tableId": e.get("materializedTableId"),
                         "error": str(e.get("error"))[:300]})
             continue
         out.append({"source": e.get("sourceName"),
                     "origin": e.get("origin") or "persist",
+                    "table": e.get("physicalTableName"),
+                    "tableId": e.get("materializedTableId"),
                     "storage": e.get("storageDestinationName"),
                     "rows": e.get("rowCount"),
                     "buildMs": e.get("buildDurationMs"),
                     "scannedBytes": e.get("queryCostBytes"),
-                    "dataAsOf": e.get("dataAsOf")})
-    return sorted(out, key=lambda b: str(b["source"]))
+                    "dataAsOf": e.get("dataAsOf"),
+                    "builtAt": e.get("builtAt"),
+                    "mode": e.get("mode")})
+    return sorted(out, key=lambda b: (str(b["source"]), str(b.get("table"))))
 
 
 def get_json(base: str, path: str, timeout: int = 30) -> Any:

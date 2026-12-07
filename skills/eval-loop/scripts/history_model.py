@@ -1845,6 +1845,25 @@ source: option_rows is {db}.sql(\"\"\"{option_rows}\"\"\") extend {{
   }}
 }}
 
+// Each table a replayed package had built, one row per table (record.py's
+// `build`): what it cost to build, where it is stored and whether it serves.
+// A number the server did not report is null; a build with no time is
+// `unknown` (reference/latency-data.md).
+source: builds is {db}.sql(\"\"\"{build}\"\"\") extend {{
+  primary_key: build_id
+  measure:
+    build_count is count()
+    total_build_ms is build_ms.sum()
+    unreported_build_ms is count() {{ where: build_ms is null }}
+  // One replay's tables, filtered by run_id.
+  view: by_run is {{
+    select: build_id, recorded_from, `source`, kind, grain, physical_table, table_id, storage_destination,
+      ended_at, build_ms, `rows`, scanned_bytes, stored_bytes, status, error, refresh, serving_state, data_as_of
+    order_by: `source`, physical_table
+    limit: 2000
+  }}
+}}
+
 // What the app calls each run, measurement, question and candidate, in one answer.
 source: names is {db}.sql(\"\"\"{names}\"\"\") extend {{
   primary_key: name_key
