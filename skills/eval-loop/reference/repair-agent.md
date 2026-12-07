@@ -72,7 +72,7 @@ something to check, not a fact.
        and says so.
      - The model has several valid versions (gross, net and booked revenue)
        and no default. A right answer gives each version, labelled, and asks
-       which was meant (`skill:malloy-analysis` step 1, `skill:eval-judge`
+       which was meant (the answering skill's step 1, `skill:eval-judge`
        rule 13). The rubric marks each version `ACCEPT` or the key holds
        them all; if it marks only one, repair the rubric.
    - **The question is wrong.** It names a field, period or entity that does
