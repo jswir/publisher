@@ -321,8 +321,10 @@ A candidate is **kept** only if:
   unstable (it failed in one base run and passed in another): that is weaker
   evidence, and the test weighs it;
 - there is no regression. A dev or holdout question that passed in every base
-  run is a regression only if it fails 2 or more of its candidate attempts.
-  This is what "the holdout does not drop" means;
+  run is a regression only if it fails 2 or more of its candidate attempts
+  while the base, given as many tries, never failed it. One that fails on
+  both models is unstable, not a regression. This is what "the holdout does
+  not drop" means;
 - nothing but the model changed (same judge, answerer, turn limit);
 - no golden the judge doubted is involved, unless a candidate run matched
   it. A base run's match does not clear it, since an edit can change what a
@@ -337,7 +339,8 @@ screened on `focus`).
 
 When the evidence cannot decide yet, `R decide` answers **more runs needed**,
 and says what to rerun: the targets, when they never failed on the
-candidate but p > 0.05; a question that failed once on the candidate. Each
+candidate but p > 0.05; a question that passed every base try and failed
+with the candidate, on both models, until each side has had as many tries. Each
 round reruns those questions 3 times on each model it names, with
 `R measure --rerun`. Then `R decide` again. After 2 rounds it decides on what
 is there: targets that never failed but still lack the evidence make the

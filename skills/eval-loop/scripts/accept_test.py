@@ -112,7 +112,12 @@ class Rules(unittest.TestCase):
 
     def test_a_regression_needs_two_failures(self):
         bad = {"fix": "match", "keep": "no_match", "held": "match"}
-        r = self.check(run(self.runs / "a", bad), run(self.runs / "b", bad))
+        cands = [run(self.runs / "a", bad), run(self.runs / "b", bad)]
+        # Two candidate failures against one base try: the base is rerun first.
+        r = self.check(*cands)
+        self.assertEqual(r["decision"], "more_runs")
+        self.assertIn("keep", r["rerun"]["baseline"])
+        r = self.check(*cands, bases=self.more_bases(1))
         self.assertFalse(r["accepted"])
         self.assertEqual(r["decision"], "rejected")
         self.assertIn("keep (2 of 2 candidate attempts failed)", r["rules"]["no regression"]["detail"])
@@ -122,17 +127,25 @@ class Rules(unittest.TestCase):
             [run(self.runs / f"c{i}", self.GOOD) for i in (2, 3)]
         r = self.check(*cs, bases=self.more_bases())
         self.assertIsNone(r["rules"]["no regression"]["ok"])
-        self.assertEqual((r["decision"], r["rerun"]), ("more_runs", {"baseline": [], "candidate": ["keep"]}))
+        # Rerun on both models: one failure cannot tell a regression from an unstable question.
+        self.assertEqual((r["decision"], r["rerun"]), ("more_runs", {"baseline": ["keep"], "candidate": ["keep"]}))
         # With its reruns done (5 attempts, 1 failure) it is noise.
         cs += [run(self.runs / f"r{i}", self.GOOD) for i in (1, 2)]
-        r = self.check(*cs, bases=self.more_bases())
+        r = self.check(*cs, bases=self.more_bases(4))
         self.assertTrue(r["rules"]["no regression"]["ok"])
         self.assertEqual((r["decision"], r["noise"]), ("kept", ["keep (1 of 5)"]))
         # A second failure in the reruns makes it one.
         cs[-1] = run(self.runs / "r3", {**self.GOOD, "keep": "no_match"})
-        r = self.check(*cs, bases=self.more_bases())
+        r = self.check(*cs, bases=self.more_bases(4))
         self.assertEqual(r["decision"], "rejected")
         self.assertIn("keep (2 of 5", r["rules"]["no regression"]["detail"])
+
+    def test_a_question_that_fails_on_both_models_is_not_a_regression(self):
+        cs = [run(self.runs / f"c{i}", {**self.GOOD, "keep": "no_match" if i < 3 else "match"}) for i in (1, 2, 3)]
+        bases = self.more_bases(1) + [run(self.runs / "base9", {"fix": "no_match", "keep": "no_match", "held": "match"})]
+        r = self.check(*cs, bases=bases, targets=["fix"])
+        self.assertTrue(r["rules"]["no regression"]["ok"], r["rules"])
+        self.assertEqual(r["unstableOnBoth"], ["keep (passed 2 of 3 before, 1 of 3 with it)"])
 
     def test_a_holdout_case_regresses_too(self):
         r = self.check(*self.cands(2, held="no_match"), bases=self.more_bases())

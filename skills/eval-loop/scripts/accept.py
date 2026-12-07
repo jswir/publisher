@@ -22,8 +22,11 @@ run (`--run`, repeated) the other, and a case counts once per run that scored it
                  cases with no split) can be targets
   no regression  a case that passed in every baseline run and failed in a
                  candidate run is a regression only when it failed 2 or more of
-                 its candidate attempts. Failing once is noise, until the case
-                 has had REGRESSION_ATTEMPTS candidate attempts
+                 its candidate attempts and the baseline, given as many tries,
+                 never failed it. Until then it is rerun on BOTH models; one
+                 that fails on the baseline too is unstable on both, never a
+                 regression. Failing once is noise once the case has had
+                 REGRESSION_ATTEMPTS candidate attempts
   both splits    the candidates answered holdout cases as well as dev, when the
                  set has holdout
   one change     the runs differ from the baseline only in the model: same
@@ -328,32 +331,45 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
 
     # Regressions: a case that passed in every baseline run, failing on the
     # candidate twice. Once is noise until it has had its reruns.
-    regressions, noise, suspects = [], [], []
+    regressions, noise, suspects, suspect_base, unstable_both = [], [], [], [], []
     regressed: set[str] = set()
     for q in answered:
         if q in targets or q in set_aside or q in held:
             continue
-        seen = [v[q]["passed"] for v in Bs.values() if q in v]
-        if not seen or not all(x is True for x in seen):
-            continue
+        seen = [v[q]["passed"] for v in Bs.values() if q in v and v[q].get("verdict") is not None]
         f = sum(1 for C in runs.values() if q in C and C[q]["passed"] is False)
         n = sum(1 for C in runs.values() if q in C and C[q].get("verdict") is not None)
-        if f >= REGRESSION_FAILS:
+        if not seen or not all(x is True for x in seen):
+            # It failed on the base too: unstable on both, never a regression.
+            if seen and f and any(x is True for x in seen):
+                unstable_both.append(f"{q} (passed {sum(x is True for x in seen)} of {len(seen)} before, "
+                                     f"{n - f} of {n} with it)")
+            continue
+        # A regression fails 2 or more candidate tries while the base, given
+        # as many tries, never failed. Until both sides have had them, it is
+        # rerun on both: one failure cannot tell a regression from a question
+        # that is unstable on both models.
+        if f >= REGRESSION_FAILS and (len(seen) >= n or final):
             regressions.append(f"{q} ({f} of {n} candidate attempts failed)")
             regressed.add(q)
-        elif f == 1 and n < REGRESSION_ATTEMPTS and not final:
+        elif f and not final and (f >= REGRESSION_FAILS or n < REGRESSION_ATTEMPTS):
             suspects.append(q)
+            if len(seen) < max(n, REGRESSION_ATTEMPTS if f == 1 else n):
+                suspect_base.append(q)
         elif f == 1:
             noise.append(f"{q} (1 of {n})")
     if regressions:
         rules["no regression"] = {"ok": False, "detail": ", ".join(regressions)}
     elif suspects:
-        rules["no regression"] = {"ok": None, "detail": "more runs needed: failed once on the candidate, "
-                                  f"rerun until {REGRESSION_ATTEMPTS} attempts: {', '.join(suspects)}"}
+        rules["no regression"] = {"ok": None, "detail": "more runs needed: failed with the candidate, which "
+                                  "cannot yet tell a regression from a question unstable on both models; "
+                                  f"rerun on both: {', '.join(suspects)}"}
         rerun_cand += [q for q in suspects if q not in rerun_cand]
+        rerun_base += [q for q in suspect_base if q not in rerun_base]
     else:
         rules["no regression"] = {"ok": True, "detail": "none" + (
-            f" (failed once, noise: {', '.join(noise)})" if noise else "")}
+            f" (failed once, noise: {', '.join(noise)})" if noise else "") + (
+            f" (unstable on both, not a regression: {', '.join(unstable_both)})" if unstable_both else "")}
 
     has_holdout = "holdout" in split.values()
     splits = {split.get(q) for q in answered}
@@ -398,7 +414,7 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
             "candidates": [c.name for c in candidates],
             "aa": aa.name if aa else None, "unstable": sorted(unstable),
             "unstableTargets": unstable_targets, "namedTargets": named,
-            "noise": noise, "regressions": regressions,
+            "noise": noise, "regressions": regressions, "unstableOnBoth": unstable_both,
             "targetsFixed": fixed, "testCasesLeftOut": len(held_out),
             "replay": replay.name if replay else None, "targets": targets,
             "notDevTargets": not_dev,

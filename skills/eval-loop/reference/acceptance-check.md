@@ -57,7 +57,9 @@ failures against candidate failures gives p <= 0.05: at least 95% sure the
 candidate fails them less often (say it that way to a person). A target that failed in
 only one baseline run still counts: it is weaker evidence, and the test weighs
 it. A case that passed in every baseline run is a regression when it fails 2
-or more of its candidate attempts; failing once, it is rerun on the candidate.
+or more of its candidate attempts and the baseline, given as many tries, never
+failed it. Until both sides have had those tries it is rerun on both models;
+one that then fails on the baseline too is unstable, not a regression.
 When the evidence cannot decide yet, the check exits 4 and names what to rerun
 (`rerun` in the result). After the last allowed rerun, `--final` makes it
 decide: too few runs to show a fix is `inconclusive` (exit 5), which is not a
