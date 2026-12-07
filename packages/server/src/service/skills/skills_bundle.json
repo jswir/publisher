@@ -547,8 +547,8 @@
                "size": 10584
             },
             "templates/eval-run-package/eval_run.malloy.tmpl": {
-               "digest": "sha256:ed6ca2d55bb5eeb1a0c2f671c06c91e9b1c3d92cc66d436c651373e8bf1bb0df",
-               "size": 37971
+               "digest": "sha256:1f0c0aebd229ac8410b94631772b96d7800a30612fc97b1a1a9a1ffa4ea485ef",
+               "size": 38165
             },
             "templates/eval-run-package/public/app.js": {
                "digest": "sha256:3206db50331ea0670080ec0ab3f9e26ded56ef7c93f7bcd962c9ec1a786cb71c",

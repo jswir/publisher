@@ -365,5 +365,42 @@ class Register(unittest.TestCase):
         self.assertIsNotNone(got)
 
 
+class YesNoColumnsCompareAsStrings(unittest.TestCase):
+    """A yes/no column is cast before it is compared to 'true' or 'false'.
+
+    DuckDB reads a populated true/false CSV column as BOOLEAN and an empty one
+    as VARCHAR. Since Malloy 0.0.442 an uncast `submitted = 'true'` fails on
+    the BOOLEAN one with "Cannot compare a boolean to a string", which stopped
+    the run package registering (HTTP 424). `::string = 'true'` works on both."""
+
+    COMPARE = re.compile(r"([\w.:]+)\s*(?:=|!=|\?)\s*'(?:true|false)'")
+
+    def test_every_template_casts_before_comparing(self):
+        bad = []
+        for t in sorted((HERE.parent / "templates").rglob("*.malloy.tmpl")):
+            for n, line in enumerate(t.read_text().splitlines(), 1):
+                code = line.split("--", 1)[0]
+                for m in self.COMPARE.finditer(code):
+                    if not m.group(1).endswith("::string"):
+                        bad.append(f"{t.name}:{n}: {m.group(0)}")
+        self.assertEqual(bad, [])
+
+    # The run package reads its CSVs untyped, so each of these is BOOLEAN when
+    # populated and VARCHAR when empty. Used bare, `where: unmeasured` fails on
+    # the empty one ("Can't use type string"), which a run with no calls has.
+    YES_NO = ("submitted", "contaminated", "failed", "counts", "is_error", "unmeasured")
+
+    def test_the_run_package_never_reads_a_yes_no_column_bare(self):
+        bad = []
+        for n, line in enumerate(MALLOY.read_text().splitlines(), 1):
+            code = line.split("--", 1)[0]
+            if "where:" not in code:
+                continue
+            for col in self.YES_NO:
+                for m in re.finditer(rf"(?<![\w.]){col}\b(?!::string| is\b)", code):
+                    bad.append(f"{n}: {code.strip()}")
+        self.assertEqual(bad, [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -182,16 +182,15 @@ extend {
     #(doc) Number of attempts.
     attempt_count is count()
     #(doc) Attempts that produced a final query.
-    -- EVERY boolean column in this package is compared as a STRING, here and
-    -- below, and it is not a leftover from when the ledger wrote "true"/"false".
-    -- build_run_package's `flatten()` writes a bool as lowercase `true`/`false`,
-    -- and DuckDB then sniffs a populated column as BOOLEAN but a header-only one
-    -- as VARCHAR. Verified against the compiler: `= 'true'` compiles and
-    -- evaluates correctly under BOTH typings, while a bare `where: submitted`
-    -- fails as `non-boolean-filter` on the VARCHAR one -- which takes the whole
-    -- package down, not just this view, on the empty run that write_csv's
-    -- docstring exists to keep readable.
-    submitted_count is count() { where: submitted = 'true' }
+    -- EVERY yes/no column in this package is cast to a string and compared to
+    -- 'true', here and below. build_run_package's `flatten()` writes a bool as
+    -- lowercase `true`/`false`, and DuckDB then reads a populated column as
+    -- BOOLEAN but a header-only one as VARCHAR. A bare `where: submitted` fails
+    -- as `non-boolean-filter` on the VARCHAR one, and since Malloy 0.0.442 an
+    -- uncast `= 'true'` fails as "Cannot compare a boolean to a string" on the
+    -- BOOLEAN one. Either error takes the whole package down, not just
+    -- this view. `::string = 'true'` compiles and evaluates under both typings.
+    submitted_count is count() { where: submitted::string = 'true' }
     #(doc) Total get_context calls. The retrieval half of the effort cost.
     get_context_calls is sum(n_get_context::number)
     #(doc) Total execute_query calls.
@@ -203,8 +202,8 @@ extend {
     #(doc) Mean execute_query calls per attempt.
     avg_execute_per_attempt is avg(n_execute::number)
     #(doc) Attempts flagged contaminated. Any value above zero voids the run.
-    -- Compared as a STRING for the reason given on submitted_count above.
-    contaminated_count is count() { where: contaminated = 'true' }
+    -- Cast to a string for the reason given on submitted_count above.
+    contaminated_count is count() { where: contaminated::string = 'true' }
     #(doc) What the arm cost to run. Half of the product claim; correctness is the other half.
     total_cost_usd is sum(cost_usd::number)
     #(doc) Mean cost per attempt. Compare across arms only at equal case counts.
@@ -300,7 +299,7 @@ extend {
     complete_rate is complete_retrievals / scored_count
     #(doc) Scored failures. Every one of these carries a where_to_fix.
     -- String comparison for the reason given on submitted_count.
-    failure_count is count() { where: failed = 'true' }
+    failure_count is count() { where: failed::string = 'true' }
     #(doc) Failures where retrieval delivered everything and the answer is still wrong. The agent's
     #(doc) or the docs'; eval-diagnose decides, sufficiency first. Do not read this as a skills count.
     delivered_wrong_failures is count() { where: where_to_fix = 'delivered, wrong' }
@@ -373,15 +372,15 @@ extend {
     #(doc) Rows with a verdict, scorable or not. The only measure here that does NOT drop an excluded golden, so scored_count minus the others shows what left.
     scored_count is count()
     #(doc) Verdicts the acceptance check counts: decided ones only. near_match and needs_human are excluded, both being the judge declining to decide. A score whose golden is verified_wrong is excluded too -- see `counts`.
-    confident_count is count() { where: outcome ? 'pass' | 'fail'; where: counts = 'true' }
+    confident_count is count() { where: outcome ? 'pass' | 'fail'; where: counts::string = 'true' }
     #(doc) Attempts the judge accepted. A near_match is NOT a pass: it means defensibly different, and an arguable verdict must not move an acceptance check.
-    passed is count() { where: outcome = 'pass'; where: counts = 'true' }
+    passed is count() { where: outcome = 'pass'; where: counts::string = 'true' }
     #(doc) Attempts the judge rejected.
-    failed is count() { where: outcome = 'fail'; where: counts = 'true' }
+    failed is count() { where: outcome = 'fail'; where: counts::string = 'true' }
     #(doc) Defensibly different: neither a pass nor a fail. Watch this climb - it is the leading indicator of a rubric going vague.
-    near_matches is count() { where: verdict = 'near_match'; where: counts = 'true' }
+    near_matches is count() { where: verdict = 'near_match'; where: counts::string = 'true' }
     #(doc) Verdicts referred to a human because the judge was not confident.
-    needs_human is count() { where: verdict = 'needs_human'; where: counts = 'true' }
+    needs_human is count() { where: verdict = 'needs_human'; where: counts::string = 'true' }
     #(doc) Passes over DECIDED verdicts. The headline number; excludes near_match and needs_human by design.
     # percent
     pass_rate is passed / confident_count
@@ -432,7 +431,9 @@ extend {
     #(doc) get_context calls that returned nothing at all.
     empty_calls is count() { where: tool = 'get_context' and n_returned = 0 }
     #(doc) get_context calls with no recorded ranking (saved file gone, or errored).
-    unmeasured_calls is count() { where: tool = 'get_context' and unmeasured }
+    -- Cast for the reason given on submitted_count: bare, it fails to compile
+    -- on a run with no calls, where the column is read as VARCHAR.
+    unmeasured_calls is count() { where: tool = 'get_context' and unmeasured::string = 'true' }
 }
 
 #(doc) Failures grouped by shared root cause, largest first. The unit of work.
@@ -589,7 +590,7 @@ extend {
     #(doc) Number of steps.
     step_count is count()
     #(doc) Tool calls that errored.
-    error_count is count() { where: is_error = 'true' }
+    error_count is count() { where: is_error::string = 'true' }
 }
 
 #(doc) Each entity a case's golden answer depends on, and how it reached the
@@ -661,7 +662,7 @@ query: pass_by_coverage is scores -> {
 #(doc) These counts sum to the run's failure count: every failure is placed.
 query: failures_by_where_to_fix is retrieval -> {
   -- String comparison for the reason given on submitted_count.
-  where: failed = 'true'
+  where: failed::string = 'true'
   group_by: arm is runs.label, where_to_fix
   aggregate: attempts is count()
   order_by: attempts desc

@@ -364,7 +364,7 @@ class CountsTowardScore(unittest.TestCase):
                   "needs_human"):
             line = next(l for l in malloy.splitlines()
                         if l.strip().startswith(f"{m} is count()"))
-            self.assertIn("counts = 'true'", line, f"{m} does not exclude it")
+            self.assertIn("counts::string = 'true'", line, f"{m} does not exclude it")
         # Written as a string because flatten() serialises a bool that way.
         self.assertIn("public: counts", malloy)
 
