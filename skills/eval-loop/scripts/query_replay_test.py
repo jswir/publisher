@@ -187,6 +187,28 @@ class Timing(unittest.TestCase):
         self.assertEqual(row["cost_bytes_calls"], [1000] * 3)
         self.assertEqual(row["warmup_correlation_id"], "w")
 
+    def test_every_call_sent_is_logged_in_order_with_its_role_and_times(self):
+        # A cold replay whose first cache-buster fails ("is private") and
+        # whose second runs: five calls sent, one warm-up, three timed, and
+        # the failed one apart, so a reconcile can tie jobs to calls by time.
+        a = self.a()
+        a.cold = True
+        answers = iter([None, "HTTP 400: is private", None, None, None])
+        def one(*_a, **_k):
+            err = next(answers)
+            return {"rows": [{"n": 1}], "error": err, "executionTimeMs": 5, "servedFrom": None,
+                    "queryCostBytes": None, "roundTripMs": 9, "path": {"servedBy": {"kind": "live"}}}
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=one):
+            row = qr.time_one({"qid": "q", "query": "run: a -> b", "modelPath": "m"}, a, None)
+        log = row["call_log"]
+        self.assertEqual([(c["role"], c["error"]) for c in log],
+                         [("warmup", False), ("other", True), ("timed", False), ("timed", False),
+                          ("timed", False)])
+        for c in log:
+            self.assertRegex(c["start"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
+            self.assertLessEqual(c["start"], c["end"])
+        self.assertEqual([c["start"] for c in log], sorted(c["start"] for c in log))
+
     def test_the_warm_up_is_dropped_and_the_median_kept(self):
         times = iter([900, 10, 30, 20])
         calls = lambda *a, **k: {"rows": [{"n": 1}], "error": None, "executionTimeMs": next(times),
@@ -434,7 +456,12 @@ class SameData(unittest.TestCase):
                 {"qid": "q3", "source": "users", "modelPath": "u.malloy", "error": "HTTP 500"}]
         with unittest.mock.patch.object(qr.publisher_rest, "timed_query",
                                         return_value={"rows": [{"rows__": 42}], "error": None}) as tq:
-            self.assertEqual(qr.source_rows(a, rows, "1.0.0"), {"orders": 42})
+            calls: dict = {}
+            self.assertEqual(qr.source_rows(a, rows, "1.0.0", calls), {"orders": 42})
+        # Each count is a warehouse job: when it ran is kept, for a reconcile.
+        self.assertEqual((list(calls), calls["orders"]["modelPath"], calls["orders"]["error"]),
+                         (["orders"], "m.malloy", False))
+        self.assertLessEqual(calls["orders"]["start"], calls["orders"]["end"])
         self.assertEqual(tq.call_count, 1)
         self.assertEqual(tq.call_args.args[4], "run: orders -> { aggregate: rows__ is count() }")
         with unittest.mock.patch.object(qr.publisher_rest, "timed_query",

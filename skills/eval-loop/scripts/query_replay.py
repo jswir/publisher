@@ -80,6 +80,7 @@ from __future__ import annotations
 import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts this package read-only
 
 import argparse
+import datetime
 import hashlib
 import json
 import math
@@ -432,18 +433,30 @@ def shape(path: Any) -> dict[str, Any] | None:
 
 # --------------------------------------------------------------------------- timing
 
+def utc_now() -> str:
+    """Now, in UTC to the millisecond: a call's start or end in `call_log`."""
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
 def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> dict[str, Any]:
     """One query: a warm-up, then `a.repeats` timed calls."""
     cold = getattr(a, "cold", False) is True
 
     form: list[Callable[[str, str], str] | None] = [None]   # the cache-buster in use
+    # Every call sent, in order, with when it started and ended (UTC), so a
+    # reconcile can tie each warehouse job to its call by time when the job
+    # carries no label of ours (a host behind a proxy labels jobs itself).
+    made: list[dict[str, Any]] = []
 
     def call(i: int, bust: bool) -> dict[str, Any]:
         buster = form[0] if bust else None
         sent = q.get("sent") or q["query"]
         text = buster(sent, f"{q.get('qid') or 'q'}-{i}-{COLD_NONCE}") if buster else sent
-        got = timed_query(a.publisher, a.environment, a.package, q["modelPath"], text,
-                          timeout=a.timeout, givens=q.get("givens"), version=version)
+        start = utc_now()
+        got = dict(timed_query(a.publisher, a.environment, a.package, q["modelPath"], text,
+                               timeout=a.timeout, givens=q.get("givens"), version=version))
+        made.append({"start": start, "end": utc_now(), "role": "other", "error": bool(got.get("error"))})
+        got["_call"] = len(made) - 1
         if str(got.get("error") or "").startswith("HTTP 401"):
             # Every other call would answer 401 too: stop at the first.
             raise SystemExit(unauthorized(a.publisher))
@@ -499,6 +512,11 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
         if q.get(k):
             row[k] = q[k]
     row["count"] = q.get("count") or 1
+    # A call's role: the warm-up, a timed call, or `other` (a cache-buster
+    # or a cut-off form that did not run, and so was sent again).
+    for c in calls:
+        made[c["_call"]]["role"] = "timed" if c is not calls[0] else "warmup"
+    row["call_log"] = made
     if cold_note:
         row["cold"] = False
         row["cold_reason"] = cold_note
@@ -820,7 +838,7 @@ def fmt_build(b: dict[str, Any] | None, before: dict[str, Any] | None = None) ->
 # --------------------------------------------------------------------------- comparison
 
 def source_rows(a: argparse.Namespace, rows: list[dict[str, Any]],
-                version: str | None) -> dict[str, int | None]:
+                version: str | None, calls: dict[str, Any] | None = None) -> dict[str, int | None]:
     """How many rows each source the replay read holds, as this replay's
     queries saw it: one `count()` per source. A stored copy of a source
     answers it from its table, so the count is the data as of its build; a
@@ -834,13 +852,23 @@ def source_rows(a: argparse.Namespace, rows: list[dict[str, Any]],
             model_of.setdefault(src, r["modelPath"])
     out: dict[str, int | None] = {}
     for src, model in sorted(model_of.items()):
+        start = utc_now()
         got = publisher_rest.timed_query(a.publisher, a.environment, a.package, model,
-                                         f"run: {src} -> {{ aggregate: rows__ is count() }}",
-                                         timeout=a.timeout, version=version)
+                                         count_query(src), timeout=a.timeout, version=version)
+        if calls is not None:
+            # Each count is a warehouse job too: when it ran, so a reconcile
+            # can tell it from the replay's own queries.
+            calls[src] = {"start": start, "end": utc_now(), "modelPath": model,
+                          "error": bool(got.get("error"))}
         first = (got.get("rows") or [None])[0]
         n = first.get("rows__") if isinstance(first, dict) and not got.get("error") else None
         out[src] = int(n) if isinstance(n, (int, float)) else None
     return out
+
+
+def count_query(src: str) -> str:
+    """The query source_rows counts a source with."""
+    return f"run: {src} -> {{ aggregate: rows__ is count() }}"
 
 
 def data_moved(before: dict[str, Any] | None, after: dict[str, Any] | None) -> dict[str, list[int]]:
@@ -1176,7 +1204,8 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     summary["build"] = build_summary(mat.get("builds"))
     # What each source held when this replay read it: a later replay compares
     # answers only where both read the same data.
-    summary["source_rows"] = source_rows(a, rows, vid)
+    summary["source_rows_calls"] = {}
+    summary["source_rows"] = source_rows(a, rows, vid, summary["source_rows_calls"])
     if a.baseline:
         base_rows = ledger.read_jsonl(a.baseline / "results.jsonl")
         try:
