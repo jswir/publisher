@@ -1448,3 +1448,47 @@ class Collation(unittest.TestCase):
         # A live forecast has no collation to know.
         _, base = sim.score([q], [], self.OBJ, "baseline")
         self.assertIsNone(base[0]["collation"])
+
+
+class RefreshSchedule(unittest.TestCase):
+    """A table with a freshness window and no refresh schedule stops serving
+    after one window (the host reports not_serving: stale)."""
+
+    OBJ = {**OBJ, "max_staleness_hours": 24.0}
+    COPY = {"kind": "materialized", "source": "order_items", "name": "copy", "grain": [], "measures": [],
+            "tier": "dry-run", "rows": 1000, "freshness": {"window": "24h", "fallback": "live"}}
+
+    def test_a_window_with_no_schedule_makes_the_option_infeasible(self):
+        q = row("q", ["category"], ["total_sales"], 3000)
+        opt, _ = sim.score([q], [self.COPY], {**self.OBJ, "schedule_read": True, "refresh_schedule": None}, "o")
+        self.assertFalse(opt["feasible"])
+        self.assertIn("copy declares freshness.window=24h and the package declares no refresh schedule, "
+                      "so nothing rebuilds it: it serves for 24h after its build, then stops "
+                      "(not_serving: stale) and its queries run live", opt["why_not"])
+        # A schedule refreshes it; stale_ok keeps serving; an unread candidate says nothing.
+        for obj, table in (({**self.OBJ, "schedule_read": True, "refresh_schedule": "0 6 * * *"}, self.COPY),
+                           ({**self.OBJ, "schedule_read": True},
+                            {**self.COPY, "freshness": {"window": "24h", "fallback": "stale_ok"}}),
+                           (self.OBJ, self.COPY)):
+            opt, _ = sim.score([q], [table], obj, "o")
+            self.assertTrue(opt["feasible"], opt["why_not"])
+
+    def test_the_schedule_is_read_from_the_candidate_s_publisher_json(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        self.assertIsNone(sim.refresh_schedule(d))
+        (d / "publisher.json").write_text(json.dumps({"name": "p", "materialization": {"scope": "version"}}))
+        self.assertIsNone(sim.refresh_schedule(d))
+        (d / "publisher.json").write_text(json.dumps({"name": "p", "materialization":
+                                                      {"scope": "version", "schedule": "0 6 * * *"}}))
+        self.assertEqual(sim.refresh_schedule(d), "0 6 * * *")
+
+    def test_a_dry_run_keeps_each_table_s_resolved_freshness(self):
+        body = {"buildPlan": {"sources": {"t@f": {"name": "turns",
+                                                  "freshness": {"window": "24h", "fallback": "live"}}}},
+                "serveVerdicts": []}
+        resp = unittest.mock.MagicMock()
+        resp.__enter__.return_value.read.return_value = json.dumps(body).encode()
+        with unittest.mock.patch.object(sim.urllib.request, "urlopen", return_value=resp):
+            tables, _, _ = sim.dry_run_tables("http://h", "e", "p-sim", pathlib.Path("/c"))
+        self.assertEqual(tables[0]["freshness"], {"window": "24h", "fallback": "live"})
