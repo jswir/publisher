@@ -92,6 +92,7 @@ sys.path.insert(0, str(HERE))
 
 import config  # noqa: E402
 import costmodel  # noqa: E402
+import dry_run_bytes  # noqa: E402
 import rules  # noqa: E402
 import ledger  # noqa: E402
 
@@ -912,6 +913,14 @@ def table_bytes(t: dict[str, Any], obj: dict[str, Any]) -> float | None:
 WAREHOUSE, LAKE = "warehouse", "lake"
 
 
+def count_by(xs: Any) -> dict[str, int]:
+    """How many of each value, in sorted order."""
+    out: dict[str, int] = {}
+    for x in xs:
+        out[x] = out.get(x, 0) + 1
+    return dict(sorted(out.items()))
+
+
 def table_location(t: dict[str, Any], obj: dict[str, Any]) -> str:
     """Where one table lives, so it is priced there: `warehouse` (the source's
     own database, billed by the warehouse's price) or `lake` (the managed
@@ -983,14 +992,16 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                      else WAREHOUSE)
         else:
             where = table_location(hit, obj) if hit else WAREHOUSE
-        read_bytes = r.get("query_cost_bytes")
+        # What one live run scans: what it reported, else its dry run.
+        read_bytes, bytes_basis = dry_run_bytes.live_bytes(r)
         if where == LAKE:
             lake_read_ms += new * count
-            read_bytes = 0
+            read_bytes, bytes_basis = 0, None
         elif hit and not already:
             # A warehouse table's read scans at most the table: its size when
             # known, else unknown (never 0, which is a cache hit).
             read_bytes = table_bytes(hit, obj)
+            bytes_basis = None if read_bytes is None else "table size"
             live.append({"count": count, "ms": new, "bytes": read_bytes, "cache": 0.0})
         elif already:
             live.append({"count": count, "ms": new, "bytes": read_bytes, "cache": 0.0})
@@ -1001,7 +1012,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         low.append((lo, count))
         high.append((hi, count))
         preds.append({"option": label, "qid": r["qid"], "source": r.get("source"), "count": count,
-                      "bytes": read_bytes, "ran_on": where,
+                      "bytes": read_bytes, "bytes_basis": bytes_basis, "ran_on": where,
                       "cache_hit_rate": cache, "before_ms": round(was, 1),
                       "predicted_ms": round(new, 1), "low_ms": round(lo, 1), "high_ms": round(hi, 1),
                       "method": method, "covered": bool(hit or already),
@@ -1040,13 +1051,19 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         most = max((r["query_cost_bytes"] for r in on
                     if isinstance(r.get("query_cost_bytes"), (int, float))), default=None)
         full = (obj.get("source_bytes") or {}).get(t["source"]) if t["kind"] == "materialized" else None
-        measured = (obj.get("build_bytes") or {}).get(t.get("name") or t["source"])
-        if t.get("build_bytes") is not None:
-            measured = t["build_bytes"]
+        # Best first: what a real build read (a check measured it), a
+        # BigQuery dry run of the build's own query, the server's buildCost
+        # fact (the sizes of the tables it reads: an upper bound), the
+        # source's whole size, then the largest query on the source (too low).
+        tried = [((obj.get("build_bytes") or {}).get(t.get("name") or t["source"]), "measured"),
+                 (t.get("dry_run_build_bytes"), dry_run_bytes.DRY_RUN),
+                 (t.get("build_bytes"), "summary fact"), (full, "source_bytes"),
+                 (most, "largest query on the source")]
+        got, basis = next(((b, how) for b, how in tried if b is not None), (None, None))
         # A hand-written table (a model change's) says its own build cost: no
         # query on its source exists before the change.
         builds.append({"ms": t["build_ms"] if t.get("build_ms") is not None else ms,
-                       "bytes": measured if measured is not None else (full or most),
+                       "bytes": got, "bytes_basis": basis,
                        "table": table_name(t), "kind": t["kind"], "source": t["source"],
                        "grain": ",".join(t.get("grain") or []),
                        "location": table_location(t, obj)})
@@ -1140,6 +1157,11 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         "build_bytes": (None if any(b["bytes"] is None for b in builds)
                         else round(sum(b["bytes"] for b in builds))),
         "bytes_unreported": bytes_unreported,
+        # Where each byte count came from: `reported` by the query when it
+        # ran, a BigQuery `dry_run`, a table's size, or a guess for a build.
+        "bytes_basis": {
+            "queries": count_by(p["bytes_basis"] or "unknown" for p in preds if p["ran_on"] == WAREHOUSE),
+            "builds": count_by(b["bytes_basis"] or "unknown" for b in builds)},
         "build_usd_per_day": None if build_only is None else round(
             build_only + costmodel.credible_usd(obj, 0, lake_build_day, 0)[0], 4),
         "storage_usd_per_day": round(cr_storage + wh_storage, 4) if stored_bytes else None,
@@ -1195,8 +1217,11 @@ def tradeoff(option: dict[str, Any], serving: list[dict[str, Any]],
                      "method": ("calibrated build_factor" if obj.get("calibratedFrom")
                                 else "about the slowest live query on the source")},
         "build_ms_per_day": {"basis": "predicted", "method": "build time by refreshes a day"},
-        "build_bytes": ({"basis": "predicted", "method": "bytes the build reads, an upper bound",
-                         "band": [None, option["build_bytes"]]} if serving and upper
+        "build_bytes": ({"basis": "predicted", "method": "a BigQuery dry run of each build's query"}
+                        if serving and all(b.get("bytes_basis") == dry_run_bytes.DRY_RUN
+                                           for b in option["builds"])
+                        else {"basis": "predicted", "method": "bytes the build reads, an upper bound",
+                              "band": [None, option["build_bytes"]]} if serving and upper
                         else {"basis": "predicted", "method": "about the largest query on the source"}),
         "refreshes_per_day": {"basis": "predicted", "method": "from max_staleness_hours"},
         "staleness_hours": {"basis": "predicted", "method": "from max_staleness_hours"},
@@ -1763,6 +1788,7 @@ def report(sim: dict[str, Any]) -> str:
                      f"tableName), or dry-run the build SQL, and set source_bytes = {{ {src} = <bytes> }}")
     for t in sim.get("predicted_refusals") or []:
         lines.append(f"predicted refusal ({t['code']}): {t['why']}")
+    lines += dry_run_lines(sim.get("dry_run_bytes"))
     for src, b in (sim.get("gate_blocked") or {}).items():
         lines.append(f"{rules.STRING_GATE_SAYS}: {src} ({b['reason']} on {', '.join(map(str, b['qids'][:5]))}"
                      + (f"; the router said: {b['detail']}" if b.get("detail") else "") + "). "
@@ -1843,6 +1869,23 @@ def report(sim: dict[str, Any]) -> str:
             lines.append(f"\n{x['option']}: {x['how_found']}")
     lines += ["", "assumptions:"] + [f"  - {a}" for a in sim["assumptions"]]
     return "\n".join(lines)
+
+
+def dry_run_lines(d: dict[str, Any] | None) -> list[str]:
+    """What the BigQuery dry runs said, for the report."""
+    if not d:
+        return []
+    if d.get("skipped"):
+        return [f"dry run: skipped: {d['skipped']}. Bytes a query did not report stay unknown"]
+    out = [f"dry run (BigQuery, project {d['project']}): {d['queries']} queries and {d['builds']} builds "
+           f"sized; a query that reported its bytes when it ran keeps that number"]
+    c = d.get("cross_check")
+    if c:
+        out.append(f"dry run against reported bytes, over {c['queries']} queries: the dry run reads "
+                   f"{c['median_ratio']:g} times what they reported (median; {c['min_ratio']:g} to "
+                   f"{c['max_ratio']:g})")
+    out += [f"dry run failed: {f}" for f in d.get("failed") or []][:10]
+    return out
 
 
 def per_query(sim: dict[str, Any], option: str) -> list[str]:
@@ -2077,6 +2120,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--count-rows", action="store_true",
                     help="count each candidate's rows with one query on the live source (not free: "
                          "each scans about what its build would)")
+    ap.add_argument("--dry-run-bytes", action="store_true",
+                    help="ask BigQuery, by a dry run (free; reads nothing), what each workload query "
+                         "and each table's build would scan. Needs direct BigQuery access: skips, "
+                         "and says why, through a proxy")
+    ap.add_argument("--bq-project",
+                    help="with --dry-run-bytes: the project to bill dry runs to, when the "
+                         "connection names none")
     ap.add_argument("--answers", action="store_true",
                     help="also propose a stored answer table per query (a model change: each query "
                          "is rewritten to read its own table)")
@@ -2196,6 +2246,12 @@ def main(argv: list[str] | None = None) -> int:
             obj.setdefault("measured", {}).setdefault(qid, []).append(got)
     if replays:
         print(f"measured reads from: {', '.join(replays)}", file=sys.stderr)
+    dry = None
+    if a.dry_run_bytes:
+        dry = dry_run_bytes.annotate(cfg.model_publisher(), cfg.get("model", "environment"),
+                                     cfg.get("model", "package"), rows, tables, a.bq_project)
+        if dry.get("skipped"):
+            print(f"note: no dry run: {dry['skipped']}", file=sys.stderr)
     if a.count_rows:
         for e in count_rows(cfg, rows, tables, sims / "row-counts.json", obj):
             print(f"  ! could not count {e}", file=sys.stderr)
@@ -2220,6 +2276,8 @@ def main(argv: list[str] | None = None) -> int:
            "tier": tier, "objective": obj, "assumptions": assumptions(obj, tier),
            "packageErrors": errors, "options": opts, "predictions": preds,
            "gate_blocked": blocked,
+           # What BigQuery's dry runs said, or why none ran (--dry-run-bytes).
+           "dry_run_bytes": dry,
            "predicted_refusals": [p_ for t in tables for p_ in t.get("predicted_refusals") or []],
            # Stored copies whose build bytes are a guess: [performance]
            # source_bytes does not size their source.

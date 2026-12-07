@@ -41,3 +41,29 @@ table-served query would have cost live, from the same query's live runs or
 its source's. Saved is that live cost, less what serving cost, less the
 warehouse cost of the builds and the cost of storing the tables
 (`credible_usd_per_gb_month`). `simulate` prices an option the same way.
+
+## Bytes before a query runs: a dry run
+
+A query that ran reports the bytes it scanned (`queryCostBytes`). One that
+did not report them, or a build that has not run, has no number. A null is
+unknown, never 0: an older host behind a proxy reports none.
+
+`simulate --dry-run-bytes` asks BigQuery instead. For each workload query and
+each candidate table's build, Publisher compiles the Malloy to SQL (nothing
+runs) and `bq query --dry_run` returns the bytes it would scan. A dry run
+reads no data and is free.
+
+- Each number keeps where it came from (`bytes_basis` on each prediction and
+  build): `reported` when the query ran, `dry_run`, a table's size, or a
+  guess for a build. A reported number always wins; a dry run fills only an
+  unknown one.
+- A build's bytes, best first: a real build's (a check measured it), the dry
+  run of its own query, the server's `buildCost` fact, `source_bytes`, the
+  largest query on the source. A dry run of the build's query reads only the
+  columns it selects, so it is the best number before a build.
+- Where a query has both, the report compares them: the dry run's bytes over
+  the reported bytes, as a median and a range.
+- It needs direct BigQuery access: a `bigquery` connection on the
+  environment, a project to bill the dry run to (the connection's, or
+  `--bq-project`), and the `bq` command. Through a proxy it skips, and the
+  report says why. Then unknown bytes stay unknown.
