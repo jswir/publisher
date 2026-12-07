@@ -670,10 +670,8 @@ class RerunTest(Base):
         self.R("decide")
         for _ in range(4):
             self.R("measure", "--rerun")
-        names = self.tmp / "tables.txt"
-        names.write_text("\n".join(self.tables()))
         (self.out / "state.json").unlink()
-        self.R("begin", "--resume", wf, "--tables", str(names), "--target", TARGET)
+        self.R("begin", "--resume", wf, "--rows", str(self.out), "--target", TARGET)
         c = self.state()["candidates"]["1"]
         self.assertEqual(c["rounds"], 1)
         self.assertEqual(sorted(c["reruns"]["candidate"]), [f"q-{wf}-c1r1c{i}" for i in (1, 2, 3)])
@@ -938,11 +936,9 @@ class SelectionTest(SelectionBase):
         members = self.state()["pending"]["members"]
         stored = self.tmp / "stored"
         shutil.copytree(self.out, stored)
-        names = self.tmp / "tables.txt"
-        names.write_text("\n".join(self.tables()) + "\n")
         shutil.rmtree(self.work / "runs" / f"q-{wf}-2a-f")
         shutil.rmtree(self.out)
-        self.R("begin", "--resume", wf, "--tables", str(names), "--target", TARGET, "--rows", str(stored))
+        self.R("begin", "--resume", wf, "--target", TARGET, "--rows", str(stored))
         p = self.state()["pending"]
         self.assertEqual((p["selection"], p["members"]), ("focus", members))
         self.assertEqual(self.state()["candidates"]["1"]["targets"], ["s00", "s01", "s02"])  # from the stored rows
@@ -955,10 +951,8 @@ class SelectionTest(SelectionBase):
 
     def test_resume_knows_a_kept_focus_edit_needs_its_confirm_check(self):
         wf = self.kept_on_focus()
-        names = self.tmp / "tables.txt"
-        names.write_text("\n".join(self.tables()) + "\n")
         (self.out / "state.json").unlink()
-        self.R("begin", "--resume", wf, "--tables", str(names), "--target", TARGET)
+        self.R("begin", "--resume", wf, "--rows", str(self.out), "--target", TARGET)
         st = self.state()
         self.assertEqual((st["origin"]["check"], st["focus_used"], st["candidates"]["1"]["selection"]), (1, True, "focus"))
         self.assertIn("confirm check", self.refused("pr", "--url", "https://x/pull/9"))
@@ -1175,12 +1169,11 @@ class StepsTest(Base):
         self.R("sample-logs", "pick", "--rows", str(rows), "--logs", str(logs), "--until", "2026-12-01")
         self.R("sample-logs", "keys", "--logs", str(logs))
         before = self.state()
-        names = self.tmp / "tables.txt"
-        names.write_text("\n".join(self.tables()) + "\n")
         (self.out / "state.json").unlink()
-        self.R("begin", "--resume", before["workflow"], "--tables", str(names), "--target", TARGET)
+        self.R("begin", "--resume", before["workflow"], "--rows", str(self.out), "--target", TARGET)
         after = self.state()
-        self.assertEqual((after["sample_id"], after["set_rows_n"]), (before["sample_id"], 1))
+        self.assertEqual(after["sample_id"], before["sample_id"])
+        self.assertTrue(after["tag"])  # the next set batch is named apart from the stored ones
 
     def test_sample_logs_keys_use_the_sets_mcp_url(self):
         # On a laptop the model's MCP is not the box's 4040: a key deriver
@@ -1642,8 +1635,8 @@ class BatchedLoadTest(Base):
         with (pathlib.Path(wfl["dir"]) / wfl["filename"]).open() as h:
             (row,) = list(csv.DictReader(h))
         self.assertEqual((row["origin"], row["batch"]), ("local", "w_again"))
-        # measurement is read by name on resume: still one table per batch.
-        self.assertIn(f"opt_measurement__q_{wf}_1a_n", [l["table"] for l in lines])
+        # Every table's batches are merged, measurement's too.
+        self.assertIn(f"opt_measurement__{wf}_l001", [l["table"] for l in lines])
         # A load that did not complete is printed again until confirmed.
         tables = [l["table"] for l in lines]
         self.assertEqual([json.loads(l)["table"] for l in self.R("flush")[1].splitlines()], tables)
@@ -1652,7 +1645,9 @@ class BatchedLoadTest(Base):
         self.R("flush", "--loaded", tables[0])
         self.assertEqual(self.R("flush")[1], "")
 
-    def test_resume_reads_the_step_state_from_a_flushed_step_table(self):
+    def test_resume_reads_the_state_from_the_flushed_rows(self):
+        """A hosted run's rows reach storage merged, one table per flush: the
+        rows, not the tables' names, are what resume reads."""
         self.R("begin", "--task", "improve-quality", "--target", TARGET, "--origin", "hosted")
         self.R("measure"), self.R("measure"), self.R("check")
         self.R("candidate", "--targets", "q1", "--title", "t")
@@ -1660,22 +1655,36 @@ class BatchedLoadTest(Base):
         _, out = self.R("flush")
         before = self.state()
         loaded = [json.loads(l)["table"] for l in out.splitlines()]
-        self.assertTrue(any(re.fullmatch(rf"opt_step__{before['workflow']}_l001_s\d+_iq_o1", t) for t in loaded),
-                        loaded)
-        names = self.tmp / "tables.txt"
-        names.write_text("\n".join(loaded) + "\n")
+        self.assertIn(f"opt_step__{before['workflow']}_l001", loaded)
+        stored = self.tmp / "stored"
+        shutil.copytree(self.out / "load", stored)
         shutil.rmtree(self.out)
-        self.R("begin", "--resume", before["workflow"], "--tables", str(names), "--target", TARGET,
+        self.R("begin", "--resume", before["workflow"], "--rows", str(stored), "--target", TARGET,
                "--origin", "hosted")
         after = self.state()
-        for k in ("seq", "step", "last_task", "baseline_check", "flush_n"):
+        for k in ("seq", "step", "last_task", "baseline_check"):
             self.assertEqual(after.get(k), before.get(k), k)
         self.assertEqual(after["candidates"]["1"]["last"], "open")
         self.assertEqual(after["pending"]["n"], 2)
         self.R("measure")
         _, out = self.R("flush")
-        self.assertTrue(any("_l002_" in json.loads(l)["table"] for l in out.splitlines()))
+        # A resumed run's batch names carry its own tag: none is a name the
+        # earlier machine loaded.
+        names = [json.loads(l)["table"] for l in out.splitlines()]
+        self.assertTrue(names and all(f"_l001_r{after['tag']}" in n for n in names), names)
 
+    def test_a_resume_with_no_rows_of_the_run_refuses(self):
+        """Starting over would write over the run's own rows."""
+        empty = self.tmp / "empty"
+        empty.mkdir()
+        self.assertIn("no stored row of workflow run", self.refused("begin", "--resume", "261204070312_3fa9c1",
+                                                                     "--rows", str(empty), "--target", TARGET))
+
+    def test_print_queries_names_each_table(self):
+        _, out = self.R("begin", "--resume", "261204070312_3fa9c1", "--print-queries")
+        q = {json.loads(l)["table"]: json.loads(l)["query"] for l in out.splitlines()}
+        self.assertIn("step", q)
+        self.assertIn("workflow_run_id = '261204070312_3fa9c1'", q["step"])
 
 class StepStatusTest(Base):
     def test_the_next_step_ends_the_one_left_open(self):
@@ -1695,15 +1704,13 @@ class StepStatusTest(Base):
 
 
 class ResumeTest(Base):
-    def test_resume_from_names_only(self):
+    def test_resume_from_the_runs_rows(self):
         self.baseline()
         self.R("candidate", "--targets", "q1", "--title", "t")
         self.R("measure")  # candidate run a: a half-measured check
         before = self.state()
-        names = self.tmp / "tables.txt"
-        names.write_text("\n".join(self.tables()) + "\nunrelated_table\n")
         (self.out / "state.json").unlink()
-        self.R("begin", "--resume", before["workflow"], "--tables", str(names), "--target", TARGET)
+        self.R("begin", "--resume", before["workflow"], "--rows", str(self.out), "--target", TARGET)
         after = self.state()
         self.assertEqual(after["seq"], before["seq"])
         self.assertEqual(after["step"], before["step"])
@@ -1714,8 +1721,8 @@ class ResumeTest(Base):
         # Run b, the check and the decision go on from rebuilt state.
         self.R("measure")
         self.R("check")
-        self.assertIn("targets are not known", self.refused("decide"))
-        self.R("decide", "--targets", "q1")
+        self.assertEqual(self.state()["candidates"]["1"]["targets"], ["q1"])  # a column, not a name
+        self.R("decide")
         self.assertEqual(self.state()["candidates"]["1"]["last"], "kept")
 
     def test_a_run_that_is_gone_refuses_with_fix(self):
@@ -1739,11 +1746,9 @@ class ResumeTest(Base):
         self.R("measure")
         stored = self.tmp / "stored"
         shutil.copytree(self.out, stored)
-        names = self.tmp / "tables.txt"
-        names.write_text("\n".join(self.tables()) + "\n")
         shutil.rmtree(self.work / "runs" / f"q-{wf}-1a")
         shutil.rmtree(self.out)
-        self.R("begin", "--resume", wf, "--tables", str(names), "--target", TARGET, "--rows", str(stored))
+        self.R("begin", "--resume", wf, "--target", TARGET, "--rows", str(stored))
         self.R("measure")
         self.assertEqual(self.R("check")[0], 0)
         (ck,) = [r for r in self.rows("opt_check__")]
@@ -1756,11 +1761,9 @@ class ResumeTest(Base):
         self.R("measure")
         stored = self.tmp / "stored"
         shutil.copytree(self.out, stored)
-        names = self.tmp / "tables.txt"
-        names.write_text("\n".join(self.tables()) + "\n")
         shutil.rmtree(self.work / "runs" / f"q-{wf}-1a")
         shutil.rmtree(self.out)
-        self.R("begin", "--resume", wf, "--tables", str(names), "--target", TARGET, "--rows", str(stored))
+        self.R("begin", "--resume", wf, "--target", TARGET, "--rows", str(stored))
         self.R("measure")
         self.R("check")
         (ck,) = self.rows("opt_check__")
@@ -1771,12 +1774,12 @@ class ResumeTest(Base):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         wf = self.state()["workflow"]
         self.R("measure")
-        names = self.tmp / "tables.txt"
-        names.write_text("\n".join(self.tables()) + "\n")
         shutil.rmtree(self.work / "runs" / f"q-{wf}-1a")
-        empty = self.tmp / "empty"
-        empty.mkdir()
-        self.R("begin", "--resume", wf, "--tables", str(names), "--target", TARGET, "--rows", str(empty))
+        stored = self.tmp / "stored"
+        shutil.copytree(self.out, stored)
+        for f in stored.glob("opt_answer__*.csv"):
+            f.unlink()  # the run's answers never reached storage
+        self.R("begin", "--resume", wf, "--target", TARGET, "--rows", str(stored))
         self.R("measure")
         self.assertIn("R check --abandon", self.refused("check"))
 
@@ -1797,10 +1800,8 @@ class AbandonTest(Base):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         wf = self.state()["workflow"]
         self.R("measure")
-        names = self.tmp / "tables.txt"
-        names.write_text("\n".join(self.tables()) + "\n")
         shutil.rmtree(self.work / "runs" / f"q-{wf}-1a")
-        self.R("begin", "--resume", wf, "--tables", str(names), "--target", TARGET)
+        self.R("begin", "--resume", wf, "--rows", str(self.out), "--target", TARGET)
         self.assertEqual(self.R("check", "--abandon")[0], 0)
         self.assertEqual(self.rows("opt_check__")[-1]["failed_test"], "abandoned")
 
@@ -2079,6 +2080,20 @@ class RepairTest(Base):
         self.assertIn("Incomplete: needs a person: a", self.err)
         ended = [r for r in self.rows("opt_step__") if r["event"] == "ended"]
         self.assertEqual(ended[-1]["reason"], "needs_person")
+
+    def test_after_a_resume_a_hold_still_is_not_a_repair(self):
+        """Resume read repairs from batch names, where a hold and a repair
+        looked alike, so a hold counted toward the limit. It reads the key
+        rows' status now."""
+        self.R("repair", "--qid", "a", "--hold", "--reason", self.REASON)
+        g2 = {"kind": "scalar", "value": {"n": 1}, "rubric": "new"}
+        self.R(*self.repair("b", g2))
+        wf = self.state()["workflow"]
+        (self.out / "state.json").unlink()
+        self.R("begin", "--resume", wf, "--rows", str(self.out), "--target", TARGET)
+        st = self.state()
+        self.assertEqual((st["repaired"], st["held"]), (["b"], ["a"]))
+        self.assertEqual(self.R(*self.repair("c", g2))[0], 0)  # the second repair of two
 
     def test_only_a_held_question_is_decided_by_an_agent(self):
         self.assertIn("not held for a person",

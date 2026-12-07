@@ -100,12 +100,21 @@ the only model package served to an answerer: `R measure` refuses otherwise.
 Your notes on a candidate (why it was rejected, what you learned) go in
 `<out>/notes/`, and into the pull request.
 
-A check whose run folders are on a machine that is gone is compared from the
-stored answer rows (`R begin --resume ... --rows`). Resume also rebuilds
-each check's selection: a run's name marks a focus run or a confirm check,
-and the questions run a answered come back from its folder or its stored
-answer rows, so run b answers the same ones. One that cannot be finished is
-dropped with `R check --abandon`.
+**Going on from another machine.** `R begin --resume <W> --rows <folder>`
+rebuilds the run's state from its own stored rows: its steps, checks,
+measurements, candidates and their events, and the keys it repaired or held.
+The folder is R's out folder, a local store's rows folder, or one
+`<table>.jsonl` per table that you save from `<target>-opt`'s history model:
+`R begin --resume <W> --print-queries` prints the query for each. A resume
+that finds no row of the run refuses, rather than start over and write over
+them. A resumed run's batch names carry a tag of their own, so none repeats a
+name an earlier machine loaded.
+
+A check whose run folders are gone is compared from the stored answer rows in
+that folder. Resume also rebuilds each check's selection from its measurement
+rows (a focus run, a confirm check), and the questions run a answered come back
+from its folder or its stored answer rows, so run b answers the same ones. One
+that cannot be finished is dropped with `R check --abandon`.
 
 `python3 record.py --help` lists every verb and flag.
 

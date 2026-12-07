@@ -640,18 +640,14 @@ def table_name(table: str, batch: str) -> str:
 
 # Loading in batches (`R begin --origin hosted`). Each verb still writes its
 # own CSV, one per batch, which every local reader uses; but it prints no load
-# line. `R flush`, once a turn, prints what to load: the tables whose batch
-# names `begin --resume` reads state from stay one table per batch, and every
-# other table's batches are merged into one table per flush. A hosted load
+# line. `R flush`, once a turn, prints what to load: each table's batches
+# merged into one table per flush. A hosted load
 # takes about 13 seconds a table, so this cuts a run's loading by the number of
 # batches merged.
 BATCHING = ".batching"   # in <out>: present when loads wait for R flush
 WRITTEN = ".written"     # every batch CSV written, in order
 FLUSHED = ".flushed"     # every batch CSV R flush has printed
-# The tables `begin --resume` reads state from by batch name. `step` is merged
-# too, and its flushed table's name carries the step state instead.
-NAMED_BATCHES = ("measurement", "check", "candidate", "candidate_event", "case", "review", "golden", "log_sample",
-                 "option")
+
 
 
 def write_csv(path: pathlib.Path, fields: list[str], rows: list[dict]) -> None:
@@ -672,7 +668,7 @@ def load_line(path: pathlib.Path, table: str, rows: int) -> str:
 # A batch written again after it was loaded or printed to load keeps its
 # first file and goes out under the next name, `<batch>_w2`, `_w3` ...: a load
 # is done once per name, so rows written again under the same name would never
-# reach storage. `begin --resume` reads a batch name without this ending.
+# reach storage.
 AGAIN = re.compile(r"_w\d+$")
 
 
@@ -831,6 +827,13 @@ class State(dict):
             if c.get("last") == "open":
                 return int(k), c
         return None
+
+
+def resumed_tag(st: State) -> str:
+    """A resumed run's counters for batch names start again from what its
+    rows say, so a name it writes could be one an earlier machine wrote:
+    a resumed run's batch names carry a tag of their own."""
+    return f"_r{st['tag']}" if st.get("tag") else ""
 
 
 def base_row(st: State) -> dict:
@@ -1036,153 +1039,186 @@ def storage_note(a) -> None:
         print("# " + str(exc).replace("\n", "\n# "), file=sys.stderr)
 
 
+# ---------------------------------------------------------------- reading stored rows
+# `R begin --resume` and a check whose run folders are gone read the run's
+# own rows, never table names: the facts are columns. A folder of rows is any
+# of: R's out folder (`opt_<table>__<batch>.csv`), a local store
+# (`<table>/<order>__<batch>.csv`), or files the conductor saved from the
+# `-opt` package, one per table (`<table>.jsonl`, or `<table>.json` holding a
+# list), which `R begin --resume <W> --print-queries` says how to fetch.
+
+def table_of(f: pathlib.Path) -> str | None:
+    stem = f.stem
+    if stem.startswith(PREFIX) and "__" in stem:
+        t = stem[len(PREFIX):].split("__", 1)[0]
+        return t if t in SCHEMA else None
+    if f.parent.name in SCHEMA and f.suffix == ".csv":
+        return f.parent.name
+    return stem if stem in SCHEMA and f.suffix in (".jsonl", ".json") else None
+
+
+def read_rows(rows_dir: pathlib.Path, table: str, **where: str) -> list[dict]:
+    """One table's rows in a folder of rows, one per key (the last read
+    wins: files are read in name order, and a later batch or store file holds
+    the later row), kept where every `where` column equals its value."""
+    keys = SCHEMA[table][0]
+    out: dict[tuple, dict] = {}
+    files = sorted(f for f in rows_dir.rglob("*") if f.is_file() and f.suffix in (".csv", ".jsonl", ".json")
+                   and table_of(f) == table and not f.name.startswith("."))
+    for f in files:
+        if f.suffix == ".csv":
+            with f.open(newline="") as fh:
+                rows = list(csv.DictReader(fh))
+        elif f.suffix == ".jsonl":
+            rows = [json.loads(l) for l in f.read_text().splitlines() if l.strip()]
+        else:
+            data = json.loads(f.read_text())
+            rows = data if isinstance(data, list) else data.get("rows") or []
+        for r in rows:
+            r = {k: ("" if v is None else ("true" if v is True else "false" if v is False else str(v)))
+                 for k, v in r.items()}
+            if all(r.get(c) == v for c, v in where.items()):
+                k = tuple(r.get(c) for c in keys) + ((r.get("revision"),) if "revision" in r else ())
+                out.pop(k, None)
+                out[k] = r
+    return list(out.values())
+
+
+def cand_n(cid: str) -> int | None:
+    m = re.search(r"_c(\d+)$", cid or "")
+    return int(m[1]) if m else None
+
+
+def truthy(v) -> bool:
+    return str(v).lower() == "true"
+
+
+# The tables resume reads, and the `-opt` package's source for each: the
+# model `history_model.py` writes, which only modelers can read.
+RESUME_TABLES = {"workflow": "workflows", "step": "steps", "measurement": "measurements", "check": "checks",
+                 "candidate": "candidates", "candidate_run": "candidate_runs", "candidate_event": "candidate_events",
+                 "golden": "goldens", "log_sample": "log_samples", "option": "options"}
+
+
+def print_resume_queries(wf: str) -> int:
+    print(f"# Save each query's rows as <folder>/<table>.jsonl, one row a line, from the <target>-opt "
+          f"package's history model, then: R begin --resume {wf} --rows <folder>", file=sys.stderr)
+    for table, source in RESUME_TABLES.items():
+        print(json.dumps({"table": table, "file": f"{table}.jsonl",
+                          "query": f"run: {source} -> {{ where: workflow_run_id = '{wf}'; select: * }}"}))
+    return 0
+
+
 def resume(a) -> int:
-    """Rebuild state from table names: next step, open step, checks and their
-    roles, the baseline, candidates and their last event."""
-    wf = slug(a.resume)
-    if not a.tables:
-        raise Refused("--resume needs --tables.", "list the stored tables into a file, then "
-                      "R begin --resume <W> --tables <file>")
-    names = sorted({l.strip() for l in a.tables.read_text().splitlines() if l.strip()})
-    target = a.target or set_target(a.set_dir)
+    """Rebuild a workflow run's state from its stored rows: the next step,
+    the open step, the checks and their runs, the baseline, the candidates
+    and their last event, the reruns, what was repaired or held. A resume
+    that finds no row of the run refuses, rather than starting over and
+    writing over the run's own rows."""
+    wf = a.resume.strip()
+    if getattr(a, "print_queries", False):
+        return print_resume_queries(wf)
+    if not a.rows or not pathlib.Path(a.rows).is_dir():
+        raise Refused("--resume needs --rows: a folder of the run's stored rows.",
+                      f"R begin --resume {wf} --print-queries says what to fetch; or pass the out folder "
+                      f"or the local store's rows folder")
+    rows_dir = pathlib.Path(a.rows).resolve()
+    R = {t: read_rows(rows_dir, t, workflow_run_id=wf) for t in RESUME_TABLES}
+    if not any(R[t] for t in ("workflow", "step", "measurement")):
+        raise Refused(f"no stored row of workflow run {wf} in {rows_dir}.",
+                      "check the id (R ends every reply with it), and fetch its rows (--print-queries)")
+    target = a.target or next((r["target"] for t in R.values() for r in t if r.get("target")), "") \
+        or set_target(a.set_dir)
     if not target:
-        raise Refused(f"cannot tell the target of {wf} from {a.set_dir}/eval.toml.",
-                      "pass --target <target>")
+        raise Refused(f"cannot tell the target of {wf}.", "pass --target <target>")
+    wfrow = (R["workflow"] or [{}])[-1]
     st = State()
     st.path = a.out / "state.json"
-    st.update(workflow=wf, target=target, base_version="", checks={}, candidates={},
-              check_n=0, replay_n=0, option_n=0, resumed=True,
-              rows_dir=str(a.rows.resolve()) if a.rows else None)
-    started: dict[int, str] = {}
-    ended: set[int] = set()
-    seq_max = 0
-    flushed: dict | None = None  # the newest flushed step table's state
-    meas: list[tuple[str, str]] = []  # (label slug, role code)
-    for n in names:
-        if not n.startswith(PREFIX) or "__" not in n:
+    st.update(workflow=wf, target=target, base_version=wfrow.get("base_version") or "", checks={}, candidates={},
+              check_n=0, replay_n=0, option_n=0, resumed=True, tag=random_hex()[:4],
+              started_at=wfrow.get("started_at") or "", rows_dir=str(rows_dir))
+    # Steps: the highest number used, the workflow steps begun, those ended.
+    seq_max, started, ended = 0, {}, set()
+    for r in R["step"]:
+        seq = int(r["seq"])
+        seq_max = max(seq_max, seq)
+        if r["event"] == "started" and not truthy(r.get("command")):
+            started[seq] = r["task"]
+        elif r["event"] == "ended":
+            ended.add(seq)
+    st["seq"] = seq_max + 1
+    if started:
+        st["last_task"] = started[max(started)]
+    open_steps = [s for s in started if s not in ended]
+    if open_steps:
+        st["step"] = {"seq": max(open_steps), "task": started[max(open_steps)]}
+    # Candidates, their targets and their last event.
+    for r in R["candidate"]:
+        n = cand_n(r["candidate_id"])
+        if n is None:
             continue
-        table, batch = n[len(PREFIX):].split("__", 1)
-        batch = AGAIN.sub("", batch)  # a batch written again names the same thing
-        if not batch.startswith(wf + "_") and not (table == "measurement" and f"_{wf}_" in batch):
-            continue
-        rest = batch[len(wf) + 1:]
-        if table == "step":
-            f = re.fullmatch(r"l(\d+)_s(\d+)_([a-z]{2})(?:_o(\d+))?", rest)
-            if f:  # a flushed step table: the step state at that flush
-                if int(f[1]) > int((flushed or {}).get("n", 0)):
-                    flushed = {"n": int(f[1]), "seq": int(f[2]), "task": CODE_TASK.get(f[3]),
-                               "open": int(f[4]) if f[4] else None}
-                continue
-            m = re.fullmatch(r"(\d+)_(?:([bc])_([a-z]{2})|e)", rest)
-            if m:
-                seq = int(m[1])
-                seq_max = max(seq_max, seq)
-                if m[2] == "b" and m[3] in CODE_TASK:
-                    started[seq] = CODE_TASK[m[3]]
-                elif m[2] is None:
-                    ended.add(seq)
-        elif table == "check":
-            m = re.fullmatch(r"(\d+)_([a-z0-9]+)_([viu])", rest)
-            if m:
-                role, cand = parse_role(m[2])
-                verdict = {"v": "VALID", "i": "INVALID", "u": "unverified"}[m[3]]
-                st["checks"][m[1]] = {"role": role, "cand": cand, "verdict": verdict, "a": [], "b": []}
-                st["check_n"] = max(st["check_n"], int(m[1]))
-        elif table == "candidate" and re.fullmatch(r"c\d+", rest):
-            st.cands().setdefault(rest[1:], {"id": f"{wf}_{rest}", "last": "open", "kind": ""})
-        elif table == "candidate_event":
-            m = re.fullmatch(r"c(\d+)_([a-z]{2})", rest)
-            if m and m[2] in CODE_EVENT:
-                c = st.cands().setdefault(m[1], {"id": f"{wf}_c{m[1]}", "last": "open", "kind": ""})
-                ev = CODE_EVENT[m[2]]
-                if EVENTS.index(ev) >= EVENTS.index(c.get("last", "open")):
-                    c["last"] = ev
-        elif table == "case" and re.fullmatch(r"k\d+", rest):
-            st["set_rows_n"] = max(int(st.get("set_rows_n", 0)), int(rest[1:]))
-        elif table in ("golden", "case") and re.fullmatch(r"rp\d+", rest):
-            # A hold writes an `rp` batch too, so after a resume a hold can
-            # count toward MAX_REPAIRS: the safe side of that limit.
-            st["repair_rows"] = max(int(st.get("repair_rows", 0)), int(rest[2:]))
-            st["repair_n"] = max(int(st.get("repair_n", 0)), int(rest[2:]))
-        elif table in ("case", "review") and re.fullmatch(r"rv\d+", rest):
-            st["review_n"] = max(int(st.get("review_n", 0)), int(rest[2:]))
-        elif table == "log_sample" and rest.startswith("ask_"):
-            st["sample_id"] = max(st.get("sample_id") or "", batch)  # the newest: its name ends in its date
-        elif table == "option":
-            m = re.fullmatch(r"o(\d+)", rest)
-            if m:
-                st["option_n"] = max(st["option_n"], int(m[1]))
-        elif table == "measurement":
-            m = re.fullmatch(r"(.*)_([a-z0-9]+)", batch)
-            if m:
-                meas.append((m[1], m[2]))
-    flush_n = max([int(m[1]) for n in names for m in [re.search(rf"__{re.escape(wf)}_l(\d+)", n)] if m] or [0])
-    if flush_n:
-        st["flush_n"] = flush_n
-    if flushed and flushed["seq"] >= seq_max:
-        # Steps were flushed: the newest flush says where they stood.
-        st["seq"] = flushed["seq"] + 1
-        if flushed["task"]:
-            st["last_task"] = flushed["task"]
-        if flushed["open"] and flushed["task"]:
-            st["step"] = {"seq": flushed["open"], "task": flushed["task"]}
-    else:
-        st["seq"] = seq_max + 1
-        open_steps = [s for s in started if s not in ended]
-        if started:
-            st["last_task"] = started[max(started)]
-        if open_steps:
-            st["step"] = {"seq": max(open_steps), "task": started[max(open_steps)]}
+        st.cands()[str(n)] = {"id": r["candidate_id"], "last": "open", "kind": r.get("kind") or "",
+                              **({"targets": qid_list(r["target_qids"])} if r.get("target_qids") else {})}
+    for r in sorted(R["candidate_event"], key=lambda r: r.get("at") or ""):
+        n = cand_n(r["candidate_id"])
+        c = st.cands().setdefault(str(n), {"id": r["candidate_id"], "last": "open", "kind": ""})
+        if r["event"] in EVENTS and EVENTS.index(r["event"]) >= EVENTS.index(c.get("last", "open")):
+            c["last"] = r["event"]
     kind = "latency" if any("latency" in TASK_KIND.get(t, "") for t in [*started.values(), st.get("last_task") or ""]) \
         else "quality"
     for c in st.cands().values():
-        c["kind"] = kind
-    slices = slice_names(a.set_dir)
-    for lab, code in meas:
-        role, cand = parse_role(code)
-        m = re.fullmatch(rf"q_{re.escape(wf)}_c(\d+)r(\d+)([bc])(\d+)", lab)
-        if m:  # a rerun: its round is spent; the plan itself is not rebuilt
-            c = st.cands().setdefault(m[1], {"id": f"{wf}_c{m[1]}", "last": "open", "kind": ""})
-            c["rounds"] = max(int(c.get("rounds") or 0), int(m[2]))
-            side = "candidate" if m[3] == "c" else "baseline"
-            c.setdefault("reruns", {"baseline": [], "candidate": []})[side].append(
-                rerun_label(wf, int(m[1]), int(m[2]), side, int(m[4])))
+        c["kind"] = c.get("kind") or kind
+    confirm_runs = {r["run_id"] for r in R["candidate_run"] if r.get("role") == "confirm"}
+    meas = {r["run_id"]: r for r in R["measurement"]}
+    def params_of(run: str) -> dict:
+        try:
+            v = json.loads(meas.get(run, {}).get("selection_params") or "{}")
+        except ValueError:
+            v = {}
+        return v if isinstance(v, dict) else {}
+    def mark_of(runs: list[str]) -> str:
+        if any(x in confirm_runs or params_of(x).get("confirm") for x in runs):
+            return "confirm"
+        return "focus" if any(meas.get(x, {}).get("selection") == "focus" for x in runs) else ""
+    # Checks, from their rows; a check measured and not yet compared is pending.
+    for r in R["check"]:
+        n = int(r["check_n"])
+        a_runs, b_runs = qid_list(r.get("run_a") or ""), qid_list(r.get("run_b") or "")
+        st["checks"][str(n)] = {"role": r.get("role") or "", "cand": cand_n(r.get("candidate_id") or ""),
+                                "verdict": r.get("verdict") or "", "a": a_runs, "b": b_runs,
+                                "mark": mark_of(a_runs + b_runs)}
+        st["check_n"] = max(st["check_n"], n)
+    for r in sorted(R["measurement"], key=lambda r: (r.get("started_at") or "", r["run_id"])):
+        if r.get("kind") == "latency":
+            st["replay_n"] += 1
+            if r.get("role") == "baseline":
+                st["baseline_replay"] = r["run_id"]
             continue
-        m = re.fullmatch(rf"q_{re.escape(wf)}_(\d+)([ab])(?:_([fk])(?=_|$))?(?:_(.+))?", lab)
-        if m:
-            sl = slices.get(m[4], m[4]) if m[4] else None
-            label = quality_label(wf, int(m[1]), m[2], sl, m[3] or "")
-            ck = st["checks"].get(m[1])
-            if ck is None:  # measured, not yet checked: the pending check
-                p = st.setdefault("pending", {"n": int(m[1]), "role": role, "cand": cand, "a": [], "b": []})
-                p[m[2]].append({"label": label, "slice": sl})
-                p["mark"] = m[3] or ""
-            else:
-                ck[m[2]].append(label)
-                ck["mark"] = m[3] or ""
+        n = cand_n(r.get("candidate_id") or "")
+        if r.get("selection") == "rerun" and n is not None:
+            c = st.cands().setdefault(str(n), {"id": r["candidate_id"], "last": "open", "kind": "quality"})
+            c["rounds"] = max(int(c.get("rounds") or 0), int(r.get("rerun") or 0))
+            side = "candidate" if r.get("role") == "candidate" else "baseline"
+            c.setdefault("reruns", {"baseline": [], "candidate": []})[side].append(r["run_id"])
             continue
-        m = re.fullmatch(rf"l_{re.escape(wf)}_(\d+)", lab)
-        if m:
-            st["replay_n"] = max(st["replay_n"], int(m[1]))
-            if role == "baseline":
-                st["baseline_replay"] = latency_label(wf, int(m[1]))
-    rows = pathlib.Path(a.rows) if a.rows else None
-    for f in sorted(rows.glob(f"{PREFIX}candidate__{wf}_c*.csv")) if rows else []:
-        with f.open() as fh:
-            for r in csv.DictReader(fh):
-                c = st.cands().get(str(r.get("candidate_id", "")).rsplit("_c", 1)[-1])
-                if c is not None and r.get("target_qids") is not None:
-                    c["targets"] = qid_list(r["target_qids"])
+        if not r.get("check_n") or r["check_n"] in st["checks"]:
+            continue
+        p = st.setdefault("pending", {"n": int(r["check_n"]), "role": r.get("role") or "",
+                                      "cand": n, "a": [], "b": []})
+        side = r.get("side") if r.get("side") in ("a", "b") else "a"
+        p[side].append({"label": r["run_id"], "slice": r.get("slice") or None})
+        p["mark"] = mark_of([r["run_id"]]) or p.get("mark", "")
+        st["check_n"] = max(st["check_n"], int(r["check_n"]))
     for n, ck in sorted(st["checks"].items(), key=lambda x: int(x[0])):
         if ck["role"] == "baseline" and ck["verdict"] == "VALID":
             st["baseline_check"] = int(n)
             st.setdefault("origin", {"check": int(n), "a": ck["a"], "b": ck["b"]})
-        if ck.get("mark") == LABEL_MARK["confirm"]:
+        if ck.get("mark") == "confirm":
             continue  # the confirm check is rebuilt below, once the candidates' states are known
         if ck["role"] == "candidate" and str(ck["cand"]) in st.cands():
             c = st.cands()[str(ck["cand"])]
             c["check"] = int(n)
-            c["selection"] = "focus" if ck.get("mark") == LABEL_MARK["focus"] else "all"
+            c["selection"] = "focus" if ck.get("mark") == "focus" else "all"
             st["focus_used"] = st.get("focus_used") or c["selection"] == "focus"
     # The newest kept candidate is the base of the next one.
     kept = [(int(k), c) for k, c in st.cands().items() if c.get("check")
@@ -1191,18 +1227,34 @@ def resume(a) -> int:
         _, c = max(kept, key=lambda x: x[0])
         st["baseline_check"], st["base_candidate"] = c["check"], c["id"]
     for n, ck in st["checks"].items():
-        if ck.get("mark") == LABEL_MARK["confirm"]:
+        if ck.get("mark") == "confirm":
             ids = [c["id"] for _, c in kept_quality(st)]
             st["confirm"] = {"check": int(n), "verdict": ck["verdict"], "cids": ids, "a": ck["a"], "b": ck["b"],
                              "decided": None if ids or ck["verdict"] != "VALID" else "regressed"}
+    # What this run repaired (a hold or a retirement is not a repair) and
+    # what it holds for a person: each question's newest key row of the run.
+    newest: dict[str, dict] = {}
+    for r in sorted(R["golden"], key=lambda r: int(r.get("revision") or 0)):
+        newest[r["qid"]] = r
+    repaired = sorted({r["qid"] for r in R["golden"] if r.get("status") == "repaired"})
+    if repaired:
+        st.update(repaired=repaired, repair_n=len(repaired))
+    held = sorted(q for q, r in newest.items() if r.get("status") == "needs_review")
+    if held:
+        st["held"] = held
+    if R["log_sample"]:
+        st["sample_id"] = max(R["log_sample"], key=lambda r: (r.get("window_end") or "", r["sample_id"]))["sample_id"]
+    if R["option"]:
+        st["option_n"] = len({r.get("simulation_id") for r in R["option"]})
     if st.get("pending"):
-        rebuild_selection(a, st, st["pending"], rows)
+        rebuild_selection(a, st, st["pending"], rows_dir)
     st.save()
     summary = {"workflow": wf, "target": target, "next_seq": st["seq"], "open_step": st.get("step"),
                "baseline_check": st.get("baseline_check"), "baseline_replay": st.get("baseline_replay"),
                "checks": {n: c["verdict"] for n, c in st["checks"].items()},
                "pending_check": (st.get("pending") or {}).get("n"),
-               "candidates": {c["id"]: c["last"] for c in st.cands().values()}}
+               "candidates": {c["id"]: c["last"] for c in st.cands().values()},
+               **({"held": held} if held else {})}
     print("# rebuilt: " + json.dumps(summary), file=sys.stderr)
     print("# local run folders are not rebuilt: a verb that needs one that is gone says so.",
           file=sys.stderr)
@@ -1210,27 +1262,26 @@ def resume(a) -> int:
 
 
 def rebuild_selection(a, st: State, p: dict, rows: pathlib.Path | None) -> None:
-    """A half-measured check's selection, from its label's mark and the
-    stored rows: run b answers run a's questions, which come back from run
-    a's folder or its stored answer rows."""
+    """A half-measured check's selection, from its measurement rows: run b
+    answers run a's questions, which come back from run a's folder or its
+    stored answer rows."""
     mark = p.pop("mark", "")
     stored = {}
     for lab in [r["label"] for r in p["a"]][:1]:
-        for f in sorted(rows.glob(f"{PREFIX}measurement__{slug(lab)}_*.csv")) if rows else []:
-            with f.open() as fh:
-                stored = next(iter(csv.DictReader(fh)), {}) or {}
+        found = read_rows(rows, "measurement", run_id=lab) if rows else []
+        stored = found[-1] if found else {}
     try:
         params = json.loads(stored.get("selection_params") or "{}") or {}
     except ValueError:
         params = {}
-    if mark == LABEL_MARK["confirm"]:
+    if mark == "confirm":
         ids = [c["id"] for _, c in kept_quality(st)]
         n = max((int(k) for k, c in st.cands().items() if c["id"] in ids), default=p.get("cand"))
         p.update(selection="all", requested="all", members=None, confirm=ids or None,
                  cid=st.cands().get(str(n), {}).get("id", ""),
                  params={"requested": "all", "members": count_lines(a.set_dir / "cases.jsonl"), "confirm": ids})
         return
-    if mark == LABEL_MARK["focus"]:
+    if mark == "focus":
         try:
             members = sorted(side_verdicts(a, [r["label"] for r in p["a"]], st.get("rows_dir")))
         except SystemExit:
@@ -1656,14 +1707,10 @@ def stored_summary(rows_dir: pathlib.Path, label: str) -> dict:
     """quality_summary's numbers from a run's stored answer rows (the CSVs
     record.py wrote, as a folder): what a check needs when the run folder is
     on another machine. Refuses when the rows are not there either."""
-    files = sorted(rows_dir.glob(f"{PREFIX}answer__{slug(label)}.csv"))
-    if not files:
+    rows = read_rows(rows_dir, "answer", run_id=label)
+    if not rows:
         raise Refused(f"run {label} is in neither its run folder nor the stored rows in {rows_dir}.",
                       "fetch its answer rows (pull_set.py --answers <W>), or R check --abandon and measure again")
-    rows = []
-    for f in files:
-        with f.open() as fh:
-            rows += list(csv.DictReader(fh))
     def b(v):
         return None if v in (None, "") else str(v).lower() == "true"
     rows = [{"qid": r["qid"], "split": r.get("split") or "", "verdict": r.get("verdict") or None,
@@ -2997,13 +3044,13 @@ def store_new_cases(a, st: State, qids: list[str]) -> None:
     n = int(st.get("set_rows_n", 0)) + 1
     st["set_rows_n"] = n
     st.save()
-    write(a.out, "case", f"{st.wf}_k{n}", rows["case"])
-    write(a.out, "golden", f"{st.wf}_k{n}", rows["golden"])
+    write(a.out, "case", f"{st.wf}_k{n}{resumed_tag(st)}", rows["case"])
+    write(a.out, "golden", f"{st.wf}_k{n}{resumed_tag(st)}", rows["golden"])
     asks = {}
     for c in set_store.read_jsonl(a.logs / "candidates.jsonl"):
         import derive_keys
         asks[derive_keys.qid_of(c["question"])] = c
-    write(a.out, "case_ask", f"{st.wf}_k{n}", [{
+    write(a.out, "case_ask", f"{st.wf}_k{n}{resumed_tag(st)}", [{
         **base_row(st), "qid": q, "sample_id": st.get("sample_id") or "", "asks": asks[q].get("asks"),
         "users": asks[q].get("users"), "first_seen": asks[q].get("first_seen"),
         "last_seen": asks[q].get("last_seen")} for q in qids if q in asks])
@@ -3147,7 +3194,7 @@ def cmd_review(a) -> int:
     n = int(st.get("review_n", 0)) + 1
     st["review_n"] = n
     st.save()
-    batch = f"{wf}_rv{n}"
+    batch = f"{wf}_rv{n}{resumed_tag(st)}"
     write(a.out, "review", batch, [
         {"target": target, "qid": q, "revision": int(measured[q].get("goldenRevision") or 1),
          "golden_sha": measured[q].get("goldenSha") or "",
@@ -3338,9 +3385,9 @@ def cmd_repair(a) -> int:
     st["repair_rows"] = k
     st.save()
     if rows_golden:
-        write(a.out, "golden", f"{wf}_rp{k}", rows_golden)
+        write(a.out, "golden", f"{wf}_rp{k}{resumed_tag(st)}", rows_golden)
     if rows_case:
-        write(a.out, "case", f"{wf}_rp{k}", rows_case)
+        write(a.out, "case", f"{wf}_rp{k}{resumed_tag(st)}", rows_case)
     if a.retire:
         path.write_text("".join(json.dumps(c, ensure_ascii=False) + "\n" for c in cases if c.get("qid") != a.qid))
         with (a.set_dir / set_store.NOT_SELECTED).open("a") as f:
@@ -3399,7 +3446,7 @@ def cmd_options(a) -> int:
                       "R exec -- EVAL simulate --from <replay> again and read its report")
     st["option_n"] = int(st.get("option_n", 0)) + 1
     keep = [c for c, _, _ in SCHEMA["option"][1]]
-    write(a.out, "option", f"{st.wf}_o{st['option_n']}", [{
+    write(a.out, "option", f"{st.wf}_o{st['option_n']}{resumed_tag(st)}", [{
         **{k: r.get(k) for k in keep}, **base_row(st), "run_id": a.run or st.get("baseline_replay") or "",
         "simulation_id": a.simulation.name} for r in rows])
     # Each option's forecast for each workload row, when the simulation wrote
@@ -3407,7 +3454,7 @@ def cmd_options(a) -> int:
     preds = a.simulation / "predictions.csv"
     if preds.is_file():
         with preds.open() as f:
-            write(a.out, "option_query", f"{st.wf}_oq{st['option_n']}", [{
+            write(a.out, "option_query", f"{st.wf}_oq{st['option_n']}{resumed_tag(st)}", [{
                 **base_row(st), "run_id": a.run or st.get("baseline_replay") or "",
                 "simulation_id": a.simulation.name, "option": p.get("option"), "query_id": p.get("qid"),
                 "source_name": p.get("source"), "times_run": p.get("count") or None,
@@ -3468,17 +3515,9 @@ def to_parquet(src: pathlib.Path) -> pathlib.Path:
 
 
 def flush_batch(st: State, n: int, table: str) -> str:
-    """A flushed table's batch name: `<wf>_l<n>`. The step table's also
-    carries the step state at the flush, which `begin --resume` reads in
-    place of each step's own batch name: the highest step number, the last
-    task begun, and the open step if there is one."""
+    """A flushed table's batch name: `<wf>_l<n>`."""
     wf = st.get("workflow") or "rows"
-    name = f"{wf}_l{n:03d}"
-    if table == "step" and st.get("workflow"):
-        name += f"_s{int(st.get('seq', 1)) - 1}_{TASK_CODE.get(st.get('last_task') or '', 'xx')}"
-        if st.get("step"):
-            name += f"_o{st['step']['seq']}"
-    return name
+    return f"{wf}_l{n:03d}" + resumed_tag(st)
 
 
 PRINTED = "load/printed.jsonl"  # every load line R flush printed
@@ -3487,9 +3526,7 @@ LOADED = "load/loaded.txt"      # the tables a load confirmed (R flush --loaded)
 
 def cmd_flush(a) -> int:
     """Print what to load, once a turn, when loads wait for it (batching):
-    every batch written since the last flush. A table `begin --resume` reads
-    by batch name is printed batch by batch; every other table's batches are
-    merged into <out>/load/opt_<table>__<wf>_l<n>.csv, one row per key (the
+    every batch written since the last flush, each table's batches merged into <out>/load/opt_<table>__<wf>_l<n>.csv, one row per key (the
     last written wins), with a `batch` column naming the batch it came from.
 
     A load can fail on the host's side. Every line printed before and not
@@ -3545,9 +3582,6 @@ def cmd_flush(a) -> int:
         table, batch = stem[len(PREFIX):].split("__", 1)
         with (a.out / f).open(newline="") as fh:
             rows = list(csv.DictReader(fh))
-        if table in NAMED_BATCHES:
-            lines.append(load_line(a.out / f, table, len(rows)))
-            continue
         keep = merged.setdefault(table, {})
         for r in rows:
             k = tuple(r.get(c) for c in LOAD_KEYS[table])
@@ -3813,10 +3847,11 @@ def parser() -> argparse.ArgumentParser:
     b.add_argument("--new", action="store_true", help="always a new workflow run")
     b.set_defaults(database=None)
     b.add_argument("--resume", metavar="WORKFLOW")
-    b.add_argument("--tables", type=pathlib.Path, help="with --resume: stored table names, one a line")
+    b.add_argument("--print-queries", action="store_true",
+                   help="with --resume: print the queries that fetch the run's rows from the -opt package")
     b.add_argument("--rows", type=pathlib.Path, default=None,
-                   help="with --resume: a folder of stored answer rows (record.py CSVs), for a check "
-                        "whose run folders are gone")
+                   help="with --resume: a folder of the run's stored rows (the out folder, a local store's "
+                        "rows folder, or <table>.jsonl files from --print-queries)")
 
     m = P("measure", "one quality run or one latency replay")
     m.add_argument("--select", choices=("all", "focus"), default=None,
