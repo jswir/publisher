@@ -822,7 +822,32 @@ FLUSHED = ".flushed"     # every batch CSV R flush has printed
 
 
 
-def write_csv(path: pathlib.Path, fields: list[str], rows: list[dict]) -> None:
+# A strict write refuses a row whose columns differ from the table's: a
+# column it lacks, or one the table does not have. The demo data generator
+# always writes strictly. Without it a missing column is null and an unknown
+# one is dropped without a word, so a misspelt column name loses its value:
+# R_REFUSE_UNKNOWN_COLUMNS=1 refuses an unknown column in every write
+# (record_test sets it), while a writer may still leave a column out.
+REFUSE_UNKNOWN_COLUMNS = "R_REFUSE_UNKNOWN_COLUMNS"
+
+
+def row_mismatch(fields: list[str], row: dict) -> str | None:
+    """Why `row` does not have exactly `fields`, or None."""
+    extra, missing = sorted(set(row) - set(fields)), sorted(set(fields) - set(row))
+    if not (extra or missing):
+        return None
+    return "; ".join(x for x in (f"not a column: {', '.join(extra)}" if extra else "",
+                                 f"missing: {', '.join(missing)}" if missing else "") if x)
+
+
+def write_csv(path: pathlib.Path, fields: list[str], rows: list[dict], strict: bool = False) -> None:
+    if strict:
+        for i, r in enumerate(rows):
+            why = row_mismatch(fields, r)
+            if why:
+                raise SystemExit(f"Invalid row {i + 1} of {path.name}: {why}. Expected exactly the columns "
+                                 f"{', '.join(fields)}. Fix: write every column, null where unknown, "
+                                 f"and no other.")
     with path.open("w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
         w.writeheader()
@@ -853,10 +878,22 @@ def shipped(out: pathlib.Path) -> set[str]:
     return names
 
 
-def write(out: pathlib.Path, table: str, batch: str, rows: list[dict]) -> None:
+def write(out: pathlib.Path, table: str, batch: str, rows: list[dict], strict: bool = False) -> None:
+    """Write one batch of `table`'s rows. `strict` refuses a row that lacks
+    one of the table's columns or has one it does not; otherwise a missing
+    column is null, and an unknown one is dropped unless the environment
+    sets REFUSE_UNKNOWN_COLUMNS to 1."""
     name = table_name(table, batch)
     if not rows:
         return
+    if strict or os.environ.get(REFUSE_UNKNOWN_COLUMNS) == "1":
+        for i, r in enumerate(rows):
+            fields = columns(table)[1:]
+            # Not strict: only a column the table lacks is refused.
+            why = row_mismatch(fields, r if strict else {**dict.fromkeys(fields), **r})
+            if why:
+                raise SystemExit(f"Invalid {table} row {i + 1} in batch {batch}: {why}. Fix: write every "
+                                 f"column of record.SCHEMA[{table!r}], null where unknown, and no other.")
     rows = [check_row(table, dict(r)) for r in rows]
     out.mkdir(parents=True, exist_ok=True)
     path = out / f"{name}.csv"

@@ -32,6 +32,9 @@ import record  # noqa: E402
 # a key; a test run inside one must not read the developer's own session.
 os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
 os.environ.pop("R_TRANSCRIPT", None)
+# Every row R writes in these tests names only its table's columns: a
+# misspelt one is refused, not dropped (record.REFUSE_UNKNOWN_COLUMNS).
+os.environ["R_REFUSE_UNKNOWN_COLUMNS"] = "1"
 
 PKG = HERE.parent.parent.parent  # the folder that holds skills/
 TARGET = "ev-registrations-2026"  # the longest target name in this environment
@@ -3527,6 +3530,47 @@ class StoredTextTest(Base):
                             f"from ({src['timing_detail']}) x order by 1"], capture_output=True, text=True)
         self.assertEqual([(t["weighted_bytes"], str(t["in_latest_replay"]).lower() == "true") for t in json.loads(r.stdout)],
                          [(20000.0, True), (40000.0, True), (None, True)], r.stderr)
+
+
+class StrictWriteTest(unittest.TestCase):
+    def setUp(self):
+        self.out = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.out, True)
+        self.row = {c: None for c in record.columns("target")[1:]}
+        self.row.update(environment="e", target="t", revision=1)
+
+    def write(self, row, strict=True):
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(self.out, "target", "b1", [row], strict=strict)
+
+    def test_a_strict_write_takes_a_row_with_exactly_the_tables_columns(self):
+        self.write(self.row)
+        self.assertTrue((self.out / "opt_target__b1.csv").is_file())
+
+    def test_a_strict_write_refuses_an_extra_or_a_missing_column(self):
+        with self.assertRaises(SystemExit) as e:
+            self.write({**self.row, "qualty": True})
+        self.assertIn("Invalid target row 1 in batch b1: not a column: qualty.", str(e.exception))
+        short = {k: v for k, v in self.row.items() if k != "changed_by"}
+        with self.assertRaises(SystemExit) as e:
+            self.write(short)
+        self.assertIn("missing: changed_by", str(e.exception))
+        self.assertIn("Fix: write every column of record.SCHEMA['target']", str(e.exception))
+        self.assertFalse(list(self.out.glob("*.csv")))
+
+    def test_a_write_that_is_not_strict_still_refuses_an_unknown_column_here(self):
+        # R_REFUSE_UNKNOWN_COLUMNS is set for these tests: a column left out is null...
+        self.write({"environment": "e", "target": "t", "revision": 1}, strict=False)
+        # ...and a misspelt one is refused instead of dropped.
+        with self.assertRaises(SystemExit) as e:
+            self.write({"environment": "e", "target": "t", "revision": 2, "qualty": True}, strict=False)
+        self.assertIn("not a column: qualty", str(e.exception))
+        self.assertNotIn("missing", str(e.exception))
+
+    def test_write_csv_strict_refuses_a_row_that_differs(self):
+        with self.assertRaises(SystemExit):
+            record.write_csv(self.out / "x.csv", ["a", "b"], [{"a": 1}], strict=True)
+        record.write_csv(self.out / "x.csv", ["a", "b"], [{"a": 1, "b": 2}], strict=True)
 
 
 class PricesTest(unittest.TestCase):

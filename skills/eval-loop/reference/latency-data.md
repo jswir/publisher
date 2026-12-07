@@ -12,6 +12,12 @@ columns, types, keys and allowed values. `R` writes the rows, locally and on a
 host, and the history model reads them. Nothing else declares a column of
 them.
 
+`record.write(..., strict=True)` refuses a row whose columns differ from its
+table's, in either direction; the demo data generator writes that way. Any
+other write leaves a missing column null and drops an unknown one, unless
+`R_REFUSE_UNKNOWN_COLUMNS=1` is set, as the tests set it: then an unknown
+column, such as a misspelt name, is refused.
+
 One exception remains. The local optimization package
 (`scripts/optimization_package.py`) still declares its own tables: the
 production tables `ingest_logs.py` and `judge_sample.py` append to, and the
