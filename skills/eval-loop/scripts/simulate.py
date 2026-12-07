@@ -949,15 +949,16 @@ def table_bytes(t: dict[str, Any], obj: dict[str, Any]) -> float | None:
 WAREHOUSE, LAKE = "warehouse", "lake"
 
 
-def stored_basis(t: dict[str, Any]) -> str:
-    """How a table's stored size is known, as table_bytes works it out."""
+def stored_basis(t: dict[str, Any], obj: dict[str, Any]) -> str:
+    """How a table's stored size is known, as table_bytes works it out:
+    "unknown" whenever table_bytes has no number."""
     if t.get("bytes") is not None:
         return "a build or the server reported it"
+    if table_bytes(t, obj) is None:
+        return "unknown"
     if t["kind"] == "materialized":
-        return "source_bytes (the warehouse's size)" if t.get("source") else "unknown"
-    if t.get("rows") is not None:
-        return "rows x 8 bytes a column"
-    return "unknown"
+        return "source_bytes (the warehouse's size)"
+    return "rows x 8 bytes a column"
 
 
 def count_by(xs: Any) -> dict[str, int]:
@@ -1059,6 +1060,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             where = table_location(hit, obj) if hit else WAREHOUSE
         # What one live run scans: what it reported, else its dry run.
         read_bytes, bytes_basis = dry_run_bytes.live_bytes(r)
+        bytes_basis = bytes_basis or "unknown"
         if where == LAKE:
             lake_read_ms += new * count
             read_bytes, bytes_basis = 0, None
@@ -1066,7 +1068,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             # A warehouse table's read scans at most the table: its size when
             # known, else unknown (never 0, which is a cache hit).
             read_bytes = table_bytes(hit, obj)
-            bytes_basis = None if read_bytes is None else "table size"
+            bytes_basis = "unknown" if read_bytes is None else "table size"
             live.append({"count": count, "ms": new, "bytes": read_bytes, "cache": 0.0})
         elif already:
             live.append({"count": count, "ms": new, "bytes": read_bytes, "cache": 0.0})
@@ -1134,7 +1136,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         # A hand-written table (a model change's) says its own build cost: no
         # query on its source exists before the change.
         builds.append({"ms": t["build_ms"] if t.get("build_ms") is not None else ms,
-                       "bytes": got, "bytes_basis": basis,
+                       "bytes": got, "bytes_basis": basis or "unknown",
                        "table": table_name(t), "kind": t["kind"], "source": t["source"],
                        "grain": ",".join(t.get("grain") or []),
                        "location": table_location(t, obj)})
@@ -1249,7 +1251,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         "queries_failing": len(failing),
         "queries_served_live": sum(1 for p in preds if p["ran_on"] == WAREHOUSE and not p["covered"]),
         "scan_ratio": scan_ratio,
-        "stored_bytes_basis": "; ".join(sorted({stored_basis(t) for t in serving})) or None,
+        "stored_bytes_basis": "; ".join(sorted({stored_basis(t, obj) for t in serving})) or None,
         # Where each byte count came from: `reported` by the query when it
         # ran, a BigQuery `dry_run`, a table's size, or a guess for a build.
         "bytes_basis": {

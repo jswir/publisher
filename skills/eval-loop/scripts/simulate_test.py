@@ -1288,3 +1288,24 @@ class LocalRunBugs(unittest.TestCase):
     def test_options_csv_names_each_column_once(self):
         self.assertEqual(sim.OPTION_COLUMNS.count("stored_bytes"), 1)
         self.assertEqual(len(sim.OPTION_COLUMNS), len(set(sim.OPTION_COLUMNS)))
+
+    def test_an_unknown_size_says_unknown_never_source_bytes_or_null(self):
+        q = row("q", ["category"], ["total_sales"], 3000)
+        copy = {"kind": "materialized", "source": "order_items", "name": "copy", "grain": [],
+                "measures": [], "tier": "hand"}
+        opt, preds = sim.score([q], [copy], {**OBJ, "max_staleness_hours": 24.0}, "o")
+        # No source_bytes for order_items: the stored size is unknown.
+        self.assertIsNone(opt["stored_bytes"])
+        self.assertEqual(opt["stored_bytes_basis"], "unknown")
+        # No query reported its bytes, so the one build's count is unknown too.
+        self.assertIsNone(opt["builds"][0]["bytes"])
+        self.assertEqual(opt["builds"][0]["bytes_basis"], "unknown")
+        # With source_bytes set, the basis names it.
+        sized = {**OBJ, "max_staleness_hours": 24.0, "source_bytes": {"order_items": 5e9}}
+        opt, _ = sim.score([q], [copy], sized, "o")
+        self.assertEqual(opt["stored_bytes_basis"], "source_bytes (the warehouse's size)")
+        self.assertEqual((opt["builds"][0]["bytes"], opt["builds"][0]["bytes_basis"]),
+                         (5e9, "source_bytes"))
+        # A live query that reported no bytes has basis "unknown", not null.
+        _, preds = sim.score([q], [], OBJ, "baseline")
+        self.assertEqual((preds[0]["bytes"], preds[0]["bytes_basis"]), (None, "unknown"))
