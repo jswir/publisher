@@ -9,10 +9,10 @@ into <out> and prints one JSON line per CSV, to load into storage.
           [--request "..."] [--agents-version V] [--new]
                     open a workflow run and its step (or a new step in the
                     current run, when the last task leads into this one)
-  R begin --resume W --tables FILE [--rows DIR]
-                    rebuild state from stored table names; with --rows (the
-                    stored answer and measurement rows, as CSVs), a check
-                    whose run folders are gone is compared from those rows
+  R begin --resume W --rows DIR | --print-queries
+                    rebuild state from the run's stored rows (DIR holds them,
+                    one file or folder per table); --print-queries names the
+                    query that reads each table
   R measure [--select all|focus] [--slice S] [--quick] [--confirm C] [--workload FILE] [-- EXTRA]
                     quality: one eval run (a check is two: run a, run b) of
                     the questions its selection names (default all; run b
@@ -30,6 +30,8 @@ into <out> and prints one JSON line per CSV, to load into storage.
   R predict --metric p95_ms|p50_ms|total_ms|usd_per_day --before X --after Y
             --basis exact|predicted|not_knowable          (latency)
   R reject --reason no_table_serves|worse_than_predicted|constraint|other [--note "..."]
+  R override --run R --qid Q --outcome pass|fail --reviewer P --why "..."
+                    a person's correction of one verdict; the judge's row stays
   R pr --url U [--number N]
   R candidate-status --candidate C --merged|--published --version V [--target X]
   R end [--status done|stopped|skipped] [--reason CODE]
@@ -309,7 +311,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
     "workflow": (("workflow_run_id",), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("origin", "varchar", ("local", "hosted")), ("started_at", "timestamp", V),
-        ("base_version", "varchar", V), ("request", "varchar", V), ("agents_version", "varchar", V)]),
+        ("base_version", "varchar", V), ("request", "varchar", V), ("agents_version", "varchar", V),
+        # The commit of the skills this run's scripts and agents read, and
+        # whether the skills differed from it: what reproduces the run.
+        ("harness_commit", "varchar", V), ("harness_dirty", "boolean", V)]),
     "step": (("workflow_run_id", "seq", "event"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("seq", "integer", V),
         ("task", "varchar", tuple(TASK_KIND)), ("kind", "varchar", KINDS),
@@ -392,10 +397,17 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # vote unless the judge was unsure or the verdict changed since the
         # previous run. judge_agree: the votes agreed (null for one vote). A
         # split vote is the judge's noise, not the answer's.
-        ("scorer", "varchar", ("llm", "code", "")), ("judge_votes", "varchar", V),
+        ("scorer", "varchar", ("llm", "code", "person", "")), ("judge_votes", "varchar", V),
         ("judge_agree", "boolean", V),
         # The content of the question it answered (case.content_sha).
         ("case_sha", "varchar", V)]),
+    # A person's correction of one answer's verdict (`R override`). The
+    # judge's answer row stays as it was; the history reads this outcome
+    # over it, with `scorer` read as `person`.
+    "answer_override": (("run_id", "qid", "attempt"), [
+        ("run_id", "varchar", V), ("qid", "varchar", V), ("attempt", "integer", V),
+        ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("at", "timestamp", V),
+        ("outcome", "varchar", ANSWER_OUTCOMES), ("reviewer", "varchar", V), ("reason", "varchar", V)]),
     # One sample of a run's answers judged again (check_judge.py --from-run),
     # once per set version: how often a verdict the judge was sure of came out
     # differently, which says whether its confidence can be trusted.
@@ -610,7 +622,8 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
 # longer value is cut, and ends with CUT.
 STORED_TEXT = {("answer", "final_query"): 4000, ("answer", "answer_text"): 2000,
                ("answer", "judge_reason"): 4000, ("timing", "query_text"): 4000,
-               ("candidate", "title"): 200, ("candidate", "summary"): 2000, ("step", "label"): 120}
+               ("candidate", "title"): 200, ("candidate", "summary"): 2000, ("step", "label"): 120,
+               ("answer_override", "reason"): 500}
 CUT = " […]"
 
 
@@ -1101,9 +1114,13 @@ def cmd_begin(a) -> int:
     st.update(workflow=wf, target=a.target, base_version=a.base_version, seq=1, last_task=a.task,
               started_at=now(),
               checks={}, candidates={}, check_n=0, replay_n=0, option_n=0, known=known)
+    import ledger
+    harness = ledger.skills_git_sha(HERE.parent.parent) or ""
     write(a.out, "workflow", wf, [{"workflow_run_id": wf, "target": a.target, "origin": a.origin,
                                    "started_at": now(), "base_version": a.base_version,
-                                   "request": a.request, "agents_version": a.agents_version}])
+                                   "request": a.request, "agents_version": a.agents_version,
+                                   "harness_commit": harness.removesuffix("-dirty") or None,
+                                   "harness_dirty": harness.endswith("-dirty") if harness else None}])
     seq = st.next_seq()
     st["step"] = {"seq": seq, "task": a.task}
     st.save()
@@ -3397,6 +3414,27 @@ def cmd_review(a) -> int:
     return 0
 
 
+def cmd_override(a) -> int:
+    """A person's correction of one answer's verdict. The judge's row stays;
+    an `answer_override` row says what the person decided and why. It
+    writes what they said and never reads or prints a golden value."""
+    st = State.load(a.out)
+    st.wf
+    if a.outcome not in ("pass", "fail"):
+        raise Refused(f"Invalid --outcome: expected pass or fail, got {a.outcome!r}.", "--outcome pass")
+    if not a.reviewer or not (a.why or "").strip():
+        raise Refused("an override names who decided and why.", "--reviewer <name> --why '<one line>'")
+    n = int(st.get("override_n", 0)) + 1
+    st["override_n"] = n
+    st.save()
+    write(a.out, "answer_override", f"{st.wf}_ov{n}{resumed_tag(st)}", [{
+        **base_row(st), "run_id": a.run, "qid": a.qid, "attempt": a.attempt, "at": now(),
+        "outcome": a.outcome, "reviewer": a.reviewer,
+        "reason": clip("answer_override", "reason", a.why, one_line=True)}])
+    print(f"# {a.run} {a.qid}: {a.outcome}, by {a.reviewer}", file=sys.stderr)
+    return 0
+
+
 def cmd_judge_check(a) -> int:
     """Judge a sample of one quality run's answers again (`check_judge.py
     --from-run`), and store how often a verdict changed as a `judge_check` row.
@@ -4148,6 +4186,14 @@ def parser() -> argparse.ArgumentParser:
     rv.add_argument("--select", default=None, help="qids: retired questions to measure again")
     rv.add_argument("--reviewer", default=None, help="who decided")
 
+    ov = P("override", "a person's correction of one answer's verdict; the judge's row stays")
+    ov.add_argument("--run", required=True, help="the measurement's run id")
+    ov.add_argument("--qid", required=True)
+    ov.add_argument("--attempt", type=int, default=0)
+    ov.add_argument("--outcome", required=True, help="pass or fail")
+    ov.add_argument("--reviewer", default=None, help="who decided")
+    ov.add_argument("--why", default=None, help="one line: why the verdict was wrong")
+
     rp = P("repair", "what the repair agent settled for one question: a key, a rubric or a wording repaired, "
                      "or the question held for a person (the repair agent only)")
     rp.add_argument("--qid", required=True)
@@ -4192,7 +4238,7 @@ VERBS = {"begin": cmd_begin, "measure": cmd_measure, "check": cmd_check, "candid
          "decide": cmd_decide, "predict": cmd_predict, "reject": cmd_reject, "pr": cmd_pr,
          "candidate-status": cmd_candidate_status, "end": cmd_end, "exec": cmd_exec,
          "sample-logs": cmd_sample_logs, "options": cmd_options, "push": cmd_push,
-         "set-rows": cmd_set_rows, "parquet": cmd_parquet, "review": cmd_review, "repair": cmd_repair,
+         "set-rows": cmd_set_rows, "parquet": cmd_parquet, "review": cmd_review, "override": cmd_override, "repair": cmd_repair,
          "flush": cmd_flush, "judge-check": cmd_judge_check}
 
 

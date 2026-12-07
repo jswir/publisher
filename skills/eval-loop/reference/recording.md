@@ -86,6 +86,13 @@ Storage holds two kinds of rows:
   not read them: not the `answer` CSVs in `<out>`, and not `-opt`'s
   `answers` source (the blind rule).
 
+**A person corrects a verdict** with `R override --run R --qid Q --outcome
+pass|fail --reviewer P --why "..."`. Only the person runs it, after reading
+the answer and its key in the app; you never do. The judge's row stays, and
+the history reads the person's outcome, with `scorer` read as `person`. Each
+workflow row names the skills commit it ran with (`harness_commit`, and
+`harness_dirty` when the skills differed from it), so a run can be run again.
+
 **Who sees a golden.** The history app shows goldens to the person: a
 question's page and an answer's page show the key's value (or, for a
 question the data cannot answer, the refusal that is right), its canonical

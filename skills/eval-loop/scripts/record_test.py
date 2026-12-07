@@ -2456,7 +2456,7 @@ class NamesTest(unittest.TestCase):
         names += [record.table_name(t, f"{wf}_k99") for t in ("case", "golden", "case_ask", "review")]
         names += [record.table_name(t, f"{wf}_s99_r0a1b") for t in ("set_version", "set_member", "case", "golden")]
         names += [record.table_name(t, f"{cid}_d9_r0a1b") for t in ("decision", "decision_question")]
-        names += [record.table_name("candidate_target", cid)]
+        names += [record.table_name("candidate_target", cid), record.table_name("answer_override", f"{wf}_ov99_r0a1b")]
         names += [record.table_name("check_run", record.check_batch(wf, 12, "confirm", 3, "unverified"))]
         names += [record.table_name(t, f"{record.slug(TARGET)}_seed_0123abcd") for t in ("case", "golden", "set_meta")]
         for n in names:
@@ -2772,6 +2772,36 @@ class DecisionTest(Base):
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.splitlines(), ["q1|1|true|false|0.167", "q3|1|false|true|0.167"])
+
+
+class OverrideTest(Base):
+    """A person's correction of one verdict: the judge's row stays, and the
+    history reads the person's outcome."""
+
+    def test_an_override_changes_what_the_history_reads_not_the_judge_row(self):
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.fake.default = {**{q: "match" for q in QIDS}, "q1": "no_match"}
+        self.R("measure")
+        run = self.rows("opt_measurement__")[0]["run_id"]
+        self.assertIn("who decided", self.refused("override", "--run", run, "--qid", "q1", "--outcome", "pass"))
+        self.assertIn("--outcome", self.refused("override", "--run", run, "--qid", "q1", "--outcome", "near",
+                                                "--reviewer", "p", "--why", "w"))
+        self.R("override", "--run", run, "--qid", "q1", "--outcome", "pass", "--reviewer", "a person",
+               "--why", "the key rounds; the answer is right")
+        (q1,) = [a for a in self.rows("opt_answer__") if a["qid"] == "q1"]
+        self.assertEqual(q1["outcome"], "fail")
+        (wf,) = self.rows("opt_workflow__")
+        self.assertIn(wf["harness_dirty"], ("true", "false"))
+        if not shutil.which("duckdb"):
+            return
+        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.out.glob(f"{record.PREFIX}{t}__*.csv"))]
+                 for t in record.SCHEMA}
+        src = history_model.sources(parts, TARGET)
+        r = subprocess.run(["duckdb", "-list", "-noheader", "-c",
+                            f"select outcome, judge_outcome, scorer, overridden_by from ({src['answer']}) where qid = 'q1';"
+                            f"select passed from ({src['measurement_totals']})"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), ["pass|fail|person|a person", str(len(QIDS))])
 
 
 class HistoryModelTest(unittest.TestCase):
@@ -3115,7 +3145,8 @@ class SchemaTest(unittest.TestCase):
         text = {"final_query", "answer_text", "judge_reason", "query_text", "title", "summary", "label"}
         have = {(t, c) for t, (_, cols) in record.SCHEMA.items() if t not in record.SET_TABLES
                 for c, _, _ in cols if c in text and (t, c) != ("log_sample", "label")}
-        self.assertEqual(have, set(record.STORED_TEXT))
+        # A person's reason for an override is free text too (its name is a code elsewhere).
+        self.assertEqual(have | {("answer_override", "reason")}, set(record.STORED_TEXT))
         # A judge's reason is stored whole: a long one is not cut at a few lines.
         self.assertEqual(record.clip("answer", "judge_reason", "x" * 999), "x" * 999)
         self.assertEqual(record.clip("answer", "judge_reason", "x" * 9999)[-len(record.CUT):], record.CUT)

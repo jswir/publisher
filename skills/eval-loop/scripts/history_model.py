@@ -925,6 +925,16 @@ TIMELINE = """select t.*, t.workflow_run_id || '|' || t.what || '|' || t.row_id 
     from ({candidate_event}) e
     left join ({candidate}) c on c.candidate_id = e.candidate_id) t"""
 
+# An answer as the history reads it: a person's override (record.py's
+# answer_override) replaces the judge's outcome, and its scorer reads
+# `person`; the judge's own outcome stays beside it.
+ANSWER_WITH_OVERRIDE = """select a.* replace (
+        coalesce(o.outcome, a.outcome) as outcome,
+        case when o.outcome is null then a.passed else o.outcome = 'pass' end as passed,
+        case when o.outcome is null then a.scorer else 'person' end as scorer),
+      a.outcome as judge_outcome, o.reviewer as overridden_by, o.reason as override_reason
+    from ({answer_stored}) a
+    left join ({answer_override}) o on o.run_id = a.run_id and o.qid = a.qid and o.attempt = a.attempt"""
 CHECK_WITH_RUNS = """select k.*, r.run_a, r.run_b, r.first_run from ({check_stored}) k
     left join (select workflow_run_id, check_n,
                       string_agg(run_id, ',' order by "position") filter (where side = 'a') as run_a,
@@ -1894,6 +1904,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     # never split. A candidate with its targets, comma-joined for a person
     # to read: from candidate_target.
     body["check_stored"], body["candidate_stored"] = body["check"], body["candidate"]
+    body["answer_stored"] = body["answer"]
     needs: dict[str, list[str]] = {}
 
     def part(name: str, template: str, reads: str, **words: str) -> None:
@@ -1904,6 +1915,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
                                      scored=SCORED, scored_a="a." + SCORED, **words)
 
     part("check", CHECK_WITH_RUNS, "check_stored check_run")
+    part("answer", ANSWER_WITH_OVERRIDE, "answer_stored answer_override")
     part("candidate", CANDIDATE_WITH_TARGETS, "candidate_stored candidate_target")
     part("steps", STEPS, "step")
     part("kind_status", KIND_STATUS, "steps")
