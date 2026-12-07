@@ -288,6 +288,10 @@ KIND_STATUS_LABELLED = """select k.*, {kind} as kind_label, {status} as status_l
 # `paired_with`.
 CANDIDATE_RUNS_ALL = """select * from ({candidate_run})"""
 
+# An edit whose answers take more than this share more tokens than its base's
+# is flagged beside its effect. A flag only: the keep rule decides on answers.
+TOKEN_RISE = 0.25
+
 # What the app calls a candidate. The number is only a prefix: "Candidate 1: season doc".
 CANDIDATE_TITLE = "'Candidate ' || coalesce(n::varchar, '?') || coalesce(': ' || nullif(title, ''), '')"
 
@@ -336,7 +340,9 @@ CANDIDATE_STATUS = """with ev as (
       select cr.candidate_id, case when cr.role = 'confirm' and m.draft then 'kept_confirm' else cr.role end as role,
         coalesce(nullif(m.side, ''), 'a') as side,
         sum(m.passed) as passed, sum(m.decided) as out_of, sum(m.total_ms) as total_ms,
-        max(m.p50_ms) as p50_ms, max(m.p95_ms) as p95_ms
+        max(m.p50_ms) as p50_ms, max(m.p95_ms) as p95_ms,
+        sum(coalesce(m.input_tokens, 0) + coalesce(m.output_tokens, 0)) as tokens,
+        sum(m.answers_with_tokens) as token_answers
       from ({candidate_run}) cr
       -- a rerun answers a few chosen questions, not the set: not an effect
       join (select * from ({measurement_totals}) where rerun is null) m using (run_id)
@@ -344,7 +350,9 @@ CANDIDATE_STATUS = """with ev as (
       group by all
       union all
       select cr.candidate_id, cr.role, coalesce(nullif(m.side, ''), 'a'),
-        count(*) filter (where a.outcome = 'pass'), count(*) filter (where {scored_a}), null, null, null
+        count(*) filter (where a.outcome = 'pass'), count(*) filter (where {scored_a}), null, null, null,
+        sum(coalesce(a.input_tokens, 0) + coalesce(a.output_tokens, 0)) filter (where a.input_tokens is not null),
+        count(a.input_tokens)
       from ({candidate_run}) cr
       join (select * from ({measurement_totals}) where rerun is null) m using (run_id)
       join ({answer}) a on a.run_id = cr.run_id
@@ -354,7 +362,7 @@ CANDIDATE_STATUS = """with ev as (
       -- the base on every question it answered: what a confirm is compared with
       union all
       select cr.candidate_id, 'baseline_every', coalesce(nullif(m.side, ''), 'a'), sum(m.passed), sum(m.decided), null,
-        null, null
+        null, null, null, null
       from ({candidate_run}) cr
       join (select * from ({measurement_totals}) where rerun is null) m using (run_id)
       where cr.role = 'baseline'
@@ -381,7 +389,14 @@ CANDIDATE_STATUS = """with ev as (
         max(case when role = 'baseline' then p50_ms end) as baseline_p50_ms,
         max(case when role = 'baseline' then p95_ms end) as baseline_p95_ms,
         max(case when role = 'confirm' then p50_ms end) as confirm_p50_ms,
-        max(case when role = 'confirm' then p95_ms end) as confirm_p95_ms
+        max(case when role = 'confirm' then p95_ms end) as confirm_p95_ms,
+        -- what an answer took in tokens (the answerer's, read and written), on the
+        -- base and with the edit, over the same runs as its effect: shown beside
+        -- the effect, never part of the keep rule
+        sum(case when role = 'baseline' then tokens end) / nullif(sum(case when role = 'baseline' then token_answers end), 0)
+          as baseline_tokens_per_answer,
+        sum(case when role = 'candidate' then tokens end) / nullif(sum(case when role = 'candidate' then token_answers end), 0)
+          as candidate_tokens_per_answer
       from t group by candidate_id),
     -- a latency candidate's measured effect: its latest valid confirm replay
     -- (not aborted, and a stored table answered some of it: one no table
@@ -434,6 +449,10 @@ CANDIDATE_STATUS = """with ev as (
            when predicted_after is not null then 'predicted' end as effect_kind
       from j)
     select candidate_id, target, coalesce(status, 'open') as status,
+      baseline_tokens_per_answer, candidate_tokens_per_answer,
+      candidate_tokens_per_answer / nullif(baseline_tokens_per_answer, 0) - 1 as token_change,
+      coalesce(candidate_tokens_per_answer / nullif(baseline_tokens_per_answer, 0) - 1 > {token_rise}, false)
+        as token_rise_large,
       case when undecided then 'stopped before it was decided'
            when status = 'undecided' then 'undecided: ' || coalesce({undecided_label}, 'its confirm replay settled nothing')
            else {status_label} end as status_label,
@@ -1727,7 +1746,9 @@ source: candidates is {db}.sql(\"\"\"{candidate}\"\"\") extend {{
       candidate_status.effect_after, candidate_status.effect_after_of,
       candidate_status.baseline_p50_ms, candidate_status.baseline_p95_ms,
       candidate_status.confirm_p50_ms, candidate_status.confirm_p95_ms,
-      candidate_status.confirm_test_package_words
+      candidate_status.confirm_test_package_words,
+      candidate_status.baseline_tokens_per_answer, candidate_status.candidate_tokens_per_answer,
+      candidate_status.token_change, candidate_status.token_rise_large
     order_by: last_event_at desc, candidate_id desc
   }}
   // Candidates tried and not kept, with the rules or reason that stopped
@@ -1975,7 +1996,10 @@ source: workflows is {db}.sql(\"\"\"{workflow_named}\"\"\") extend {{
         candidates.candidate_status.effect_after_of, candidates.candidate_status.predicted_metric,
         candidates.candidate_status.baseline_p50_ms, candidates.candidate_status.baseline_p95_ms,
         candidates.candidate_status.confirm_p50_ms, candidates.candidate_status.confirm_p95_ms,
-        candidates.candidate_status.confirm_test_package_words
+        candidates.candidate_status.confirm_test_package_words,
+        candidates.candidate_status.baseline_tokens_per_answer,
+        candidates.candidate_status.candidate_tokens_per_answer,
+        candidates.candidate_status.token_change, candidates.candidate_status.token_rise_large
       order_by: candidate_id
     }}
     order_by: started_at desc
@@ -2127,7 +2151,8 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          stop_reason_label=step_reason_sql("stop_reason"),
          status_label=label("coalesce(status, 'open')", STATUS_LABEL),
          kind_label=label("'improve_' || kind", KIND_LABEL),
-         reason_words=words_sql("rejected_because", REASON_LABEL), candidate_title=CANDIDATE_TITLE)
+         reason_words=words_sql("rejected_because", REASON_LABEL), candidate_title=CANDIDATE_TITLE,
+         token_rise=str(TOKEN_RISE))
     low, high = wilson_sql("passed", "scored")
     part("answer_detail", ANSWER_DETAIL, "answer case flip measurement_labelled", cause_label=label("f.cause", FLIP_LABEL))
     part("check_labelled", CHECK_LABELLED, "check measurement_labelled",

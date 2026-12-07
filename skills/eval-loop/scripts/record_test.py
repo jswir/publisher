@@ -2627,6 +2627,15 @@ class TwoTargetTest(unittest.TestCase):
         # alpha's quality loop ran a day before beta's: it is next
         self.assertLess(t["alpha"]["quality_turn_at"], t["beta"]["quality_turn_at"])
 
+    def test_token_change_beside_the_effect(self):
+        shared = history_model.sources(self.parts)
+        c = {json.loads(r)["target"]: json.loads(r) for r in self.rows(shared["candidate_status"])}
+        # alpha: 110 tokens an answer on the base, 210 with the edit: a large rise, flagged
+        self.assertAlmostEqual(float(c["alpha"]["baseline_tokens_per_answer"]), 110)
+        self.assertAlmostEqual(float(c["alpha"]["candidate_tokens_per_answer"]), 210)
+        self.assertEqual(c["alpha"]["token_rise_large"], "true")
+        self.assertAlmostEqual(float(c["beta"]["token_change"]), 1810 / 910 - 1)
+
 
 class CandidateOutcomeTest(unittest.TestCase):
     """A candidate's status in the history model: among a confirm's outcomes

@@ -145,6 +145,21 @@ export function effectText(c) {
   }
   return c.effect_from === 'confirm' ? `${t} on ${c.confirm_test_package_words || 'the published version'}` : c.effect_from === 'confirm_check' ? `${t} on every question, with every kept edit` : t
 }
+/**
+ * What an edit did to the answerer's tokens, beside its effect on answers: "tokens per answer 110 → 210 (+91%, a large
+ * rise)". The model decides what is large (history_model.py's TOKEN_RISE); the keep rule never reads tokens. Null when
+ * either side recorded none.
+ */
+export function tokenChangeText(c) {
+  if (!c || c.baseline_tokens_per_answer == null || c.candidate_tokens_per_answer == null) return null
+  const n = (v) => Math.round(Number(v)).toLocaleString('en-US')
+  const change = c.token_change == null ? '' : `${Number(c.token_change) >= 0 ? '+' : ''}${Math.round(Number(c.token_change) * 100)}%`
+  const large = isTrue(c.token_rise_large) ? 'a large rise' : ''
+  const note = [change, large].filter(Boolean).join(', ')
+  return `tokens per answer ${n(c.baseline_tokens_per_answer)} → ${n(c.candidate_tokens_per_answer)}${note ? ` (${note})` : ''}`
+}
+/** An edit's effect on answers, and beside it its change in tokens. */
+export const effectWithTokens = (c) => [effectText(c), tokenChangeText(c)].filter(Boolean).join('; ') || null
 /** What a stored prediction or replay number measures, said before it. */
 export const METRIC_WORDS = { p95_ms: 'slowest 5% of queries ', p50_ms: 'typical query ', total_ms: 'every query’s time added up ' }
 /** A stored boolean, which a query may return as text. */

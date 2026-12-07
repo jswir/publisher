@@ -37,7 +37,7 @@
 // sentences from them. It shows answer keys: the app is for the people optimizing, and only modelers can open the
 // package. (The scripts an agent runs never print one.) DOM calls only: no model value passes through innerHTML.
 import { dataApp, block as kitBlock, dataTable, pageHead, blocks, h as kitH, query as kitQuery, S, C, store } from './kit/kit.js'
-import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, answerKey, pValue, surePct, sureLine, changeLine, stabilityLine, errorText, sourceWords,
+import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, pValue, surePct, sureLine, changeLine, stabilityLine, errorText, sourceWords,
   queryLine, histogram, parse, notScored, delta, isTrue, selectionText, recentLine, rangesOverlap, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy,
   groupTries, tryWords, wasCut, withoutMoney } from './words.js'
 
@@ -406,7 +406,7 @@ function overview() {
       draw: ([rows], body) => {
         const kept = rows.filter(isKept)
         if (!kept.length) return put(body, state(rows.length ? 'No candidate was kept, so nothing changed in the package. The Candidates page says why each one was not kept.' : 'No edit to the package has been tried yet. An improve-quality or improve-latency run records each candidate it tries here.'))
-        put(body, h('ul', { class: 'story' }, kept.map((c) => h('li', {}, link('candidate', c.candidate_id, c.title), ' · ', status(c.status, c.status_label), effectText(c) ? ` · ${effectText(c)}` : '', c.pr_url ? [' · ', prLink(c)] : ''))))
+        put(body, h('ul', { class: 'story' }, kept.map((c) => h('li', {}, link('candidate', c.candidate_id, c.title), ' · ', status(c.status, c.status_label), effectWithTokens(c) ? ` · ${effectWithTokens(c)}` : '', c.pr_url ? [' · ', prLink(c)] : ''))))
       },
     }),
     runsTable({ kicker: 'Recent runs', limit: 8 }),
@@ -707,7 +707,7 @@ function runStory(d, w, story) {
   const cands = arr(w.candidates).filter((c) => c.candidate_id)
   for (const c of cands) {
     const why = candidateWhy(c, candidateStory(c.candidate_id, story))
-    out.push(h('li', {}, link('candidate', c.candidate_id, c.title), ': ', why || [status(c.status, candidateStatus(c)), '.'], effectText(c) ? ` ${c.kind === 'latency' ? 'Predicted or measured, before and with it' : 'Questions right before and with it'}: ${effectText(c)}.` : '', c.pr_url ? [' ', prLink(c), '.'] : ''))
+    out.push(h('li', {}, link('candidate', c.candidate_id, c.title), ': ', why || [status(c.status, candidateStatus(c)), '.'], effectWithTokens(c) ? ` ${c.kind === 'latency' ? 'Predicted or measured, before and with it' : 'Questions right before and with it'}: ${effectWithTokens(c)}.` : '', c.pr_url ? [' ', prLink(c), '.'] : ''))
   }
   const improved = arr(w.kinds).some((k) => String(k.kind).startsWith('improve_'))
   if (improved && !cands.length) out.push(h('li', {}, 'It was an improve run, and it ', b2('tried no candidate'), '. The timeline below shows how far it got.'))
@@ -757,7 +757,7 @@ function candidateWhy(c, st) {
   if (c.kind === 'quality') return `Kept by the keep rule${targetsLine(st.targets) ? `: ${targetsLine(st.targets)}, and no other question regressed. ${sureLine(st.targets.p, st.targets.n)}` : '.'}`.replace(/\. $/, '.')
   return ''
 }
-const candidateRow = (c, evidence) => ({ ...c, state: candidateStatus(c), why: candidateWhy(c, candidateStory(c.candidate_id, evidence)), effect: effectText(c) || '', pr: c.pr_number ? `Pull request ${c.pr_number}` : '', run: runName(c.workflow_run_id) })
+const candidateRow = (c, evidence) => ({ ...c, state: candidateStatus(c), why: candidateWhy(c, candidateStory(c.candidate_id, evidence)), effect: effectWithTokens(c) || '', pr: c.pr_number ? `Pull request ${c.pr_number}` : '', run: runName(c.workflow_run_id) })
 const CANDIDATE_COLUMNS = [{ key: 'candidate_id', label: 'Candidate', format: candidateName }, { key: 'state', label: 'Status' }, { key: 'effect', label: 'Effect (quality: right before → with it, try 1 and try 2, on the questions its tries answered)' }, { key: 'why', label: 'Why' }, { key: 'pr', label: 'Pull request' }]
 function candidatesPage() {
   const is = (...ss) => (c) => ss.includes(c.status)
@@ -799,7 +799,7 @@ function candidatePage(s) {
             part('What it changed, and why', c.summary ? h('p', { class: 'text text--prose', text: c.summary }) : missing(c.titled ? 'No summary was recorded with it. Its pull request describes the edit.' : 'Its title and summary were not stored: it was recorded before optimize-agents 0.0.32. The run’s reply or pull request describes the edit.')),
             facts([['Kind', c.kind_label], ['Status', status(c.status, candidateStatus(c))], ['Run', link('run', c.workflow_run_id, runName(c.workflow_run_id))],
               ['Built on', c.base_candidate_id ? link('candidate', c.base_candidate_id, `Kept candidate: ${candidateName(c.base_candidate_id)}`) : `The published model${c.base_version ? `, version ${c.base_version}` : ''}`],
-              [isTrue(c.screened_on_focus) ? 'Right on its focus questions, try 1 and try 2' : 'Right over the whole set, try 1 and try 2', c.kind === 'quality' ? effectText(c) : null], ['Pull request', c.pr_url || c.pr_number ? h('span', {}, prLink(c)) : null], ['Published as', c.version]]),
+              [isTrue(c.screened_on_focus) ? 'Right on its focus questions, try 1 and try 2' : 'Right over the whole set, try 1 and try 2', c.kind === 'quality' ? effectText(c) : null], ['Tokens per answer, before and with it', tokenChangeText(c)], ['Pull request', c.pr_url || c.pr_number ? h('span', {}, prLink(c)) : null], ['Published as', c.version]]),
             targets.length ? part(targets.length === 1 ? 'The question it aimed to fix' : `The ${targets.length} questions it aimed to fix`, h('ul', { class: 'rows' }, targets.map((q) => h('li', {}, link('question', q, questionText(q)))))) : null,
             opt ? part('The option it wrote', h('p', { text: LATENCY_GOAL }), optionFacts(opt), h('p', { class: 'lead2__say' }, link('option', opt.key, 'Open the option'), ' for each query’s predicted time with it.')) : null,
             part('Its life', h('ol', { class: 'timeline timeline--dated' }, rs[1].map((e) => h('li', {}, h('span', { class: 'timeline__at', text: when(e.at) }),

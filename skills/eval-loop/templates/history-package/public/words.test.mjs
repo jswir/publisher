@@ -1,7 +1,7 @@
 // node --test words.test.mjs : the app's number formats and words. Not copied into a package.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, answerKey, outcomeText, fisher, pValue, surePct, sureLine, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, groupTries, tryWords, wasCut, withoutMoney } from './words.js'
+import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, fisher, pValue, surePct, sureLine, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, groupTries, tryWords, wasCut, withoutMoney } from './words.js'
 
 test('times are UTC and never a raw timestamp', () => {
   assert.equal(when('2026-12-02T19:08:58.000Z'), 'Dec 2, 19:08')
@@ -237,4 +237,14 @@ test('a try measured in parts is one measurement, with its parts inside', () => 
 test('text cut when it was stored is told from text that was not', () => {
   assert.equal(wasCut('The answer gives 42, which […]'), true)
   assert.equal(wasCut('The answer gives 42.'), false)
+})
+
+test('an edit shows its token change beside its effect, and a large rise is said', () => {
+  const c = { effect_kind: 'measured', effect_from: 'candidate', base_a: 3, cand_a: 5, base_b: 3, cand_b: 4, out_of: 10,
+    baseline_tokens_per_answer: 110, candidate_tokens_per_answer: 210.4, token_change: 0.9127, token_rise_large: 'true' }
+  assert.equal(tokenChangeText(c), 'tokens per answer 110 → 210 (+91%, a large rise)')
+  assert.equal(effectWithTokens(c), '3 → 5 and 3 → 4 of 10; tokens per answer 110 → 210 (+91%, a large rise)')
+  assert.equal(tokenChangeText({ ...c, token_change: -0.1, token_rise_large: false }), 'tokens per answer 110 → 210 (-10%)')
+  assert.equal(tokenChangeText({ ...c, candidate_tokens_per_answer: null }), null)
+  assert.equal(effectWithTokens({ ...c, baseline_tokens_per_answer: null }), '3 → 5 and 3 → 4 of 10')
 })
