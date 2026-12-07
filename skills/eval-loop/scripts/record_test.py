@@ -4201,5 +4201,43 @@ class JudgeCheckTest(Base):
         self.refused("judge-check")
 
 
+class WrapperTest(unittest.TestCase):
+    """scripts/R: record.py with --set and --out from R_SET and R_OUT, the
+    verb first. Run against a stub record.py that prints what it got."""
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        shutil.copy(HERE / "R", self.tmp / "R")
+        (self.tmp / "record.py").write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n")
+
+    def run_r(self, *args, **env):
+        base = {k: v for k, v in os.environ.items() if k not in ("R_SET", "R_OUT")}
+        # zsh, where a variable holding the command fails, when it is here.
+        shell = shutil.which("zsh") or "sh"
+        return subprocess.run([shell, "-c", '"$0" "$@"', str(self.tmp / "R"), *args],
+                              env={**base, **env}, capture_output=True, text=True)
+
+    def test_the_verb_comes_first_then_set_and_out(self):
+        r = self.run_r("exec", "--", "EVAL", "diagnose", "--run", "a b", R_SET="/s et", R_OUT="/o")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout),
+                         ["exec", "--set", "/s et", "--out", "/o", "--", "EVAL", "diagnose", "--run", "a b"])
+
+    def test_without_both_variables_it_refuses_and_says_how_to_fix(self):
+        r = self.run_r("measure", R_SET="/s")
+        self.assertEqual((r.returncode, r.stdout), (2, ""))
+        self.assertIn("Fix: export R_SET=<set> R_OUT=<work>/opt", r.stderr)
+
+    def test_help_needs_no_variables(self):
+        r = self.run_r("--help")
+        self.assertEqual(json.loads(r.stdout), ["--help"])
+
+    def test_it_is_executable_posix_sh(self):
+        self.assertTrue(os.access(HERE / "R", os.X_OK))
+        self.assertEqual((HERE / "R").read_text().splitlines()[0], "#!/bin/sh")
+        self.assertEqual(subprocess.run(["sh", "-n", str(HERE / "R")]).returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

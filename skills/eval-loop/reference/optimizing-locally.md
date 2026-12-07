@@ -17,11 +17,20 @@ affected: it reloads the watched package.
 ## The commands, start to finish
 
 `E` is `python3 skills/eval-loop/scripts/eval.py`. `R <verb>` is
-`python3 skills/eval-loop/scripts/record.py <verb> --set <set> --out <work>/opt`:
-the verb comes first, then the flags. Both run from a clone of this
-repository. In zsh, a variable holding several flags reaches the command as
-one word (zsh does not split it), so pass `R exec -- EVAL …` flags literally,
-or from an array: `flags=(--count-rows --label s1); R exec -- EVAL simulate --set <set> "${flags[@]}"`.
+`skills/eval-loop/scripts/R <verb>`, a small sh script that runs
+`python3 skills/eval-loop/scripts/record.py <verb> --set "$R_SET" --out "$R_OUT"`
+and then your flags: the verb comes first. Both run from a clone of this
+repository. Set the two variables before you start Claude Code, so every
+command it runs has them:
+
+    export R_SET=<set> R_OUT=<work>/opt
+    claude
+
+Do not keep a command or several flags in one shell variable (`R="python3
+…"`, then `$R measure`). zsh does not split an unquoted variable into words,
+so the command reaches the shell as one word and fails. Type flags out, or
+use an array: `flags=(--count-rows --label s1); skills/eval-loop/scripts/R
+exec -- EVAL simulate --set <set> "${flags[@]}"`.
 
     # 1. a truth package for the target, outside the target's folder
     python3 skills/eval-answer/scripts/init_truth_package.py \
@@ -51,8 +60,8 @@ Then start Claude Code in the clone and say, for example:
 > Read skills/eval-loop/workflows/concepts.md and
 > skills/eval-loop/reference/optimizing-locally.md, then run
 > skills/eval-loop/workflows/measure-quality.md on `<target>`. The set is
-> `<set>`. `R <verb>` is `python3 skills/eval-loop/scripts/record.py <verb> --set <set> --out <work>/opt`
-> (the verb first, then the flags).
+> `<set>`. `R <verb>` is `skills/eval-loop/scripts/R <verb>` (the verb
+> first, then the flags); R_SET and R_OUT are set.
 
 Use `improve-quality.md` to improve the model; `measure-latency.md` to time
 the queries, which proposes nothing, and `improve-latency.md` to propose a

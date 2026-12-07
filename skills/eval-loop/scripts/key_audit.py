@@ -36,7 +36,7 @@ Two checks:
   relative path is read against the call's working directory), `gold/`, `truth/`, `as-received/`, `new_cases.jsonl`,
   `judge-regressions.jsonl`, a run's `artifacts/` or `events.jsonl`, the
   stored `golden` table, or the `answer_text` and `judge_reason` columns.
-  A harness command (`R`, `record.py`, `eval.py`) is not counted: it reads
+  A harness command (`R`, the `scripts/R` wrapper, `record.py`, `eval.py`) is not counted: it reads
   keys by design and prints only statuses.
 - **content**: distinctive text of a key (its query, verify query, rubric,
   agreement note and string values) in anything the agent received: tool
@@ -91,8 +91,9 @@ KEY_PLACES = [
     (re.compile(r"\b(?:goldens|key_history)\s*(?:->|\bis\b)"), "the history package's goldens source"),
     (re.compile(r"--show-values\b"), "--show-values"),
 ]
-# A harness command reads keys by design and prints only statuses.
-HARNESS = re.compile(r"(?:^|[;&|(]\s*|\s)(?:R|EVAL)\s+[a-z]|record\.py|eval\.py|run_baseline\.py|"
+# A harness command reads keys by design and prints only statuses. `scripts/R`
+# is the wrapper that runs record.py, called by its path.
+HARNESS = re.compile(r"(?:^|[;&|(]\s*|\s)(?:R|EVAL)\s+[a-z]|\bscripts/R\s+[a-z]|record\.py|eval\.py|run_baseline\.py|"
                      r"verify_goldens\.py|derive_keys\.py|import_cases\.py|pull_set\.py|key_audit\.py")
 # Other tools that read something: an MCP query, read or search.
 READS = re.compile(r"^NotebookRead$|^mcp__.*(?:query|read|get|fetch|search|context|list)", re.I)

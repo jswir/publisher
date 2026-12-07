@@ -302,6 +302,13 @@ class ConductorScopeTest(unittest.TestCase):
         self.assertEqual(rc, 3)
         self.assertIn("could not audit", err.getvalue())
 
+    def test_the_r_wrapper_called_by_its_path_is_the_harness(self):
+        # optimizing-locally.md runs R as skills/eval-loop/scripts/R. Its mark
+        # names the conductor, as a bare `R begin` does.
+        self.write(self.main, begin(cmd="skills/eval-loop/scripts/R begin --task improve-quality --target t"))
+        self.assertEqual(self.audit(), [])
+        self.assertFalse(key_audit.HARNESS.search("cat /x/R begin"))
+
     def test_a_mark_in_a_non_harness_command_does_not_count(self):
         # `cat` of another agent's transcript shows its mark: that does not
         # make this agent the conductor.
