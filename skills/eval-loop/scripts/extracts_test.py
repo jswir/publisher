@@ -123,6 +123,28 @@ class InTheSimulation(Model):
                if t["kind"] == "extract"]
         self.assertEqual([(t["source"], t["freshness_window_hours"]) for t in got], [("orders", 24.0)])
 
+    def test_each_query_or_source_left_out_says_why(self):
+        live = row("a", grouped=["status"], measures=["revenue"])
+        unknown = {**row("b", grouped=["status"], measures=["revenue"]), "served_by": {"kind": None}}
+        served = {**row("c", grouped=["status"], measures=["revenue"]), "served_by": {"kind": "rollup"}}
+        obj = {**self.obj(), "propose_extracts": True}
+        sim.proposed_tables([unknown, served], obj)
+        self.assertEqual(obj["extract_skips"], [
+            "1 query left out (b): no path report says what answered it (a server too old to send "
+            "one, or a host behind a proxy that did not), so it is not known to run live",
+            "1 query left out (c): a table (rollup) already answers it"])
+        why = []
+        sim.extracts.propose([live], self.obj()["extract_model"], skip={"orders"}, why=why)
+        self.assertEqual(why, ["orders: already extracted"])
+        why = []
+        self.assertEqual(sim.extracts.propose([{**live, "shape": {"sourceName": "orders"}}],
+                                              self.obj()["extract_model"], why=why), [])
+        self.assertEqual(why, ["orders: no column of it could be read off the queries' fields"])
+        text = sim.report({"options": [], "predictions": [], "objective": self.obj(), "assumptions": [],
+                           "unmergeable": [], "label": "x", "tier": "estimate", "from": "r",
+                           "packageErrors": [], "extract_skips": obj["extract_skips"]})
+        self.assertIn("extract not proposed: 1 query left out (c): a table (rollup) already answers it", text)
+
 
 if __name__ == "__main__":
     unittest.main()

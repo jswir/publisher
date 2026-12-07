@@ -177,10 +177,12 @@ def needs(row: dict[str, Any], model: dict[str, Any]) -> dict[str, set[str]]:
 
 
 def propose(live: list[dict[str, Any]], model: dict[str, Any],
-            skip: set[str] | None = None) -> list[dict[str, Any]]:
+            skip: set[str] | None = None,
+            why: list[str] | None = None) -> list[dict[str, Any]]:
     """One extract per source the live queries `live` read, their own or
     through a join: the columns those queries read (rule 1), and `requires`,
-    the extracts of the sources its queries join (rule 4)."""
+    the extracts of the sources its queries join (rule 4). Each source left
+    out is said, with why, in `why` when given."""
     cols: dict[str, set[str]] = {}
     joined: dict[str, set[str]] = {}
     for r in live:
@@ -191,8 +193,13 @@ def propose(live: list[dict[str, Any]], model: dict[str, Any],
         if src:
             joined.setdefault(src, set()).update(s for s in got if s != src)
     out = []
+    for s in sorted(set(cols) & (skip or set())):
+        if why is not None:
+            why.append(f"{s}: already extracted")
     for s in sorted(set(cols) - (skip or set())):
         if not cols[s]:
+            if why is not None:
+                why.append(f"{s}: no column of it could be read off the queries' fields")
             continue
         out.append({"kind": KIND, "source": s, "name": f"extract of {s}", "columns": sorted(cols[s]),
                     "grain": [], "measures": [], "tier": "estimate",

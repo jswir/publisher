@@ -399,8 +399,8 @@
                "size": 27456
             },
             "scripts/extracts.py": {
-               "digest": "sha256:8da8fd43e27544b2e6e845d71ae30e6bfebc0dcb0ed25916f68f813bfc59a60c",
-               "size": 11576
+               "digest": "sha256:5120b380e5f2e014a5fb8cc03cc017cac954ed7d51999dac95b4d9f5bd260988",
+               "size": 11933
             },
             "scripts/fetch_transcripts.py": {
                "digest": "sha256:bfcad07cb91fcf752caaa6c0ab7f760bba600e7b4664b6643bbe91919b9fbd8a",
@@ -531,8 +531,8 @@
                "size": 14500
             },
             "scripts/simulate.py": {
-               "digest": "sha256:0daffaf8b2bd79fa7dd4282f942b117e7a667d42fa84cc520488bdda3a900cb7",
-               "size": 141609
+               "digest": "sha256:134166dadffc16e5d4e1ced2df4b127fa41e2bf8164d1e6e4dab64a3f0fcfaca",
+               "size": 143773
             },
             "scripts/truth_query.py": {
                "digest": "sha256:f295b8e0ac69ae8411efc1c9387c5823c37f848ade4134a233ffa8af9b41b618",

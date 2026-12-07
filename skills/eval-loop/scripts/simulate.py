@@ -693,10 +693,41 @@ def proposed_tables(rows: list[dict[str, Any]],
     # model's shape. Builds a day come from freshness.window, which
     # max_staleness_hours maps to (provisional).
     window = (obj or {}).get("max_staleness_hours")
-    for t in [] if not (obj or {}).get("propose_extracts") else extracts.propose(live, (obj or {}).get("extract_model") or extracts.read_model(None)):
+    why: list[str] = []
+    if (obj or {}).get("propose_extracts"):
+        why = extract_skips(rows, live)
+        obj["extract_skips"] = why  # type: ignore[index]
+    for t in [] if not (obj or {}).get("propose_extracts") else extracts.propose(
+            live, (obj or {}).get("extract_model") or extracts.read_model(None), why=why):
         t["freshness_window_hours"] = window
         t["annotation"] = extracts.annotation(t, window)
         out.append(t)
+    return out
+
+
+def extract_skips(rows: list[dict[str, Any]], live: list[dict[str, Any]]) -> list[str]:
+    """Why queries were not used to propose an extract: an extract is
+    proposed only from queries answered live with a path report's shape."""
+    out = []
+    if not rows:
+        return ["the replay holds no queries"]
+    groups: dict[str, list[str]] = {}
+    used = {id(r) for r in live}
+    for r in rows:
+        if id(r) in used:
+            continue
+        k = rules.kind(r)
+        if k is None:
+            reason = ("no path report says what answered it (a server too old to send one, or a "
+                      "host behind a proxy that did not), so it is not known to run live")
+        elif k != rules.LIVE:
+            reason = f"a table ({k}) already answers it"
+        else:
+            reason = "its path report has no query shape, so the columns it reads are unknown"
+        groups.setdefault(reason, []).append(str(r.get("qid")))
+    for reason, qids in groups.items():
+        out.append(f"{len(qids)} quer{'y' if len(qids) == 1 else 'ies'} left out ({', '.join(qids[:5])}"
+                   f"{', ...' if len(qids) > 5 else ''}): {reason}")
     return out
 
 
@@ -1927,6 +1958,8 @@ def report(sim: dict[str, Any]) -> str:
                      f"tableName), or dry-run the build SQL, and set source_bytes = {{ {src} = <bytes> }}")
     for t in sim.get("predicted_refusals") or []:
         lines.append(f"predicted refusal ({t['code']}): {t['why']}")
+    for w in sim.get("extract_skips") or []:
+        lines.append(f"extract not proposed: {w}")
     for w in sim.get("oldFormWarnings") or []:
         lines.append(f"dry run warns: {w}")
     for w in sim.get("legacyAnnotations") or []:
@@ -2401,6 +2434,14 @@ def main(argv: list[str] | None = None) -> int:
         tables = hand_tables(json.loads(a.tables.read_text()))
     else:
         tables = proposed_tables(rows, obj)
+    if a.extracts and (a.candidate or a.tables):
+        obj["extract_skips"] = ["--extracts proposes extracts from the replay's live queries only, so "
+                                "with --candidate or --tables it proposes none"]
+    if a.extracts:
+        made = sorted(t["source"] for t in tables if t.get("kind") == extracts.KIND)
+        print(f"extracts proposed: {', '.join(made) if made else 'none'}", file=sys.stderr)
+        for w in obj.get("extract_skips") or []:
+            print(f"  extract not proposed: {w}", file=sys.stderr)
     if a.answers:
         tables += answer_tables(rows)
     if a.served:
@@ -2468,6 +2509,8 @@ def main(argv: list[str] | None = None) -> int:
            "packageErrors": errors, "oldFormWarnings": old_forms, "legacyAnnotations": legacy,
            "options": opts, "predictions": preds,
            "gate_blocked": blocked,
+           # Why --extracts left a source or a query out (none when not asked).
+           "extract_skips": obj.get("extract_skips") if a.extracts else None,
            # What BigQuery's dry runs said, or why none ran (--dry-run-bytes).
            "dry_run_bytes": dry,
            "predicted_refusals": [p_ for t in tables for p_ in t.get("predicted_refusals") or []],
