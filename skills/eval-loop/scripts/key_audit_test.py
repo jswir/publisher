@@ -60,6 +60,17 @@ class AuditTest(unittest.TestCase):
         self.assertEqual((h["strength"], h["check"], h["tool"], h["tool_use_id"], h["agent"]),
                          ("strong", "inputs", "Read", "toolu_1", "conductor"))
 
+    def test_the_files_holding_the_judges_and_diagnosers_text_are_key_files(self):
+        # The run summary and diagnose's console carry codes, counts and qids
+        # only; the judge's note and reasons stay in these two places.
+        self.write([
+            tool_use(1, "Read", {"file_path": "/w/runs/r1/events.jsonl"}),
+            tool_use(2, "Read", {"file_path": "/w/runs/r1/artifacts/q-7/judge.md"}),
+            tool_use(3, "Bash", {"command": "jq .gold_note /w/runs/r1/events.jsonl"}),
+        ])
+        self.assertEqual([(h["strength"], h["tool_use_id"]) for h in self.hits()],
+                         [("strong", "toolu_1"), ("strong", "toolu_2"), ("strong", "toolu_3")])
+
     def test_harness_commands_and_writes_are_not_reads(self):
         self.write([
             tool_use(1, "Bash", {"command": f"R measure --set {self.set}"}),

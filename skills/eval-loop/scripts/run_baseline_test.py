@@ -1694,7 +1694,7 @@ class RunSummary(unittest.TestCase):
         # The loop variable once shared the name of the `source` parameter.
         body = "\n".join(self.lines(
             source="logs",
-            doubted=[("q1", "verified_wrong", "note", "set")]))
+            doubted=[("q1", "verified_wrong", "set")]))
         self.assertIn("(the set declares)", body)
         self.assertIn("not measured  logged sessions", body)
 
@@ -1796,7 +1796,7 @@ class RunSummary(unittest.TestCase):
     def test_an_untrustworthy_score_is_flagged_above_the_detail(self):
         # A doubted golden is a DATASET problem. Read after the retrieval
         # numbers it looks like one more measurement.
-        lines = self.lines(doubted=[("q7", "suspect", "note", "judge")])
+        lines = self.lines(doubted=[("q7", "suspect", "judge")])
         self.assertLess(self.index_of(lines, "not believed"),
                         self.index_of(lines, "COVERAGE & RETRIEVAL"))
         self.assertIn("NOT model failures",
@@ -1806,8 +1806,8 @@ class RunSummary(unittest.TestCase):
         # A status the SET declared is a key somebody already settled, not an
         # opinion the judge formed this run. Attributing both to the judge
         # claimed a judgement that never happened.
-        judged = self.lines(doubted=[("q7", "suspect", "n", "judge")])
-        declared = self.lines(doubted=[("q7", "verified_wrong", "n", "set")])
+        judged = self.lines(doubted=[("q7", "suspect", "judge")])
+        declared = self.lines(doubted=[("q7", "verified_wrong", "set")])
         self.assertIn("the judge says",
                       judged[self.index_of(judged, "q7")])
         self.assertIn("the set declares",

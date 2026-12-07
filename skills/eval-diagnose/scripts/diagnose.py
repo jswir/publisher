@@ -1086,9 +1086,12 @@ def main(argv: list[str] | None = None) -> int:
     if gaps:
         print(f"{len(gaps) // 2} term(s) the model does not define, from the judge's model_gap "
               f"(one UNDEFINED-TERM issue each, owner model):")
+        # The issue id and its questions only. The diagnosis quotes the term
+        # as the judge named it, and the judge holds the key: this console is
+        # the conductor's, so the text stays in the issue event.
         for g in gaps:
             if g["kind"] == "issue":
-                print(f"  {g['issue_id']}  {', '.join(g['qids'])}  {g['diagnosis']}")
+                print(f"  {g['issue_id']}  {', '.join(g['qids'])}")
     if not to_diagnose:
         if gaps:
             write_gap_issues(a.run, gaps)
@@ -1193,9 +1196,12 @@ def main(argv: list[str] | None = None) -> int:
               f"{a.cluster_model} ({how})")
         clusters = cluster(good, a, a.run, controls=controls,
                            cases=[cases[i["qid"]] for i in good if i.get("qid") in cases])
+        # Count, id and owner only. A root cause is written by an agent that
+        # held the keys, and a figure-only redaction let one through (a key's
+        # date window) on this line. The conductor reads this console.
         for c in clusters.get("clusters", []):
             print(f"  {len(c.get('qids', [])):>2} cases  {c.get('cluster_id')} "
-                  f"({c.get('owner')})  {(c.get('rootCause') or '')[:66]}")
+                  f"({c.get('owner')})  {', '.join(c.get('qids') or [])}")
 
     # One issue per cluster: the cluster is the unit of work, so a per-case
     # issue would enter the same root cause into the backlog six times.

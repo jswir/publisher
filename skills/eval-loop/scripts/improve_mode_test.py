@@ -219,7 +219,10 @@ class Mode(unittest.TestCase):
         self.assertIn('"Net sales by month": asked 45 time(s), judged wrong 3 (RULE_UNWRITTEN); key from judging:prod-1:t9', body)
         self.assertIn("targets fixed: 1 of 1; regressions: 0; controls re-asked: 1", body)
         self.assertIn("`ok`: the key is `provisional`, not verified", body)
-        self.assertIn("`ok`: the judge would not decide: two readings", body)
+        self.assertIn("`ok`: the judge would not decide", body)
+        # The judge's reason describes the key; the body names where it is.
+        self.assertNotIn("two readings", body)
+        self.assertIn("events.jsonl", body)
 
     def test_a_pr_body_for_a_set_written_before_launch_names_no_production(self):
         (self.repo / "evals" / "cases.jsonl").write_text(json.dumps(

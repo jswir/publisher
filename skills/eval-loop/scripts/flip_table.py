@@ -741,13 +741,11 @@ def main() -> int:
               "matched pair: same question, same model, one\n  right answer "
               "and one wrong one. The band says how much movement there is;\n"
               "  these say what it IS.\n")
-        for q in a_only:
+        # The verdicts and the query diff, never the judge's reason: it quotes
+        # the key, and the conductor reads this console.
+        for q in a_only + b_only:
             print(f"  {q}\n     {la}: {A[q]['verdict']}  ->  "
-                  f"{lb}: {B[q]['verdict']}\n     {B[q]['reason'][:150]}")
-            print(query_diff(A[q], B[q], la, lb))
-        for q in b_only:
-            print(f"  {q}\n     {la}: {A[q]['verdict']}  ->  "
-                  f"{lb}: {B[q]['verdict']}\n     {A[q]['reason'][:150]}")
+                  f"{lb}: {B[q]['verdict']}")
             print(query_diff(A[q], B[q], la, lb))
 
     if a_args.targets:

@@ -579,15 +579,17 @@ def for_a_person(run: pathlib.Path, set_dir: pathlib.Path,
         if st and st != "verified":
             out.append(f"`{q}`: the key is `{st}`, not verified. \"{c['question']}\"")
     for e in events:
+        # Codes and qids only. The judge's reason and note, and a diagnosis,
+        # describe the key, and this body is published with the branch and
+        # named to the conductor. The text stays in events.jsonl.
         if e.get("kind") == "score" and e.get("verdict") == "needs_human":
-            out.append(f"`{e['qid']}`: the judge would not decide: {(e.get('reason') or '')[:200]}")
+            out.append(f"`{e['qid']}`: the judge would not decide")
         elif e.get("kind") == "score" and e.get("gold_status") in ("suspect", "verified_wrong"):
-            out.append(f"`{e['qid']}`: the judge doubts the key ({e['gold_status']}): "
-                       f"{(e.get('gold_note') or '')[:200]}")
+            out.append(f"`{e['qid']}`: the judge doubts the key ({e['gold_status']})")
         elif e.get("kind") == "issue" and e.get("owner") == "dataset" or (
                 e.get("kind") == "issue" and e.get("component") == "dataset"):
             out.append(f"`{', '.join(e.get('qids') or [])}`: diagnosed as the eval's own problem "
-                       f"({e.get('primary_code')}): {(e.get('diagnosis') or '')[:200]}")
+                       f"({e.get('primary_code')})")
     for e in imp.get("edits") or []:
         for g in (e.get("acceptance") or {}).get("doubtedGoldens") or []:
             out.append(f"`{g}`: the acceptance check set this key aside as doubted")
@@ -660,6 +662,9 @@ def pr_body(R: Any, imp: dict[str, Any]) -> str:
     people = for_a_person(R.run_dir, set_dir, imp)
     lines += ["", "## For a person to settle", ""]
     lines += [f"- {x}" for x in people] or ["- Nothing."]
+    if people:
+        lines += ["", f"Why, for each: the score and issue events in `{R.run_dir / 'events.jsonl'}`. "
+                      f"They quote the answer keys, so an agent must not read them."]
     lines += ["", "Every edit tried, accepted or not, is in the set's attempts file "
               f"(`{__import__('attempts').path(set_dir)}`)."]
     return "\n".join(lines) + "\n"

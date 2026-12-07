@@ -1944,13 +1944,16 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
         # longer attributes all of them to the judge.
         lines += ["", f"! {len(doubted)} golden(s) not believed. "
                       f"Dataset issues, NOT model failures:"]
-        for qid, status, note, declared_by in doubted:
+        # Status and qid only. The judge's `gold_note` describes the key it
+        # doubts (in one live run, the key's date window), and this console is
+        # the conductor's, which must never see a key. The note stays on the
+        # score event in events.jsonl, a key file, for the repair agent.
+        for qid, status, declared_by in doubted:
             whose = ("the set declares" if declared_by == "set"
                      else "the judge says")
-            lines += [f"    {status:15s} {qid}  ({whose})",
-                      f"      {note or '(no note)'}"]
+            lines += [f"    {status:15s} {qid}  ({whose})"]
         lines += ["  Route via the golden side door in skill:eval-loop before "
-                  "improving."]
+                  "improving: the repair agent reads why."]
     if vetoed:
         lines += ["", f"! {len(vetoed)} answer(s) used a field the golden "
                       f"forbids (golden.mustNotUse).",
@@ -5167,8 +5170,7 @@ def main(argv: list[str] | None = None) -> int:
     # Printed rather than left in the ledger: a doubted answer key sends the
     # next agent to fix a model that is already right, and the whole point of
     # asking the judge was to catch that before anyone acts on the run.
-    doubted = sorted((q, v.get("gold_status"), (v.get("gold_note") or "")[:150],
-                      v.get("gold_status_from") or "judge")
+    doubted = sorted((q, v.get("gold_status"), v.get("gold_status_from") or "judge")
                      for q, v in verdicts.items()
                      if v.get("gold_status") in ("suspect", "verified_wrong"))
 
@@ -5331,9 +5333,11 @@ def main(argv: list[str] | None = None) -> int:
                       retrievalMode=mode, retrievalCalls=tally,
                       reExecution=reexecution_summary(
                           art, [c["qid"] for c in cases], judged=judged_qids),
+                      # No `gold_note`: the conductor reads run.json, and
+                      # the note describes the key.
                       doubtedGoldens=[{"qid": q, "gold_status": st,
-                                       "gold_note": note, "declaredBy": src}
-                                      for q, st, note, src in doubted],
+                                       "declaredBy": src}
+                                      for q, st, src in doubted],
                       truncated=truncated, contaminated=contaminated,
                       recovered=recovered_all,
                       # `incomplete` beside `complete` and `aborted`: the arm
