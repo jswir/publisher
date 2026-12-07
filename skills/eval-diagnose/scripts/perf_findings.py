@@ -9,16 +9,16 @@ here spawns an agent. Each source whose queries need attention gets one `issue`
 event, component `performance`, owner `model` (a materialization lives in the
 model's annotations), with the codes skill:eval-diagnose defines:
 
-  PERSIST-REFUSED    a query reads a source whose `#@ persist` the build plan refuses
-  PERSIST-NOT-BUILT  a query reads a persisted source with no bound table
+  TABLE-REFUSED      a query reads a source whose stored table the build plan refuses
+  TABLE-NOT-BUILT    a query reads a source with a declared table, and none is built
   SLOW-QUERY         a query's median is over `budget_ms`, and neither of the above
   LIVE-FALLBACK      `servedFrom: live_fallback`: the stored table failed and the query ran live
   GATE-BLOCKED       the path report passed over a table for a string comparison it cannot prove
                      on the stored table (ROW_LEVEL_GATE, a collation): owned by Publisher, not
                      the model, and no other table on that source serves under that filter
-  HOT-SOURCE         the source the replay spent most of its time on, when it is
-                     not persisted and none of the above names it. Over no
-                     budget, so nothing is wrong: it is where a persist would
+  HOT-SOURCE         the source the replay spent most of its time on, when it
+                     has no stored table and none of the above names it. Over
+                     no budget, so nothing is wrong: it is where a table would
                      pay most, if one pays at all
 
 The issues are appended to the replay's events.jsonl, replacing any this script
@@ -53,7 +53,7 @@ def findings(run: pathlib.Path) -> list[dict[str, Any]]:
     groups: dict[str, list[dict[str, Any]]] = {}
     for r in rows:
         src = r.get("source") or "(other)"
-        # A persist the build refused or never ran is a finding whatever the
+        # A table the build refused or never ran is a finding whatever the
         # timing: under budget today is not built, and the replay already
         # warned. Every query on the source is in the group, not only slow ones.
         if r.get("slow") or src in refused or (src in persisted and not bound):
@@ -62,17 +62,17 @@ def findings(run: pathlib.Path) -> list[dict[str, Any]]:
     for src, rs in sorted(groups.items(), key=lambda kv: -sum(r["median_ms"] for r in kv[1])):
         slow = sum(1 for r in rs if r.get("slow"))
         if src in refused:
-            code, why = "PERSIST-REFUSED", (f"`{src}` declares `#@ persist`, and the build plan "
-                                            "refuses it, so it computes live on every query. The "
-                                            "refusal's message says what to change.")
+            code, why = "TABLE-REFUSED", (f"`{src}` declares a stored table, and the build plan "
+                                          "refuses it, so it computes live on every query. The "
+                                          "refusal's message says what to change.")
         elif src in persisted and not bound:
-            code, why = "PERSIST-NOT-BUILT", (f"`{src}` is persisted, but no table was bound when "
-                                              "the replay ran. Build, then replay again before "
-                                              "changing the model.")
+            code, why = "TABLE-NOT-BUILT", (f"`{src}` declares a stored table, but none was built "
+                                            "when the replay ran. Build, then replay again before "
+                                            "changing the model.")
         else:
             code, why = "SLOW-QUERY", (f"queries on `{src}` take over {budget} ms. Candidate: "
-                                       "persist or preaggregate it (the malloy-materialization skill), "
-                                       "after reading its build cost.")
+                                       "a stored table, picked by the rule in eval-loop's "
+                                       "`reference/latency-concepts.md`, after reading its build cost.")
         worst = max(r["median_ms"] for r in rs)
         out.append(ledger.event(
             "issue", issue_id=f"perf-{src}", qids=sorted(r["qid"] for r in rs),
@@ -93,7 +93,7 @@ def findings(run: pathlib.Path) -> list[dict[str, Any]]:
             "issue", issue_id=f"perf-fallback-{src}", qids=sorted(qids),
             primary_code="LIVE-FALLBACK", component="performance", owner="model",
             diagnosis=(f"the stored table for `{src}` failed at query time and the query ran "
-                       "live. Read the server log's storage lines before the model."),
+                       "live. Read the server log before the model."),
             severity="medium", confidence="high", diagnosedBy=BY,
             evidence={"source": src}))
     for src, b in sorted(rules.string_gate_blocks(rows).items()):

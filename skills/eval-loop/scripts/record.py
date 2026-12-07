@@ -294,11 +294,14 @@ DECISION_ROLES = ("target", "unstable", "regression", "held", "set_aside", "othe
 DECISION_RULE = "fisher_one_sided"
 # The kinds of gap a diagnosis names: eval-diagnose's primary codes, as its
 # SKILL.md tables list them. A code not in the list is stored as OTHER.
+# PERSIST-NOT-BUILT and PERSIST-REFUSED are the old names of TABLE-NOT-BUILT
+# and TABLE-REFUSED: kept so a run recorded before the rename keeps its code.
 ISSUE_CODES = ("AMBIGUOUS-REFERENCE", "AMBIGUOUS", "ASSUMED", "BAD-QUESTION", "BAD-REFERENCE",
                "CORRECT-SUPERSET", "FILTER-LITERAL", "GATE-BLOCKED", "GRAIN", "GUIDANCE-DECLINED",
                "GUIDANCE-NOT-RETRIEVED", "HOT-SOURCE", "LIVE-FALLBACK", "LOW-RANK", "MISLED", "MISSING",
                "NEVER-ASKED", "NOT-RETURNED", "PERSIST-NOT-BUILT", "PERSIST-REFUSED", "QUESTION-VOCAB",
-               "RETRIEVAL", "SCOPE", "SLOW-QUERY", "STUMBLED", "SYNTAX", "UNDEFINED-TERM", "UNDERSPECIFIED",
+               "RETRIEVAL", "SCOPE", "SLOW-QUERY", "STUMBLED", "SYNTAX", "TABLE-NOT-BUILT",
+               "TABLE-REFUSED", "UNDEFINED-TERM", "UNDERSPECIFIED",
                "VAGUE", "WRONG-PICK", "WRONG-TYPE-OR-SCOPE", "OTHER")
 
 

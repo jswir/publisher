@@ -315,7 +315,7 @@ class Speed(Base):
                "component": "performance", "primary_code": "SLOW-QUERY",
                "evidence": {"source": "items"}},
               {"kind": "issue", "issue_id": "perf-events", "qids": ["c"], "owner": "model",
-               "component": "performance", "primary_code": "PERSIST-NOT-BUILT",
+               "component": "performance", "primary_code": "TABLE-NOT-BUILT",
                "evidence": {"source": "events"}}]
         (self.run / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in ev))
         (self.run / "summary.json").write_text(json.dumps({"by_source": {

@@ -265,14 +265,16 @@ def one_edit(R: Any, repo: pathlib.Path, issue: dict[str, Any], k: int) -> dict[
 
 # ------------------------------------------------------------------- speed
 
-NO_EDIT_CODES = ("PERSIST-NOT-BUILT", "LIVE-FALLBACK")
+# PERSIST-NOT-BUILT is TABLE-NOT-BUILT's old name, kept for a run diagnosed
+# before the rename.
+NO_EDIT_CODES = ("TABLE-NOT-BUILT", "PERSIST-NOT-BUILT", "LIVE-FALLBACK")
 
 
 def speed_issues(run: pathlib.Path) -> list[dict[str, Any]]:
     """The speed issues an edit can close, the source that costs most first.
 
     Ranked on the replay itself, before anything is built: a source's cost is
-    each of its queries' time by how often it ran. `PERSIST-NOT-BUILT` and
+    each of its queries' time by how often it ran. `TABLE-NOT-BUILT` and
     `LIVE-FALLBACK` need a build or a look at the server, not an edit.
     """
     events = read_jsonl(run / "events.jsonl") if (run / "events.jsonl").is_file() else []

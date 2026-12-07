@@ -320,8 +320,8 @@ without spawning an agent, one issue per source the queries read, component
 
 | Code | When | Owner |
 |---|---|---|
-| `PERSIST-REFUSED` | a query reads a source whose `#@ persist` the build plan refuses | model |
-| `PERSIST-NOT-BUILT` | a query reads a persisted source with no bound table, slow or not: build and replay again before editing anything | model |
+| `TABLE-REFUSED` | a query reads a source whose stored table the build plan refuses | model |
+| `TABLE-NOT-BUILT` | a query reads a source with a declared table and none is built, slow or not: build and replay again before editing anything | model |
 | `SLOW-QUERY` | a query's median is over `budget_ms`, and neither of the above applies | model |
 | `LIVE-FALLBACK` | `servedFrom: live_fallback`: a stored table's read failed at query time and the query ran live | model |
 | `GATE-BLOCKED` | the path report passed over a table with `ROW_LEVEL_GATE` (or `COMPARISON_SEMANTICS`): a string comparison in the source's `where:` or the query's filter that the stored table cannot prove compares as the warehouse does (a collation). Not a grain problem. No table on that source serves under that filter until Publisher can prove it | publisher |

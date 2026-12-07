@@ -198,7 +198,7 @@ here.
 
 ### A speed edit (component `performance`)
 
-An issue from a query replay (`SLOW-QUERY`, `HOT-SOURCE`, `PERSIST-REFUSED`) is a speed gap,
+An issue from a query replay (`SLOW-QUERY`, `HOT-SOURCE`, `TABLE-REFUSED`) is a speed gap,
 not a wrong answer. Its edit adds a table that answers the issue's queries, or
 fixes the refusal the build plan reported. Write it with the
 `malloy-materialization` skill (in the `modeling` manifest group, not the
@@ -249,7 +249,7 @@ Two differences from every other edit here:
    a rebuild on every refresh, and whether that is worth the speedup is the
    user's call. Show the annotation, the issue's queries and their times, and
    the source's build cost from its materialization history. Make the edit only
-   when they say yes. `PERSIST-NOT-BUILT` needs no edit at all: build and replay.
+   when they say yes. `TABLE-NOT-BUILT` needs no edit at all: build and replay.
    The one exception is a run whose prompt says nobody is here to ask (the
    routine's improve mode): then make the edit. It is measured as an
    experiment, left on a branch with its speedup and its build cost in the

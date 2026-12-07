@@ -344,7 +344,7 @@ whose rows changed listed first.
 
 `eval.py routine --kind speed --mode improve` does all of section 5 with
 nobody watching, for the finding whose source costs most (`--max-edits` of
-them). `PERSIST-NOT-BUILT` and `LIVE-FALLBACK` are skipped: they need a build
+them). `TABLE-NOT-BUILT` and `LIVE-FALLBACK` are skipped: they need a build
 or a look at the server, not an edit.
 
 1. One agent adds the table annotation. It is told nobody
