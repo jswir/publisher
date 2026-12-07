@@ -37,7 +37,7 @@
 // sentences from them. It shows answer keys: the app is for the people optimizing, and only modelers can open the
 // package. (The scripts an agent runs never print one.) DOM calls only: no model value passes through innerHTML.
 import { dataApp, block as kitBlock, dataTable, pageHead, blocks, h as kitH, query as kitQuery, S, C, store } from './kit/kit.js'
-import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, answerKey, pValue, errorText, sourceWords,
+import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, answerKey, pValue, surePct, sureLine, errorText, sourceWords,
   queryLine, histogram, parse, notScored, delta, isTrue, selectionText, recentLine, rangesOverlap, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy,
   groupTries, tryWords, wasCut, withoutMoney } from './words.js'
 
@@ -716,7 +716,7 @@ const b2 = (text) => h('strong', { text })
 
 // ---- Candidates ----
 // A candidate's story from the keep rule's evidence: its targets' failures out of tries on the base and with it
-// (pooled, with the chance that split is luck, as the keep rule stored it), and each question that regressed.
+// (pooled, with the p the keep rule stored, said as how sure it is), and each question that regressed.
 function candidateStory(id, evidence) {
   const mine = arr(evidence).filter((e) => !e.candidate_id || e.candidate_id === id)
   const t = mine.filter((e) => e.is_target)
@@ -726,7 +726,7 @@ function candidateStory(id, evidence) {
   if (targets) targets.p = t.find((e) => e.decision_p != null)?.decision_p ?? null
   return { targets, regressions: mine.filter((e) => e.regression) }
 }
-const targetsLine = (t) => (t && t.ca ? `its ${plural(t.n, 'target')} failed ${t.bf} of ${t.ba} tries before and ${t.cf} of ${t.ca} with it${t.p == null ? '' : ` (${pValue(t.p)})`}` : '')
+const targetsLine = (t) => (t && t.ca ? `its ${plural(t.n, 'target')} failed ${t.bf} of ${t.ba} tries before and ${t.cf} of ${t.ca} with it` : '')
 // "Helped: +5 and +5 of 80": how many more questions each try got right over the whole set.
 function helped(c) {
   const ds = [[c.base_a, c.cand_a], [c.base_b, c.cand_b]].filter(([x, y]) => x != null && y != null).map(([x, y]) => y - x)
@@ -749,7 +749,7 @@ function candidateWhy(c, st) {
   if (c.status === 'predicted') return 'Proposed, with the simulator’s prediction. Its annotations are in the package’s draft (or its pull request) for a person to publish; a replay measures it once it is published.'
   if (c.status === 'answers_changed') return 'Refused: the replay of the published version returned different rows for a query, on the same data. A faster wrong answer is never kept.'
   if (c.status === 'undecided') return `${cap(c.status_label)}. Its latest confirm replay settled nothing, so it is neither confirmed nor refused until a replay that a stored table answers.`
-  if (c.kind === 'quality') return `Kept by the keep rule${targetsLine(st.targets) ? `: ${targetsLine(st.targets)}, and no other question regressed` : ''}.`
+  if (c.kind === 'quality') return `Kept by the keep rule${targetsLine(st.targets) ? `: ${targetsLine(st.targets)}, and no other question regressed. ${sureLine(st.targets.p, st.targets.n)}` : '.'}`.replace(/\. $/, '.')
   return ''
 }
 const candidateRow = (c, evidence) => ({ ...c, state: candidateStatus(c), why: candidateWhy(c, candidateStory(c.candidate_id, evidence)), effect: effectText(c) || '', pr: c.pr_number ? `Pull request ${c.pr_number}` : '', run: runName(c.workflow_run_id) })
@@ -774,7 +774,7 @@ function candidatePage(s) {
     blocks(
       block({
         kicker: 'What happened', period: false, allowEmpty: true, reserve: 260, queries: () => [Q.candidate(id), Q.life(id), Q.options, Q.evidence(id)],
-        what: 'The candidate’s story in one line, then the detail. Helped or hurt is how many more questions each of its two tries got right over the whole set than the same try on the model it started from. The targets line pools every try: how often its target questions failed before and with it, with the chance (p) that such a split is luck; the keep rule needs the targets never to fail with it, and p at most 0.05. A regression is a question that passed every try before and failed two or more with it. One regression rejects a candidate, however much it helped. Why it was rejected is written from that evidence, not from the name of the rule.',
+        what: 'The candidate’s story in one line, then the detail. Helped or hurt is how many more questions each of its two tries got right over the whole set than the same try on the model it started from. The targets line pools every try: how often its target questions failed before and with it, and how sure the keep rule is that it fails them less often; the keep rule needs the targets never to fail with it, and to be at least 95% sure. A regression is a question that passed every try before and failed two or more with it. One regression rejects a candidate, however much it helped. Why it was rejected is written from that evidence, not from the name of the rule.',
         headline: (rs) => {
           const c = row(rs)
           if (!c) return 'This candidate is not in the history.'
@@ -813,8 +813,8 @@ function candidatePage(s) {
       tableBlock({
         kicker: 'Each time the keep rule read it', queries: () => [Q.decisions(id)], hideEmpty: true,
         what: 'Each round, as the keep rule stored it. A round that asked for more runs named questions to rerun on both models; the last round is the decision. The targets line pools every try of every target.',
-        rows: ([rows]) => rows.map((d) => ({ ...d, outcome: RESULT_WORDS[d.result] || d.result, targets: `${d.base_failed} of ${d.base_attempts} failed before, ${d.candidate_failed} of ${d.candidate_attempts} with it`, p: pValue(d.statistic) })),
-        columns: [{ key: 'round', label: 'Round' }, { key: 'at', label: 'When', format: when }, { key: 'outcome', label: 'Result' }, { key: 'targets', label: 'Its targets' }, { key: 'p', label: 'Chance it is luck' }],
+        rows: ([rows]) => rows.map((d) => ({ ...d, outcome: RESULT_WORDS[d.result] || d.result, targets: `${d.base_failed} of ${d.base_attempts} failed before, ${d.candidate_failed} of ${d.candidate_attempts} with it`, p: d.statistic == null ? '' : surePct(d.statistic) })),
+        columns: [{ key: 'round', label: 'Round' }, { key: 'at', label: 'When', format: when }, { key: 'outcome', label: 'Result' }, { key: 'targets', label: 'Its targets' }, { key: 'p', label: 'How sure it fails them less often (needs 95%)' }],
       }),
       block({
         kicker: 'Its measurements', period: false, allowEmpty: true, reserve: 160, headline: null, queries: () => [Q.candidateRuns(id)],

@@ -1,7 +1,7 @@
 // node --test words.test.mjs : the app's number formats and words. Not copied into a package.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, answerKey, outcomeText, fisher, pValue, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, groupTries, tryWords, wasCut, withoutMoney } from './words.js'
+import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, answerKey, outcomeText, fisher, pValue, surePct, sureLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, groupTries, tryWords, wasCut, withoutMoney } from './words.js'
 
 test('times are UTC and never a raw timestamp', () => {
   assert.equal(when('2026-12-02T19:08:58.000Z'), 'Dec 2, 19:08')
@@ -78,6 +78,13 @@ test('a quality candidate shows the whole set for each try', () => {
 test('the targets test is the keep rule’s one-sided Fisher exact test', () => {
   assert.equal(pValue(fisher(5, 8, 0, 8)), 'p = 0.013')
   assert.equal(fisher(0, 8, 0, 8), 1)
+  // How sure, said as the keep rule reads it: 95% is p 0.05 exactly, and a value just short of the bar never rounds up to it.
+  assert.equal(sureLine(0.001), 'We are 99.9% sure it fails them less often. The keep rule needs 95%.')
+  assert.equal(sureLine(0.05, 1), 'We are 95% sure it fails it less often. The keep rule needs 95%.')
+  assert.equal(surePct(0.0501), '94%')
+  assert.equal(surePct(0.167), '83%')
+  assert.equal(surePct(0.0004), 'more than 99.9%')
+  assert.equal(sureLine(null), '')
   assert.equal(fisher(0, 0, 0, 8), null)
   assert.equal(pValue(fisher(10, 10, 0, 10)), 'p < 0.001')
 })
@@ -196,7 +203,7 @@ test('why a candidate was rejected is said from the keep rule’s evidence', () 
   const c = { rejected_because: 'targets_fixed', rejected_because_words: 'a target still failed on the candidate' }
   // Failed 1 of 8 before and 1 of 8 with it: the reruns showed nothing, which is not "a target still failed".
   const p = fisher(1, 8, 1, 8)
-  assert.equal(rejectedWhy(c, { targets: { n: 1, bf: 1, ba: 8, cf: 1, ca: 8, p }, regressions: [] }), 'Rejected: the reruns showed no real change on its target (1 of 8 tries failed before and 1 of 8 with it, p = 0.77).')
+  assert.equal(rejectedWhy(c, { targets: { n: 1, bf: 1, ba: 8, cf: 1, ca: 8, p }, regressions: [] }), 'Rejected: the reruns showed no real change on its target (1 of 8 tries failed before and 1 of 8 with it; we are 23% sure it fails it less often, and the keep rule needs 95%).')
   assert.equal(rejectedWhy(c, { targets: { n: 1, bf: 1, ba: 2, cf: 2, ca: 2, p: 1 }, regressions: [] }), 'Rejected: its target failed every try with it (1 of 2 tries failed before, and 2 of 2 with it).')
   assert.equal(rejectedWhy(c, { targets: { n: 1, bf: 2, ba: 2, cf: 2, ca: 2, p: 1 }, regressions: [] }), 'Rejected: its target failed every try with it, as it did before (2 of 2 tries failed before, and 2 of 2 with it).')
   assert.match(rejectedWhy(c, { targets: { n: 2, bf: 12, ba: 12, cf: 1, ca: 12, p: 0.0001 }, regressions: [] }), /its 2 targets failed less often with it but still failed/)

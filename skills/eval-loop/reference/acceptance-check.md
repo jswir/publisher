@@ -53,7 +53,8 @@ The evidence is pooled. Every baseline run (`--baseline`, repeated, and a
 second run found by its pins or named with `--aa`) is one side; every
 candidate run is the other. The targets are fixed when they failed 0 times
 over every candidate attempt and a one-sided Fisher exact test on baseline
-failures against candidate failures gives p <= 0.05. A target that failed in
+failures against candidate failures gives p <= 0.05: at least 95% sure the
+candidate fails them less often (say it that way to a person). A target that failed in
 only one baseline run still counts: it is weaker evidence, and the test weighs
 it. A case that passed in every baseline run is a regression when it fails 2
 or more of its candidate attempts; failing once, it is rerun on the candidate.

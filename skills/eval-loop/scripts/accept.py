@@ -220,6 +220,15 @@ def fisher_one_sided(fail_b: int, n_b: int, fail_c: int, n_c: int) -> float:
                for k in range(fail_b, min(n_b, fails) + 1)) / denom
 
 
+def sure_pct(p: float) -> str:
+    """1 - p as a percentage, cut down so a value short of the bar never reads
+    as reaching it: how the keep rule's evidence is said to a person."""
+    if p < 0.001:
+        return "more than 99.9%"
+    v = math.floor((1 - p) * 1000 + 1e-9) / 10
+    return f"{v:.1f}%" if v >= 99 else f"{math.floor(v + 1e-9)}%"
+
+
 def tally(runs: dict[str, dict[str, dict[str, Any]]], q: str) -> tuple[int, int]:
     """(failures, attempts) of a case over runs. An attempt is any verdict; a
     failure is any verdict that is not a pass, near_match included, as a
@@ -292,7 +301,8 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
             unfixed.append(f"{q} ({f} of {n})")
     p = fisher_one_sided(fb, nb, fc, nc)
     evidence = (f"baseline failed {fb} of {nb}, candidate {fc} of {nc}"
-                + (f", p = {p:.3f}" if nb and nc else ""))
+                + (f", p = {p:.3f}: {sure_pct(p)} sure it fails them less often; the rule needs 95%"
+                   if nb and nc else ""))
     rerun_base: list[str] = []
     rerun_cand: list[str] = []
     if not targets:

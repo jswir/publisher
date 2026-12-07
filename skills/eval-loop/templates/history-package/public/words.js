@@ -190,6 +190,18 @@ export function fisher(baseFailed, baseAttempts, candFailed, candAttempts) {
   for (let k = baseFailed; k <= Math.min(fails, baseAttempts); k++) p += (choose(baseAttempts, k) * choose(candAttempts, fails - k)) / choose(n, fails)
   return Math.min(1, p)
 }
+/**
+ * How sure the keep rule is that a candidate fails its targets less often, from the one-sided p it decided on:
+ * 1 - p, as a percentage cut down (never rounded up past the bar). "99.9%", "95%", "83%"; "more than 99.9%" below p 0.001.
+ */
+export function surePct(p) {
+  if (p === null || p === undefined) return null
+  if (p < 0.001) return 'more than 99.9%'
+  const s = Math.floor((1 - p) * 1000 + 1e-9) / 10
+  return `${s >= 99 ? s.toFixed(1) : Math.floor(s + 1e-9)}%`
+}
+/** "We are 99.9% sure it fails them less often. The keep rule needs 95%." `n` targets name it or them. */
+export const sureLine = (p, n = 2) => (p == null ? '' : `We are ${surePct(p)} sure it fails ${n === 1 ? 'it' : 'them'} less often. The keep rule needs 95%.`)
 /** "p = 0.013", or "p < 0.001". */
 export const pValue = (p) => (p === null || p === undefined ? '' : p < 0.001 ? 'p < 0.001' : `p = ${p.toFixed(p < 0.1 ? 3 : 2)}`)
 /** A stored error as one line a person reads: the message inside an HTTP error's JSON, else its first line. */
@@ -367,7 +379,7 @@ export function runOutcome(w) {
  * One sentence for a rejected candidate. `c` carries the stored reason codes (`rejected_because`, comma-joined) and
  * their words from the model (`rejected_because_words`, '; '-joined, in the same order); `st` is its evidence:
  * `targets` { n, bf, ba, cf, ca, p } (failures out of tries before and with it, pooled over the targets, and the
- * chance p that such a split is luck) and `regressions` (questions that always passed before and failed with it).
+ * one-sided p the keep rule decided on, said as how sure it is: sureLine) and `regressions` (questions that always passed before and failed with it).
  * A code with stored evidence is said from the evidence; any other takes the model's words.
  */
 export function rejectedWhy(c, st, regressed = (r) => r.question || r.qid) {
@@ -381,7 +393,7 @@ export function rejectedWhy(c, st, regressed = (r) => r.question || r.qid) {
     if (code === 'no_regression' && st?.regressions?.length) return `${plural(st.regressions.length, 'question')} that passed every try before failed with it: ${st.regressions.map(regressed).join('; ')}`
     if (code === 'targets_fixed' && t && t.ca) {
       const its = t.n === 1 ? 'its target' : `its ${t.n} targets`
-      const tries = `${t.bf} of ${t.ba} tries failed before and ${t.cf} of ${t.ca} with it${t.p == null ? '' : `, ${pValue(t.p)}`}`
+      const tries = `${t.bf} of ${t.ba} tries failed before and ${t.cf} of ${t.ca} with it${t.p == null ? '' : `; we are ${surePct(t.p)} sure it fails ${t.n === 1 ? 'it' : 'them'} less often, and the keep rule needs 95%`}`
       const reruns = t.ca > 2 * t.n || t.ba > 2 * t.n ? 'the reruns' : 'its two tries'
       // Every try failed with it: a p-value says nothing a person needs here.
       if (t.cf === t.ca) return `${its} failed every try with it${t.bf === t.ba ? ', as it did before' : ''} (${t.bf} of ${t.ba} tries failed before, and ${t.cf} of ${t.ca} with it)`

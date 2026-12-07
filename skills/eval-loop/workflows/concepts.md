@@ -315,7 +315,9 @@ A candidate is **kept** only if:
 - both its check and the base's check are VALID;
 - the targets never failed on the candidate, over its attempts on every
   target, AND a one-sided Fisher exact test on (base failures of attempts)
-  against (candidate failures of attempts) gives p <= 0.05. A target may be
+  against (candidate failures of attempts) gives p <= 0.05, which is being at
+  least 95% sure it fails them less often. Say it that way, never as a p: "We
+  are 99.9% sure it fails them less often. The keep rule needs 95%." A target may be
   unstable (it failed in one base run and passed in another): that is weaker
   evidence, and the test weighs it;
 - there is no regression. A dev or holdout question that passed in every base
