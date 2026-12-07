@@ -98,6 +98,18 @@ of up to 3 candidates and what became of each. Candidates are screened on
       key before this edit too. Start the repair agent for it
       (`../reference/repair-agent.md`) if no one has. A held question is not a reason
       to stop.
+
+      When it **refuses because an agent read an answer key**, the run is
+      void. `R` has marked every candidate of it `key_read`, and nothing
+      more can be decided in this session: the read stays in your
+      transcript, so every later audit finds it again. Stop the loop and
+      skip steps 3 and 4. Run `R end`. It audits again, ends the step as
+      stopped with the reason `key_read`, and refuses: that is expected.
+      Report the agent and the call the audit named (`R` printed them, and
+      `<out>/audit/<workflow>.json` holds them with no key text). Then start
+      the run again from a fresh agent session that has never read a key
+      (`concepts.md`, "The blind rule"). Never point the audit at
+      another transcript to get past it.
 3. **Confirm check.** If a candidate was kept and any candidate was screened
    on `focus`, serve the editable copy with every kept edit and measure every
    question: `R measure`, `R measure`, `R check`, `R decide`. `R decide`
