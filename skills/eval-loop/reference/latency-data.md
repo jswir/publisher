@@ -120,7 +120,12 @@ after `workflow_run_id`, `target` and `at` are `costmodel.PRICE_CARD`, which
 the local optimization package's `price_card.csv` uses too. Key:
 `workflow_run_id`. Readers take the newest card per target (`at`).
 `cost.malloy` in the history package prices from it, through the history
-model's `prices` source.
+model's `prices` source. That source gives every target with history a row:
+its newest card (`basis` `price_card`), or, for a target with no card,
+BigQuery on demand's public list prices (`basis` `list_price`,
+`costmodel.LIST_PRICES`: $6.25 per TiB scanned, at least 10 MiB a query,
+$0.02 per GiB stored a month). The list fills a missing card only: a price a
+card leaves unset stays null.
 
 | Column | Unit | Null means |
 |---|---|---|

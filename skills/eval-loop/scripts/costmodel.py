@@ -64,6 +64,16 @@ TIB = 2 ** 40
 MIB = 2 ** 20
 MIN_BYTES = 10 * MIB    # BigQuery bills at least 10 MiB a query
 
+# What a target with no price card is priced at: BigQuery on demand's public
+# list prices (https://cloud.google.com/bigquery/pricing, checked 2026-12-06):
+# $6.25 per TiB scanned, at least 10 MiB a query, and active storage at $0.02
+# per GiB a month, here per 10^9 bytes. The history model labels a row priced
+# this way `list_price`. A card a run stored replaces all of it, and a price
+# that card leaves unset stays unknown.
+LIST_PRICES: dict[str, Any] = {"warehouse_billing": "bytes", "usd_per_tib_scanned": 6.25,
+                               "min_bytes_per_query": MIN_BYTES, "usd_per_gb_month": 0.02 / 1.073741824}
+PRICE_BASES = ("price_card", "list_price")
+
 
 def per_byte(obj: dict[str, Any]) -> float | None:
     """Dollars per byte scanned: `usd_per_tib_scanned` (BigQuery's unit) or

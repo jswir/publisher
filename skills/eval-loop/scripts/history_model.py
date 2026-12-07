@@ -103,6 +103,7 @@ from record import (EVENTS, OUTCOMES, UNDECIDED_LABEL, KEYED_SCHEMA, KIND_LABEL,
                     FALLBACK_LABEL, FLIP_LABEL, REASON_LABEL, SCHEMA, SELECTION_LABEL, STATUS_LABEL, STEP_REASON_LABEL, TASK_LABEL,
                     TEST_LABEL, WILSON_Z)
 from accept import REGRESSION_ATTEMPTS  # noqa: E402
+import costmodel  # noqa: E402
 
 SAFE = re.compile(r"^[a-z_][a-z0-9_]{0,62}(\.[a-z_][a-z0-9_]{0,62})?$")
 SAFE_TARGET = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
@@ -1186,10 +1187,18 @@ OPTION_CHOSEN = """select o.*, c.candidate_id, s.status as candidate_status, s.s
       and c.simulation_id = o.simulation_id and c.kind = 'latency'
     left join ({candidate_status}) s on s.candidate_id = c.candidate_id"""
 
-# Each target's newest price card (record.py's `price_card`): what
-# cost.malloy prices a replayed row and an option with.
-PRICES = """select * from ({price_card})
-    qualify row_number() over (partition by target order by "at" desc nulls last, workflow_run_id desc) = 1"""
+# Each target's newest price card (record.py's `price_card`), `basis`
+# `price_card`: what cost.malloy prices a replayed row and an option with. A
+# target with history and no card is priced at public list prices
+# (costmodel.LIST_PRICES), `basis` `list_price`.
+PRICES = """with card as (select * from ({price_card})
+      qualify row_number() over (partition by target order by "at" desc nulls last, workflow_run_id desc) = 1)
+    select card.*, 'price_card' as basis from card
+    union all by name
+    select t.target, {list_prices}, 'list_price' as basis
+      from (select target from ({workflow}) union select target from ({timing})
+            union select target from ({option})) t
+      where t.target is not null and t.target not in (select target from card where target is not null)"""
 
 # One option's forecast for one replayed row, with the option's own facts:
 # what a page of one replayed row reads to say whether it can get faster.
@@ -1869,9 +1878,10 @@ source: builds is {db}.sql(\"\"\"{build}\"\"\") extend {{
   }}
 }}
 
-// Each target's newest price card: the set's [performance] prices as a run
-// last priced its options. cost.malloy prices from it; no view the app runs
-// reads it.
+// Each target's prices: its newest price card (`basis` price_card), the
+// set's [performance] prices as a run last priced its options, else public
+// list prices (`basis` list_price) for a target with history and no card.
+// cost.malloy prices from it; no view the app runs reads it.
 source: prices is {db}.sql(\"\"\"{prices}\"\"\") extend {{
   primary_key: target
 }}
@@ -2256,7 +2266,9 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("attention", ATTENTION, "workflow case question_status check kind_status candidate_status")
     part("option_chosen", OPTION_CHOSEN, "option candidate candidate_status workflow")
     part("option_rows", OPTION_ROWS, "option_query option_chosen")
-    part("prices", PRICES, "price_card")
+    part("prices", PRICES, "price_card workflow timing option", list_prices=", ".join(
+        (f"'{v}'" if isinstance(v, str) else f"{v!r}::double") + f' as "{k}"'
+        for k, v in costmodel.LIST_PRICES.items()))
 
     def whole(name: str) -> str:
         order: list[str] = []

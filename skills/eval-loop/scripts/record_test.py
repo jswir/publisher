@@ -3529,6 +3529,29 @@ class StoredTextTest(Base):
                          [(20000.0, True), (40000.0, True), (None, True)], r.stderr)
 
 
+class PricesTest(unittest.TestCase):
+    def test_a_target_with_no_card_is_priced_at_list_prices_and_says_so(self):
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(d, "price_card", "w1", [{"workflow_run_id": "w1", "target": "carded",
+                                                  "at": "2026-12-01T00:00:00+00:00", "warehouse_billing": "time"}])
+            record.write(d, "workflow", "w2", [{"workflow_run_id": "w2", "target": "uncarded"}])
+        batches = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"opt_{t}__*.csv"))]
+                   for t in record.SCHEMA}
+        sql = history_model.sources(batches)["prices"]
+        r = subprocess.run(["duckdb", "-json", "-c", f"select * from ({sql}) order by target"],
+                           capture_output=True, text=True)
+        carded, uncarded = json.loads(r.stdout)
+        # A card's unset price stays unknown; it is never filled from the list.
+        self.assertEqual((carded["basis"], carded["warehouse_billing"], carded["usd_per_compute_hour"],
+                          carded["usd_per_tib_scanned"]), ("price_card", "time", None, None))
+        self.assertEqual((uncarded["basis"], uncarded["warehouse_billing"], uncarded["usd_per_tib_scanned"],
+                          uncarded["min_bytes_per_query"]), ("list_price", "bytes", 6.25, 10485760))
+
+
 class SchemaTest(unittest.TestCase):
     def test_no_forbidden_column(self):
         for t, (_, cols) in record.SCHEMA.items():
