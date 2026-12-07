@@ -35,8 +35,9 @@ The one exception is a question with two fair readings that nothing in the
 model picks. The repair agent (`repair-agent.md`) may reword that one, with
 `R repair --question`, so it names the reading its key uses. That is a new
 revision of the case, its seal moves to the new wording with the old one
-recorded, and every earlier score of it is set aside. Prefer a model fix that
-defines the term as well, when one would settle every question that uses it.
+recorded, and every earlier score of it is set aside. It rewords it even
+when a model fix that defines the term is also coming, since the question
+must stand on its own; it reports that model fix as well.
 Anyone else holds an ambiguous question for a person (`R repair --hold`, or
 `BAD-QUESTION` per `skill:eval-diagnose`). Never edit the question by hand.
 

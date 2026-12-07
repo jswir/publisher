@@ -63,11 +63,13 @@ something to check, not a fact.
    - **Two keys.** Two questions' keys use different business logic for the
      same term. One is wrong: say which, and why, and repair that one. The
      model takes the right logic (a model finding).
-   - **The question.** It reads two fair ways, and nothing in the model
-     picks one. Reword it so it has one reading, with the reading the key
-     uses ("counting real users only"). Prefer a model fix that defines the
-     term when one would settle every question that uses it; reword as well,
-     so this question is fair now.
+   - **The question.** Its wording alone reads two fair ways, and nothing
+     in the model picks one yet. Reword it so it has one reading, the one
+     the key uses ("counting real users only"). Reword it even when a model
+     fix that defines the term is also coming: the question must stand on
+     its own, read by someone who has not seen the fix. Report the model fix
+     as well (step 3, "The model"), when it would settle every question that
+     uses the term.
    - **Nothing.** The question, rubric, key and model agree, and the answers
      were wrong. Report it back: the answerer is at fault, and the improve
      loop owns it.
