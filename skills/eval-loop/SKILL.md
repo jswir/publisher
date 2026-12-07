@@ -52,8 +52,8 @@ all of them for every run is how a skill stops being read.
 | measuring whether `get_context` returns the right fields, with no answerer | `reference/retrieval-replay.md` |
 | keeping runs, sharing them with a team through a store, or comparing package versions | `reference/sharing-runs.md` |
 | the user asks to optimize the model: the objective, what to measure, the options, and going back a step | `reference/optimization-loop.md` |
-| timing queries, simulating a table before building it, or making queries faster with a rollup, materialization or persist | `reference/query-performance.md` |
-| what a day of queries and builds costs, where each table is priced, bytes and lake time, checking the estimate against the warehouse's own record | `reference/cost-model.md` |
+| timing queries, simulating a table before building it, or speeding queries up with a rollup or persist | `reference/query-performance.md` |
+| what a day costs, where each table is priced, extracts, bytes | `reference/cost-model.md` |
 | measuring production: ingesting logs, judging a sample of real turns, or checking a prediction after a change shipped | `reference/optimization-loop.md` § The optimization package |
 | running an optimize workflow (measure or improve quality or latency, review a set) | `workflows/concepts.md` and `reference/recording.md`, then the workflow's file |
 | optimizing on a laptop with a local Publisher, with no host | `reference/optimizing-locally.md` |

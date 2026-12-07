@@ -94,6 +94,7 @@ import config  # noqa: E402
 import costmodel  # noqa: E402
 import dry_run_bytes  # noqa: E402
 import extracts  # noqa: E402
+import reconcile_jobs  # noqa: E402
 import rules  # noqa: E402
 import ledger  # noqa: E402
 
@@ -2206,6 +2207,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--count-rows", action="store_true",
                     help="count each candidate's rows with one query on the live source (not free: "
                          "each scans about what its build would)")
+    ap.add_argument("--reconcile-jobs", action="store_true",
+                    help="with --check: compare the bytes the replay's calls reported with "
+                         "BigQuery's job log (INFORMATION_SCHEMA.JOBS, matched on the query_id "
+                         "label). Read-only, and billed as one small query. Needs direct BigQuery "
+                         "access: skips, and says why, through a proxy")
+    ap.add_argument("--bq-region", default="us",
+                    help="the region of the job log --reconcile-jobs reads (default us)")
     ap.add_argument("--extracts", action="store_true",
                     help="also propose an extract of each source the live queries read: a copy of "
                          "the columns they use in the lake. #(extract) is unreleased, so its rules "
@@ -2240,8 +2248,16 @@ def main(argv: list[str] | None = None) -> int:
         meta = json.loads((runs / a.against / "run.json").read_text())
         got = check(sim, read_replay(runs / a.against),
                     (meta.get("materialization") or {}).get("builds"), a.option)
+        if a.reconcile_jobs:
+            # Optional, read-only: the bytes the calls reported beside what
+            # BigQuery's job log says they processed and billed.
+            got["jobs_reconcile"] = reconcile_jobs.run(
+                cfg.model_publisher(), cfg.get("model", "environment"), cfg.get("model", "package"),
+                read_replay(runs / a.against), a.bq_region, a.bq_project, meta.get("started"))
         out = sims / a.check / f"check-{a.against}.json"
         out.write_text(json.dumps(got, indent=1))
+        for line in reconcile_jobs.lines(got.get("jobs_reconcile")):
+            print(line)
         print(f"{got['table_reads_in_band']} of {got['table_reads']} table reads warm inside their "
               f"forecast band")
         for c in got["out_of_band"][:10]:
