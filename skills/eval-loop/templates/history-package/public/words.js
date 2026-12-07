@@ -214,6 +214,16 @@ export function changeLine(rows, name = (q) => q) {
   const unstable = of('unstable')
   return `Same ${list.length} question${list.length === 1 ? '' : 's'} on both. ${of('fixed').length} fixed, ${of('same').length} unchanged, ${unstable.length} unstable${unstable.length ? ` (${unstable.map((r) => name(r.qid)).join(', ')})` : ''}, ${of('regressed').length} regressed.`
 }
+/**
+ * The quality headline from each question's stability over every run of the model people use now (the
+ * question_stability source's totals): "15 questions: 11 always pass, 2 always fail, 2 unstable". 100% is every
+ * question always passing. Held questions (no scored try, or a doubted key) are said last, when there are any.
+ */
+export function stabilityLine(t) {
+  if (!t || !t.question_count) return ''
+  const held = t.held_count ? `, ${t.held_count} held` : ''
+  return `${t.question_count} question${t.question_count === 1 ? '' : 's'}: ${t.stable_pass_count} always pass, ${t.stable_fail_count} always fail, ${t.unstable_count} unstable${held}`
+}
 /** "p = 0.013", or "p < 0.001". */
 export const pValue = (p) => (p === null || p === undefined ? '' : p < 0.001 ? 'p < 0.001' : `p = ${p.toFixed(p < 0.1 ? 3 : 2)}`)
 /** A stored error as one line a person reads: the message inside an HTTP error's JSON, else its first line. */

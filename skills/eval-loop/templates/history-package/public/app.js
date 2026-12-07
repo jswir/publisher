@@ -37,7 +37,7 @@
 // sentences from them. It shows answer keys: the app is for the people optimizing, and only modelers can open the
 // package. (The scripts an agent runs never print one.) DOM calls only: no model value passes through innerHTML.
 import { dataApp, block as kitBlock, dataTable, pageHead, blocks, h as kitH, query as kitQuery, S, C, store } from './kit/kit.js'
-import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, answerKey, pValue, surePct, sureLine, changeLine, errorText, sourceWords,
+import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, answerKey, pValue, surePct, sureLine, changeLine, stabilityLine, errorText, sourceWords,
   queryLine, histogram, parse, notScored, delta, isTrue, selectionText, recentLine, rangesOverlap, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy,
   groupTries, tryWords, wasCut, withoutMoney } from './words.js'
 
@@ -47,6 +47,7 @@ const one = (source, view, field, id) => `run: ${source} -> ${view} + { where: $
 const Q = {
   names: 'run: names -> every',
   quality: 'run: quality_points -> trend',
+  stability: 'run: question_stability -> totals',
   recent: 'run: recently_asked -> by_check',
   windows: 'run: log_samples -> by_window',
   latency: 'run: measurements -> latency_trend',
@@ -338,11 +339,14 @@ function overview() {
       draw: ([src, win, nt], body) => put(body, h('p', { class: 'lead2__say' }, ...useSentences(src, win, nt), ' The two numbers below measure this use: quality on the questions, latency on the queries. ', link('use', null, 'What people use'), ' has each source, query and field.')),
     }),
     block({
-      kicker: 'Quality and latency now', span: 12, period: false, allowEmpty: true, reserve: 380, queries: () => [Q.quality, Q.latency, Q.recent],
+      kicker: 'Quality and latency now', span: 12, period: false, allowEmpty: true, reserve: 380, queries: () => [Q.quality, Q.latency, Q.recent, Q.stability],
       what: `The quality number comes from the latest valid check of a model people use (never a candidate’s draft). ${RULE_OF_TEN} So the app picks, in this order: the questions people asked in the ${RECENT_DAYS} days before the check, on the holdout and test questions only (a question passes when both tries answered it right), when the check scored ${MIN_HEADLINE} or more of them; else the test split, when it has ${MIN_HEADLINE} or more questions; else every split together. It says which it used and why, with the count and the 95% range. The latency numbers are per query, from the latest replay: the typical query is the time half the queries finish within, and the slowest 5% is the time one query in twenty takes or exceeds. A query the workload runs ten times counts ten times.`,
-      headline: ([q, l, rc]) => {
+      // Quality leads with each question's stability over every run of the model people use now; the pass rate and
+      // its range stay in the figure below. With no stability yet, the rate leads as before.
+      headline: ([q, l, rc, sb]) => {
         const t = l.filter(usable).at(-1)
-        return [qualityWords(qualityHeadline(q, recentPoints(rc))), ' ', t ? [b(`Typical query ${secs(t.p50_ms)}`), `; the slowest 5% take ${secs(t.p95_ms)} or more.`] : 'Latency: no replay has been measured yet.'].flat()
+        const stable = stabilityLine(arr(sb)[0])
+        return [stable ? [b(stable), ` over every run of the model people use now.`] : qualityWords(qualityHeadline(q, recentPoints(rc))), ' ', t ? [b(`Typical query ${secs(t.p50_ms)}`), `; the slowest 5% take ${secs(t.p95_ms)} or more.`] : 'Latency: no replay has been measured yet.'].flat()
       },
       draw: ([q, l, rc], body) => {
         const recent = recentPoints(rc)

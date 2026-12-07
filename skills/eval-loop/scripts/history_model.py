@@ -643,6 +643,28 @@ SET_VERSIONS = """select v.*, m.first_measured, m.last_measured, coalesce(m.meas
 # count of scored answers here uses this, and record.quality_summary the same.
 SCORED = "outcome in ('pass', 'fail', 'near')"
 
+# Each question's stability over every run of the model people use now: the
+# model (content hash, else version) and set version of the latest baseline
+# or plain measurement, and every such measurement of that same model and
+# set. `stable_pass` passed every scored try, `stable_fail` failed every one,
+# `unstable` did both; `held` has no scored try or a key the judge doubted.
+# 100% means every question is a stable pass.
+QUESTION_STABILITY = """with m as (
+      select run_id, coalesce(nullif(content_hash, ''), base_version) as model_key, set_sha, started_at
+      from ({measurement}) where kind = 'quality' and coalesce(role, '') in ('baseline', '')),
+    latest as (select model_key, set_sha from m order by started_at desc nulls last, run_id desc limit 1),
+    a as (select a.target, a.qid, a.outcome, a.doubted, m.model_key, m.run_id
+          from ({answer}) a join m using (run_id)
+          join latest l on l.model_key = m.model_key and l.set_sha is not distinct from m.set_sha)
+    select s.*, c.question,
+      case when s.tries = 0 or s.doubted then 'held' when s.passes = s.tries then 'stable_pass'
+           when s.passes = 0 then 'stable_fail' else 'unstable' end as stability
+    from (select target, qid, max(model_key) as model_key, count(distinct run_id) as runs,
+                 count(*) filter (where {scored}) as tries, count(*) filter (where outcome = 'pass') as passes,
+                 coalesce(bool_or(doubted), false) as doubted
+          from a group by target, qid) s
+    left join ({case}) c on c.target = s.target and c.qid = s.qid"""
+
 # One row per answer, with what a page of it shows: the question's text, the
 # measurement it belongs to, and the class of its flip when the two runs of
 # its check disagreed on it.
@@ -1129,6 +1151,26 @@ source: questions is {db}.sql(\"\"\"{question_status}\"\"\") extend {{
     where: golden_status = 'needs_review' or golden_status = 'repaired'
     group_by: qid, question, split, golden_kind, golden_revision, golden_agree, golden_derived_at
     order_by: qid
+  }}
+}}
+
+// Each question's stability over every run of the model people use now:
+// always passes, always fails, unstable, or held. The headline counts these.
+source: question_stability is {db}.sql(\"\"\"{question_stability}\"\"\") extend {{
+  primary_key: qid
+  measure:
+    question_count is count()
+    stable_pass_count is count() {{ where: stability = 'stable_pass' }}
+    stable_fail_count is count() {{ where: stability = 'stable_fail' }}
+    unstable_count is count() {{ where: stability = 'unstable' }}
+    held_count is count() {{ where: stability = 'held' }}
+  view: totals is {{
+    aggregate: question_count, stable_pass_count, stable_fail_count, unstable_count, held_count, runs is max(runs)
+  }}
+  view: by_question is {{
+    select: qid, question, stability, passes, tries, runs, doubted
+    order_by: stability, qid
+    limit: 5000
   }}
 }}
 
@@ -1957,6 +1999,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
          key_label=label("q.key_status", KEY_STATUS_LABEL))
     part("key_history", KEY_HISTORY, "golden_all review")
     part("set_versions", SET_VERSIONS, "set_version measurement")
+    part("question_stability", QUESTION_STABILITY, "measurement answer case")
     part("measurement_labelled", MEASUREMENT_LABELLED, "measurement candidate candidate_run workflow",
          kind_label=label("'measure_' || m.kind", KIND_LABEL), version_words=VERSION_WORDS,
          test_package=TEST_PACKAGE_WORDS,

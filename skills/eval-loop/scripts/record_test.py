@@ -2718,6 +2718,30 @@ class SetVersionTest(Base):
         self.assertEqual(r.stdout.splitlines(), [f"{len(QIDS)}|1"])
 
 
+class StabilityTest(Base):
+    """Each question's stability over every run of the model people use now: it always passed, always failed, or
+    did both (unstable). The app's quality headline counts these."""
+
+    def test_two_runs_of_one_model_give_each_question_a_stability(self):
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        self.fake.default = {**{q: "match" for q in QIDS}, "q3": "no_match"}
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        self.R("end")
+        self.fake.default = {**{q: "match" for q in QIDS}, "q1": "no_match", "q3": "no_match"}
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.out.glob(f"{record.PREFIX}{t}__*.csv"))]
+                 for t in record.SCHEMA}
+        body = history_model.sources(parts, TARGET)["question_stability"]
+        r = subprocess.run(["duckdb", "-list", "-noheader", "-c",
+                            f"select qid, runs, tries, passes, stability from ({body}) where qid in ('q0', 'q1', 'q3') order by qid"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), ["q0|2|2|2|stable_pass", "q1|2|2|1|unstable", "q3|2|2|0|stable_fail"])
+
+
 class OutcomeTest(Base):
     """One definition of scored: a near match is scored and did not pass,
     in the check's numbers and in every view of the history model."""

@@ -210,6 +210,22 @@ verdict). An answer is **scored** when its outcome is not `none`, so a near
 match is scored and is not a pass. A pass rate is passes of scored answers,
 in `R check`, the history app and every view of `<target>-opt`.
 
+## Which questions are stable
+
+A pass rate hides which questions move. Over every run of the model people
+use now, against the set it runs now, each question is one of four things:
+
+- **always pass**: it passed every scored try;
+- **always fail**: it failed every scored try;
+- **unstable**: it passed some tries and failed others, so one run says
+  little about it;
+- **held**: it has no scored try, or its key is in doubt.
+
+The history app leads with these counts ("15 questions: 11 always pass, 2
+always fail, 2 unstable"); the `question_stability` source has them per
+question. One run makes every question stable, so the count of unstable
+questions means something only after two or more runs of one model.
+
 ## How sure a pass rate is
 
 `R check` reports each run's pass rate, per split and for the whole set,
