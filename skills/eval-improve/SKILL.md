@@ -303,8 +303,29 @@ correct and targeted. It also silently moved `top_customer` (defined over it)
 from 108 customers to 87, and left two rubrics asserting the pre-fix behaviour.
 Two correct answers were marked wrong for a full run before anyone noticed.
 
-So before handing off, for **every entity whose meaning you changed** -- not
-every entity you touched; a doc reword changes no meaning:
+So before handing off, list **every entity whose meaning you changed** -- not
+every entity you touched; a doc reword changes no meaning. What you do with
+that list depends on which loop you are in.
+
+**You conduct an optimize workflow** (`workflows/improve-quality.md` in
+`skill:eval-loop`, the loop run with `R`). The blind rule applies to you: you
+never read the case file, a key or a rubric, and the key audit counts a read
+of `cases.jsonl` as a key read that voids the run. Do not do steps 1 to 3
+below. Instead:
+
+- Put the list in the candidate's note (`<out>/notes/<candidate>.md`).
+- Measure the candidate on every question (`R measure` with no `--select`),
+  not on `focus`. `focus` re-answers only the targets and a guard of earlier
+  passes, so a question that reads the changed entity may not be asked.
+- Read what `R check` and `R decide` print. A flip classed `key_wrong`, or a
+  question `R decide` says is held for repair, is how a key that encodes the
+  old meaning shows up. Start the repair agent for it, as the row "The judge
+  doubts a key" in `concepts.md`, "When something is stuck", says. The keys
+  in this loop are derived on the frozen truth model, not on the target, so
+  your edit never moves a stored value: a question can only start failing.
+
+**You were started by `improve.py`** (a plain local run, the five steps in
+`skill:eval-loop`). Your prompt names the case file, and you may read it:
 
 1. Grep the case file for the entity name. Any rubric, `canonicalQuery` or
    stated value that mentions it is now in question.

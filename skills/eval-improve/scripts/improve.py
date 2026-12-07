@@ -244,6 +244,9 @@ THE CLUSTER
 THE CASES IN IT
 {cases}
 
+Every case of the set, not only this cluster's, is in {cases_file}. Step 4
+of the skill says when to read it.
+
 WHAT WAS ALREADY TRIED ON THIS SET
 
 Each entry is an edit that was put to the acceptance check, newest first,
