@@ -187,7 +187,7 @@ def simulate(spec, qs, serving, freshness=None):
 def target_rows(spec: dict[str, Any], days: int, rng: random.Random) -> dict[str, list[dict[str, Any]]]:
     t = spec["target"]
     out: dict[str, list[dict[str, Any]]] = {k: [] for k in (
-        "target", "workflow", "measurement", "answer", "timing", "option", "option_query", "build",
+        "target", "workflow", "step", "measurement", "answer", "timing", "option", "option_query", "build",
         "source_size", "price_card", "domain_result")}
     out["target"].append(row("target", environment=ENVIRONMENT, target=t, revision=1, at=iso(START),
                              quality=bool(spec.get("quality")), latency=True, removed=False,
@@ -197,16 +197,22 @@ def target_rows(spec: dict[str, Any], days: int, rng: random.Random) -> dict[str
     decide_day = max(1, build_day - 2)
     picked: dict[str, Any] | None = None
 
-    def workflow(at: datetime.datetime, demo: str) -> str:
+    def workflow(at: datetime.datetime, demo: str, task: str) -> str:
+        """A workflow run of one task, its one step started and done, so
+        the app counts it by its kind of work."""
         w = wf_id(rng, at)
         out["workflow"].append(row("workflow", workflow_run_id=w, target=t, origin="local", started_at=iso(at),
                                    base_version="0.1.0", request="demo data", demo=demo))
+        for seq, event, when in ((1, "started", at), (2, "ended", at + datetime.timedelta(minutes=20))):
+            out["step"].append(row("step", workflow_run_id=w, target=t, seq=seq, task=task,
+                                   kind=record.TASK_KIND[task], event=event, at=iso(when),
+                                   status="done" if event == "ended" else "", command=False, demo=demo))
         return w
 
     def record_sim(day: int, serving: str, demo: str, minute: int = 0,
                    freshness: dict[str, float] | None = None, tag: str = "") -> dict[str, Any]:
         at = START + datetime.timedelta(days=day, hours=2, minutes=minute)
-        w = workflow(at, demo)
+        w = workflow(at, demo, "improve-latency")
         replay = f"l-{w}-1"
         obj, s = simulate(spec, qs, serving, freshness)
         sid = f"sim-{t}-d{day:02}-{tag or serving}"
@@ -253,7 +259,7 @@ def target_rows(spec: dict[str, Any], days: int, rng: random.Random) -> dict[str
         chosen = sim.pick(picked) if built else None
         answered = {p["qid"]: p for p in (picked or {}).get("predictions", [])
                     if chosen and p["option"] == chosen["option"] and p["covered"]}
-        w = workflow(at, "daily-replay")
+        w = workflow(at, "daily-replay", "measure-latency")
         run_id = f"l-{w}-1"
         out["measurement"].append(row(
             "measurement", run_id=run_id, workflow_run_id=w, target=t, seq=1, kind="latency", role="baseline",
@@ -334,7 +340,7 @@ def quality(spec, day, out, workflow, rng) -> None:
     entity its key needs at the rate before or after the doc edit."""
     t, qspec = spec["target"], spec["quality"]
     at = START + datetime.timedelta(days=day, hours=1)
-    w = workflow(at, qspec["demo"])
+    w = workflow(at, qspec["demo"], "measure-quality")
     run_id = f"q-{w}-1a"
     out["measurement"].append(row(
         "measurement", run_id=run_id, workflow_run_id=w, target=t, seq=1, kind="quality", role="baseline",

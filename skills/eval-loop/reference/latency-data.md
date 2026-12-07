@@ -29,7 +29,7 @@ work.
 ## Demo rows
 
 Every table the demo data generator writes (`eval.py demo-data`) has a `demo`
-column naming the scenario that wrote the row: `target`, `workflow`,
+column naming the scenario that wrote the row: `target`, `workflow`, `step`,
 `measurement`, `answer`, `timing`, `option`, `option_query`, `build`,
 `source_size`, `price_card` and `domain_result`. It is empty on a real row.
 `scenario` is not used for this: it already names a forecast in the

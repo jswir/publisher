@@ -351,7 +351,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("command", "boolean", V),
         # What the step did, in plain words R writes ("Baseline, run a of
         # check 1"). Never a command line or its output.
-        ("label", "varchar", V)]),
+        ("label", "varchar", V),
+        # A demo row (eval.py demo-data): which scenario wrote it; empty on a real one.
+        ("demo", "varchar", V)]),
     "measurement": (("run_id",), [
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("seq", "integer", V), ("kind", "varchar", ("quality", "latency")),
