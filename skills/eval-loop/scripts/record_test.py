@@ -20,6 +20,7 @@ import sys
 import tempfile
 import shlex
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 HERE = pathlib.Path(__file__).resolve().parent
@@ -2049,12 +2050,15 @@ class ServedGuardTest(Base):
         super().tearDown()
 
     watch = {"enabled": True, "environmentName": "box"}
+    index = [{"status": "ready"}]  # what embedding-index answers, one per read; the last repeats
 
     def http(self, base, path, timeout=30):
         if path.endswith("watch-mode/status"):
             if isinstance(self.watch, Exception):
                 raise self.watch
             return self.watch
+        if path.endswith("/embedding-index"):
+            return self.index.pop(0) if len(self.index) > 1 else self.index[0]
         pkgs = self.served if base == "http://box" else self.published
         parts = path.split("/")
         if path.endswith("/packages"):
@@ -2092,6 +2096,30 @@ class ServedGuardTest(Base):
     def test_a_clean_server_measures(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
         self.assertEqual(self.R("measure")[0], 0)
+
+    def test_a_measure_waits_for_the_retrieval_index_a_reload_started(self):
+        self.index = [{"status": "indexing", "embeddedRows": 10, "totalRows": 40},
+                      {"status": "indexing"}, {"status": "ready"}]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        with mock.patch("time.sleep") as slept:
+            self.assertEqual(self.R("measure")[0], 0)
+        self.assertEqual(slept.call_count, 2)
+        self.assertIn(f"# waiting for {TARGET}'s retrieval index (a reload rebuilds it): 10 of 40 rows", self.err)
+        self.assertIn(f"# {TARGET}'s retrieval index is ready after 10s", self.err)
+
+    def test_an_index_still_building_after_the_wait_is_refused(self):
+        self.index = [{"status": "indexing"}]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        with mock.patch("time.sleep"), mock.patch.object(record, "INDEX_WAIT_S", 20):
+            msg = self.refused("measure")
+        self.assertIn(f"still building {TARGET}'s retrieval index after 20s", msg)
+        self.assertIn("embedding-index shows its progress", msg)
+        self.assertFalse([c for c in self.fake.calls if c[:2] == ["EVAL", "run"]])
+
+    def test_an_index_error_is_refused_with_its_message(self):
+        self.index = [{"status": "error", "lastError": {"message": "the provider said 401"}}]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.assertIn("cannot build %s's retrieval index: the provider said 401" % TARGET, self.refused("measure"))
 
     def test_another_package_with_models_is_refused(self):
         self.served[f"{TARGET}-opt"] = {"history.malloy": "source: goldens is store.sql('...')"}

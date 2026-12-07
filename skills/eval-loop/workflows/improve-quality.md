@@ -69,7 +69,9 @@ of up to 3 candidates and what became of each. Candidates are screened on
       into the model, check it with a query. Never write a specific answer
       into the model (a number, a list of names); describe how to compute it.
       The `eval-improve` skill has the craft. Reload the copy and check the
-      served model changed.
+      served model changed. A reload makes the server build its retrieval
+      index again. `R measure` waits for that, up to ten minutes, and
+      refuses if the index is still building or failed.
    4. **Measure the candidate:** `R measure --select focus`, `R measure`,
       `R check`. You decide what it answers. `focus` is its targets and a
       guard of questions that passed the baseline, a fraction of the set.

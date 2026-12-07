@@ -121,7 +121,9 @@ What is stored, and what is not:
 Every measurement first checks what the model server serves (`served_guards`):
 no package with models but the target, no stored table named in the target's
 models, and, when the set's eval.toml has a [published] section, a baseline
-or confirm run on a model equal to the published version.
+or confirm run on a model equal to the published version. A quality
+measurement then waits, up to INDEX_WAIT_S, while the server builds the
+target's retrieval index (`wait_for_index`): a reload starts it again.
 """
 from __future__ import annotations
 
@@ -2382,6 +2384,77 @@ def side_complete(side: list[dict], slices: dict[str, str]) -> bool:
     return bool(slices) and {r["slice"] for r in side} >= set(slices.values())
 
 
+# How long R measure waits for the target's retrieval index after a reload,
+# and how often it asks. run_baseline's own gate waits two minutes, which a
+# large package can outlast.
+INDEX_WAIT_S = 600
+INDEX_POLL_S = 5
+
+
+def index_state(base: str, env: str, target: str) -> dict | None:
+    """The target's `GET …/embedding-index`, or the package resource's
+    `embeddingIndex` on a server from before that route. None when neither
+    has one (a server with no index to describe)."""
+    import urllib.error
+    import urllib.parse
+    root = f"api/v0/environments/{urllib.parse.quote(env)}/packages/{urllib.parse.quote(target)}"
+    try:
+        got = publisher_rest.get_json(base, f"{root}/embedding-index")
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            raise
+        got = (publisher_rest.get_json(base, root) or {}).get("embeddingIndex")
+    return got if isinstance(got, dict) else None
+
+
+def wait_for_index(a, st: State) -> None:
+    """Wait while the model server builds the target's retrieval index. A
+    reload starts the build again, and get_context answers "indexing" with
+    no results until it ends, so a run started then measures empty answers.
+    Refuses on an index error, and when the build outlasts INDEX_WAIT_S.
+    A server that cannot be read is left to run_baseline's own gate."""
+    import time
+    try:
+        import config
+        cfg = config.load(a.set_dir)
+    except Exception:  # noqa: BLE001 -- served_guards has already refused an unreadable file
+        return
+    if not cfg.path:
+        return
+    base, env = cfg.model_publisher(), cfg.get("model", "environment")
+    target = st.get("target") or cfg.get("model", "package")
+    waited, said = 0.0, False
+    while True:
+        try:
+            idx = index_state(base, env, target)
+        except (OSError, ValueError) as exc:
+            print(f"# cannot read {target}'s retrieval index ({exc}); the run's own gate checks it",
+                  file=sys.stderr)
+            return
+        status = (idx or {}).get("status")
+        if status == "error":
+            why = (idx.get("lastError") or {}).get("message") or idx.get("reason") or "no reason given"
+            raise Refused(f"the model server cannot build {target}'s retrieval index: {why}.",
+                          "fix what it names (publisher.log has more), reload the target, then measure")
+        if status != "indexing":
+            if said:
+                print(f"# {target}'s retrieval index is {status} after {waited:.0f}s", file=sys.stderr)
+            return
+        if waited >= INDEX_WAIT_S:
+            raise Refused(f"the model server was still building {target}'s retrieval index after "
+                          f"{INDEX_WAIT_S}s, so a run now would get empty get_context answers.",
+                          f"wait, then R measure again; GET {base.rstrip('/')}/api/v0/environments/{env}/"
+                          f"packages/{target}/embedding-index shows its progress")
+        if not said:
+            done, total = idx.get("embeddedRows"), idx.get("totalRows")
+            print(f"# waiting for {target}'s retrieval index (a reload rebuilds it)"
+                  + (f": {done} of {total} rows" if total else "")
+                  + f"; at most {INDEX_WAIT_S}s", file=sys.stderr)
+            said = True
+        time.sleep(INDEX_POLL_S)
+        waited += INDEX_POLL_S
+
+
 def cmd_measure(a) -> int:
     st = State.load(a.out)
     st.wf
@@ -2401,12 +2474,14 @@ def cmd_measure(a) -> int:
         if kind != "quality" or a.confirm or a.quick or a.slice or a.workload:
             raise Refused("--rerun is a quality candidate's reruns, alone.", "R measure --rerun")
         served_guards(a, st, "rerun")
+        wait_for_index(a, st)
         return measure_rerun(a, st, extra)
     role, cand, cid = role_for(st, kind, a.confirm)
     p = st.get("pending")
     served_guards(a, st, p["role"] if p and not a.confirm and role != "candidate" else role)
     if kind == "latency":
         return measure_latency(a, st, role, cand, cid, extra)
+    wait_for_index(a, st)
     return measure_quality(a, st, role, cand, cid, extra)
 
 
