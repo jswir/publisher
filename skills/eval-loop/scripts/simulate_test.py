@@ -1280,3 +1280,11 @@ class OvernightBugs(unittest.TestCase):
         self.assertEqual(got, [])
         self.assertIn("new: a model change", how)
         self.assertNotIn("every combination of 0", how)
+
+
+class LocalRunBugs(unittest.TestCase):
+    """What a local run against a real warehouse, through a proxy, hit (2026-12-06)."""
+
+    def test_options_csv_names_each_column_once(self):
+        self.assertEqual(sim.OPTION_COLUMNS.count("stored_bytes"), 1)
+        self.assertEqual(len(sim.OPTION_COLUMNS), len(set(sim.OPTION_COLUMNS)))

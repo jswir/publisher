@@ -106,7 +106,7 @@ OPTION_COLUMNS = ["option", "kind", "source", "grain", "measures", "tier", "cove
                   "slow_share_before", "slow_share_after", "slow_query_ms", "faster_queries",
                   "saved_ms_per_day", "build_ms",
                   "refreshes_per_day", "build_ms_per_day", "max_build_ms_per_day",
-                  "stored_bytes", "staleness_hours",
+                  "staleness_hours",
                   "usd_per_day", "warehouse_usd_per_day", "credible_usd_per_day",
                   "warehouse_ms_per_day", "warehouse_bytes_per_day", "build_bytes",
                   "build_usd_per_day", "storage_usd_per_day", "feasible", "why_not",
