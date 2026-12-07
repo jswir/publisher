@@ -821,7 +821,7 @@ class TargetKinds(unittest.TestCase):
             self.skipTest("no Publisher server source beside these skills")
         with open(src, encoding="utf-8") as fh:
             text = fh.read()
-        block = text.split("const KINDS_BY_FIND_TARGET")[1].split("};")[0]
+        block = text.split("const KINDS_BY_TARGET")[1].split("};")[0]
         for target, kinds in score_retrieval.KINDS_BY_TARGET.items():
             self.assertIn(f"{target}:", block,
                           f"{target} is not in the server's map")
