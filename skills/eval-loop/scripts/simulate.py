@@ -1069,7 +1069,9 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                       "cache_hit_rate": cache, "before_ms": round(was, 1),
                       "predicted_ms": round(new, 1), "low_ms": round(lo, 1), "high_ms": round(hi, 1),
                       "method": method, "covered": bool(hit or already), "fails": bool(fail),
-                      "answered_by": (hit["kind"] if hit and not already else rules.kind(r)),
+                      # A query an extract cannot answer has no answer: it fails.
+                      "answered_by": ("fails" if fail else hit["kind"] if hit and not already
+                                      else rules.kind(r)),
                       "table": (table_name(hit) if hit and not already
                                 else (r.get("served_by") or {}).get("tableId")),
                       "why_not": None if hit or already else why})
@@ -1153,7 +1155,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                  else round(sum(q["bytes"] * q["count"] * (1 - q["cache"]) for q in live)))
     build_scan = (None if any(b["bytes"] is None for b in builds)
                   else round(sum(b["bytes"] for b in builds) * per_day))
-    base_scan = obj.get("baseline_live_bytes")
+    base_scan = live_scan if label == "baseline" else obj.get("baseline_live_bytes")
     scan_ratio = (round((live_scan + build_scan) / base_scan, 4)
                   if live_scan is not None and build_scan is not None and base_scan else None)
     why_not = []

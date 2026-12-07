@@ -19,7 +19,14 @@ const pct = (v) => (has(v) ? `${Math.round(v * 100)}%` : "n/a");
 const num = (v, d = 0) => (has(v) ? Number(v).toLocaleString("en-US", { maximumFractionDigits: d }) : "");
 const ms = (v) => (!has(v) ? "" : v >= 10000 ? `${num(v / 1000, 1)} s` : `${num(v)} ms`);
 const secs = (v) => (has(v) ? `${num(v, Math.abs(v) < 10 ? 1 : 0)} s` : "");
-const usd = (v) => (has(v) ? `${v < 0 ? "-" : ""}$${Math.abs(Number(v)).toFixed(Math.abs(v) < 1 ? 3 : 2)}` : "");
+// Bytes as BigQuery counts them (decimal units). Unknown is said, never 0.
+const bytes = (v) => (!has(v) ? "unknown" : Math.abs(v) >= 1e12 ? `${num(v / 1e12, 2)} TB`
+  : Math.abs(v) >= 1e9 ? `${num(v / 1e9, 2)} GB` : `${num(v / 1e6, 1)} MB`);
+// Bytes a day with a warning when some queries reported none.
+const scanned = (v, unknown) => (unknown ? `${bytes(v)} + ${unknown} unknown` : bytes(v));
+// BigQuery bytes a day for queries and builds, or null when either is unknown.
+const scanDay = (x) => (has(x.live_bytes_per_day) && has(x.build_bytes_per_day)
+  ? Number(x.live_bytes_per_day) + Number(x.build_bytes_per_day) : null);
 const when = (v) => String(v || "").slice(0, 16).replace("T", " ");
 const pill = (text, kind) => el("span", `pill ${kind}`, text);
 const note = (text) => el("p", "note", text);
@@ -152,7 +159,7 @@ const STEPS = [
   ["Ingest", "Collect what happened.",
    "Each question, the agent's answer and its tool calls.", "Each query's time, bytes and what answered it."],
   ["Model", "Turn it into one Malloy model, so every number is defined once.",
-   "Pass rate, by run, split and tag.", "Seconds and dollars a day, by replay."],
+   "Pass rate, by run, split and tag.", "Seconds and BigQuery bytes a day, by replay."],
   ["Simulate", "Try changes before making them.",
    "Answer the eval set against an edited copy.", "Price each set of stored tables against the workload."],
   ["Strategy", "Pick the change worth making.",
@@ -198,7 +205,7 @@ function overview(root) {
       : kpi("Query time", "no replay yet", "Run the speed routine to time the queries.", "#cost"));
     k3.replaceWith(best
       ? kpi("Best measured change", `${secs(best.seconds_saved)} a day faster`,
-            `Version line ${best.line} (${best.run_id}); ${usd(best.usd_saved)} a day less to serve. Some lines change the model's shape: see Speed and cost.`,
+            `Version line ${best.line} (${best.run_id}); BigQuery scans ${scanned(best.warehouse_bytes_per_day, best.bytes_unknown)} a day. Some lines change the model's shape: see Speed and cost.`,
             go("cost", "replay", best.run_id))
       : kpi("Best measured change", "none measured yet", "No replay of a built change.", "#cost"));
   });
@@ -206,7 +213,7 @@ function overview(root) {
     const f = r.rows[0];
     k4.replaceWith(f
       ? kpi("Forecast: fastest within today's cost", `${secs(f.seconds_saved)} a day faster`,
-            `${usd(f.usd_saved)} a day saved; simulation ${f.simulation}${f.model_change ? ", changes the model" : ""}`,
+            `${has(f.scan_ratio) ? `scans ${pct(f.scan_ratio)} of today's BigQuery bytes` : "BigQuery bytes unknown"}; simulation ${f.simulation}${f.model_change ? ", changes the model" : ""}`,
             go("cost", "option", f.simulation, f.option))
       : kpi("Forecast", "no simulation yet", "Simulate options to forecast a saving.", "#cost"));
   });
@@ -229,7 +236,7 @@ function overview(root) {
       item(`Tried ${t.edits_tried} edits and kept ${t.edits_kept}`, "#quality");
       item(`Timed ${num(t.queries_timed)} queries across ${t.replays} replays`, "#cost");
       item(`Priced ${num(t.options_priced)} ways to store tables in ${t.simulations} simulations`, "#cost");
-      item(`Ran ${t.routines} routines for ${usd(t.routine_cost_usd)} of model calls`, "#runs");
+      item(`Ran ${t.routines} routines`, "#runs");
       return ul;
     });
   });
@@ -249,8 +256,8 @@ function quality(root, path) {
       table(rows, [["Run", (x) => x.run_id], ["Right", (x) => `${x.right_count} of ${x.decided}`, 1],
                    ["Dev", (x) => (x.dev_decided ? pct(x.dev_pass_rate) : ""), 1],
                    ["Holdout", (x) => (x.holdout_decided ? pct(x.holdout_pass_rate) : "none"), 1],
-                   ["Search recall", (x) => (has(x.mean_recall) ? pct(x.mean_recall) : "not scored"), 1],
-                   ["Agent cost", (x) => usd(x.answer_cost_usd), 1]], (x) => go("quality", "run", x.run_id))]);
+                   ["Search recall", (x) => (has(x.mean_recall) ? pct(x.mean_recall) : "not scored"), 1]],
+                   (x) => go("quality", "run", x.run_id))]);
   });
   const two = el("div", "two");
   root.append(two);
@@ -284,8 +291,7 @@ function qualityRun(root, run) {
       return facts([["Right", `${x.right_count} of ${x.decided} decided (${pct(x.pass_rate)})`],
         ["Dev questions", x.dev_decided ? `${x.dev_right} of ${x.dev_decided}` : null],
         ["Holdout questions", x.holdout_decided ? `${x.holdout_right} of ${x.holdout_decided}` : "none in this run"],
-        ["Search recall", has(x.mean_recall) ? pct(x.mean_recall) : "this set's keys name no entities to check"],
-        ["Agent cost", usd(x.answer_cost_usd)]]);
+        ["Search recall", has(x.mean_recall) ? pct(x.mean_recall) : "this set's keys name no entities to check"]]);
     });
   });
   panel(root, "Every question", "Click a question to see the agent's tool calls, its answer and the judge's reasons.", async (body) => {
@@ -293,7 +299,7 @@ function qualityRun(root, run) {
     rowsOr(body, r, "No questions in this run.", (rows) => table(rows, [
       ["Question", (x) => x.question || x.qid], ["Verdict", (x) => verdictPill(x.outcome)],
       ["Split", (x) => x.split], ["Searches", (x) => x.n_get_context, 1], ["Queries", (x) => x.n_execute, 1],
-      ["Recall", (x) => (has(x.recall) ? pct(x.recall) : ""), 1], ["Cost", (x) => usd(x.cost_usd), 1]],
+      ["Recall", (x) => (has(x.recall) ? pct(x.recall) : ""), 1]],
       (x) => go("quality", "answer", run, x.qid)));
   });
   panel(root, "Why answers in this run were wrong", null, async (body) => {
@@ -319,7 +325,7 @@ function qualityAnswer(root, run, qid) {
         ["Judge confidence", has(x.confidence) ? `${x.confidence} of 10` : null],
         ["Split", x.split], ["Searches, queries", `${x.n_get_context ?? 0} searches, ${x.n_execute ?? 0} queries (${x.n_execute_errors ?? 0} failed)`],
         ["Search recall", has(x.recall) ? `${pct(x.recall)} of what the key needs came back; ${pct(x.precision)} of what came back was needed` : null],
-        ["Time, cost", `${num(x.wall_seconds, 1)} s, ${usd(x.cost_usd)}`]]),
+        ["Time", `${num(x.wall_seconds, 1)} s`]]),
         el("h3", null, "The agent's answer"), el("pre", null, x.answer || "(not captured)"),
         el("h3", null, "Its final query"), el("pre", null, x.final_query || "(none)")];
     });
@@ -413,10 +419,10 @@ function questionDetail(root, qid) {
     });
   });
   panel(root, "Every answer to it", "Click a run to see what the agent did.", async (body) => {
-    const r = await q(`run: answers -> { where: qid = ${lit(qid)}; group_by: run_id, verdict, outcome, n_get_context, n_execute, cost_usd; order_by: run_id }`);
+    const r = await q(`run: answers -> { where: qid = ${lit(qid)}; group_by: run_id, verdict, outcome, n_get_context, n_execute; order_by: run_id }`);
     rowsOr(body, r, "Never asked in a recorded run.", (rows) => table(rows, [
       ["Run", (x) => x.run_id], ["Verdict", (x) => verdictPill(x.outcome)], ["Searches", (x) => x.n_get_context, 1],
-      ["Queries", (x) => x.n_execute, 1], ["Cost", (x) => usd(x.cost_usd), 1]], (x) => go("quality", "answer", x.run_id, qid)));
+      ["Queries", (x) => x.n_execute, 1]], (x) => go("quality", "answer", x.run_id, qid)));
   });
 }
 
@@ -425,15 +431,16 @@ function cost(root, path) {
   if (path[0] === "option" && path[2]) return costOption(root, path[1], path[2]);
   if (path[0] === "replay" && path[1]) return costReplay(root, path[1]);
   if (path[0] === "query" && path[1]) return costQuery(root, path[1]);
-  root.append(el("h2", null, "Speed and cost: how long queries take, and what they cost"),
-    note("Credible can store a table (a summary, or a copy) so a query reads it instead of the warehouse. Each option is a set of such tables. A simulation forecasts each option's seconds and dollars a day without building anything; a replay builds an option and measures it. Forecasts are amber, measurements blue."));
-  panel(root, "Measured: every replay of the stored queries", "Each replay times the same queries. Saved is against the first replay of those queries; positive is better. Dollars are what serving the queries costs; building tables is not in a replay.", async (body) => {
+  root.append(el("h2", null, "Speed and cost: how long queries take, and what they use"),
+    note("A table (a summary, a copy, or an extract of the columns the queries use) can answer a query in place of the warehouse. Each option is a set of such tables. A simulation forecasts each option's seconds a day, the bytes BigQuery scans, and the seconds the lake spends, without building anything; a replay builds an option and measures it. Forecasts are amber, measurements blue."));
+  panel(root, "Measured: every replay of the stored queries", "Each replay times the same queries. Saved is against the first replay of those queries; positive is better. BigQuery bytes are what the queries served live scanned; building tables is not in a replay.", async (body) => {
     const r = await q("run: replays -> measured");
     rowsOr(body, r, "No replay yet.", (rows) => table(rows, [
       ["Replay", (x) => x.run_id], ["What it ran", (x) => x.line || ""], ["Queries", (x) => x.workload_size, 1],
       ["Seconds a day", (x) => secs(x.seconds_per_day), 1], ["Saved", (x) => (x.is_baseline ? pill("baseline", "blue") : secs(x.seconds_saved)), 1],
-      ["Dollars a day", (x) => usd(x.usd_per_day), 1], ["Saved", (x) => (x.is_baseline ? "" : usd(x.usd_saved)), 1],
-      ["From a table", (x) => x.table_answered, 1]], (x) => go("cost", "replay", x.run_id)));
+      ["BigQuery bytes a day", (x) => scanned(x.warehouse_bytes_per_day, x.bytes_unknown), 1],
+      ["Lake seconds a day", (x) => secs(x.lake_seconds_per_day), 1],
+      ["Live", (x) => x.live_queries, 1], ["From a table", (x) => x.table_answered, 1]], (x) => go("cost", "replay", x.run_id)));
   });
   const holder = el("div", "tab");
   root.append(holder);
@@ -453,16 +460,23 @@ function cost(root, path) {
 }
 
 function frontier(root, sim) {
-  panel(root, "Forecast: cost against time for every option", "Each dot is an option: further left is cheaper, lower is faster. Ringed dots are on the frontier (nothing else is both as fast and as cheap). Named setpoints: today, the cheapest, and the fastest within today's cost (fastest-100), 110% and 150% of it. Red dots change the model's shape and are never picked without approval. Click a dot or a row.", async (body) => {
+  panel(root, "Forecast: BigQuery bytes against time for every option", "Each dot is an option: further left scans fewer BigQuery bytes a day (queries and builds), lower is faster. An option whose bytes are unknown is left off the chart. Ringed dots are on the frontier (nothing else scans as little and is as fast). Named setpoints: today, the cheapest, and the fastest within today's cost (fastest-100), 110% and 150% of it. Red dots change the model's shape and are never picked without approval. Click a dot or a row.", async (body) => {
     const r = await q(`run: options -> frontier + { where: simulation = ${lit(sim)} }`);
     rowsOr(body, r, "No options in this simulation.", (rows) => {
-      const pts = rows.filter((x) => has(x.usd_per_day) && has(x.seconds_per_day));
+      const pts = rows.filter((x) => has(scanDay(x)) && has(x.seconds_per_day));
+      for (const p of pts) {
+        p.on_frontier = !!p.feasible && !pts.some((o) => o !== p && o.feasible
+          && scanDay(o) <= scanDay(p) && o.seconds_per_day <= p.seconds_per_day
+          && (scanDay(o) < scanDay(p) || o.seconds_per_day < p.seconds_per_day));
+      }
       const out = [scatter(pts, sim)];
       const named = rows.filter((x) => x.setpoint || x.setpoints || x.on_frontier);
       out.push(table(named, [["Option", (x) => x.option], ["Setpoint", (x) => [x.setpoint, x.setpoints].filter(Boolean).join(", ")],
         ["Seconds a day", (x) => `${secs(x.seconds_per_day)} (${secs(x.seconds_low)} to ${secs(x.seconds_high)})`, 1],
-        ["Time saved", (x) => secs(x.seconds_saved), 1], ["Dollars a day", (x) => usd(x.usd_per_day), 1],
-        ["Money saved", (x) => usd(x.usd_saved), 1],
+        ["Time saved", (x) => secs(x.seconds_saved), 1],
+        ["BigQuery bytes a day", (x) => bytes(scanDay(x)), 1], ["Scan ratio", (x) => (has(x.scan_ratio) ? pct(x.scan_ratio) : "unknown"), 1],
+        ["Lake seconds a day", (x) => secs(x.lake_compute_seconds_per_day), 1],
+        ["Live, failing", (x) => `${x.queries_served_live ?? ""}, ${x.queries_failing ?? 0}`, 1],
         ["", (x) => (x.model_change ? pill("changes the model", "bad") : !x.feasible ? pill("over a limit", "grey") : x.on_frontier ? pill("frontier", "blue") : "")]],
         (x) => go("cost", "option", sim, x.option)));
       out.push(note("The range after each forecast is how sure it is: an option whose tables were built and timed has a narrow range; one never built is shown with no gain and a wide range until it is measured."));
@@ -474,14 +488,14 @@ function frontier(root, sim) {
 function scatter(rows, sim) {
   const NS = "http://www.w3.org/2000/svg";
   const W = 640, H = 300, L = 56, B = 34, T = 10, R = 14;
-  const xs = rows.map((r) => r.usd_per_day), ys = rows.map((r) => r.seconds_per_day);
+  const xs = rows.map(scanDay), ys = rows.map((r) => r.seconds_per_day);
   const x0 = Math.min(...xs, 0), x1 = Math.max(...xs) * 1.05 || 1, y0 = 0, y1 = Math.max(...ys) * 1.05 || 1;
   const sx = (v) => L + ((v - x0) / (x1 - x0)) * (W - L - R), sy = (v) => H - B - ((v - y0) / (y1 - y0)) * (H - B - T);
   const svg = document.createElementNS(NS, "svg");
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
   svg.setAttribute("class", "chart");
   svg.setAttribute("role", "img");
-  svg.setAttribute("aria-label", "Dollars a day against seconds a day for each option");
+  svg.setAttribute("aria-label", "BigQuery bytes a day against seconds a day for each option");
   const line = (a, b, c, d) => { const l = document.createElementNS(NS, "line");
     l.setAttribute("x1", a); l.setAttribute("y1", b); l.setAttribute("x2", c); l.setAttribute("y2", d); l.setAttribute("class", "axis"); svg.append(l); };
   const text = (x, y, s, anchor) => { const t = document.createElementNS(NS, "text"); t.setAttribute("x", x); t.setAttribute("y", y);
@@ -489,24 +503,24 @@ function scatter(rows, sim) {
   line(L, H - B, W - R, H - B); line(L, T, L, H - B);
   for (let i = 0; i <= 4; i++) {
     const xv = x0 + ((x1 - x0) * i) / 4, yv = y0 + ((y1 - y0) * i) / 4;
-    text(sx(xv), H - B + 16, usd(xv), "middle"); text(L - 6, sy(yv) + 4, secs(yv), "end");
+    text(sx(xv), H - B + 16, bytes(xv), "middle"); text(L - 6, sy(yv) + 4, secs(yv), "end");
   }
-  text((L + W) / 2, H - 4, "dollars a day", "middle");
+  text((L + W) / 2, H - 4, "BigQuery bytes a day, queries and builds", "middle");
   const css = getComputedStyle(document.documentElement);
   for (const r of rows) {
     const c = document.createElementNS(NS, "circle");
-    c.setAttribute("cx", sx(r.usd_per_day)); c.setAttribute("cy", sy(r.seconds_per_day));
+    c.setAttribute("cx", sx(scanDay(r))); c.setAttribute("cy", sy(r.seconds_per_day));
     c.setAttribute("r", r.setpoint ? 7 : 5);
     const color = r.model_change ? css.getPropertyValue("--bad") : r.setpoint === "today" ? css.getPropertyValue("--accent") : css.getPropertyValue("--amber");
     c.setAttribute("fill", color.trim()); c.setAttribute("fill-opacity", r.feasible ? "0.85" : "0.3");
     if (r.on_frontier) { c.setAttribute("stroke", css.getPropertyValue("--text").trim()); c.setAttribute("stroke-width", "1.5"); }
     c.setAttribute("class", "pt");
     const tt = document.createElementNS(NS, "title");
-    tt.textContent = `${r.option}: ${secs(r.seconds_per_day)} a day, ${usd(r.usd_per_day)} a day`;
+    tt.textContent = `${r.option}: ${secs(r.seconds_per_day)} a day, ${bytes(scanDay(r))} scanned a day`;
     c.append(tt);
     c.addEventListener("click", () => (location.hash = go("cost", "option", sim, r.option)));
     svg.append(c);
-    if (r.setpoint) text(sx(r.usd_per_day) + 9, sy(r.seconds_per_day) - 6, r.setpoint);
+    if (r.setpoint) text(sx(scanDay(r)) + 9, sy(r.seconds_per_day) - 6, r.setpoint);
   }
   return svg;
 }
@@ -519,9 +533,14 @@ function costOption(root, sim, option) {
     rowsOr(body, r, "No such option.", (rows) => {
       const x = rows[0];
       return [el("h2", null, option), facts([["Tables it stores", x.tables || "none (today)"],
-        ["Forecast", `${secs(x.seconds_per_day)} a day (range ${secs(x.seconds_low)} to ${secs(x.seconds_high)}), ${usd(x.usd_per_day)} a day`],
-        ["Today", `${secs(x.baseline_seconds)} a day, ${usd(x.baseline_usd)} a day`],
-        ["Time saved, forecast", `${secs(x.seconds_saved)} a day`], ["Money saved, forecast", `${usd(x.usd_saved)} a day`],
+        ["Forecast", `${secs(x.seconds_per_day)} a day (range ${secs(x.seconds_low)} to ${secs(x.seconds_high)})`],
+        ["Today", `${secs(x.baseline_seconds)} a day; BigQuery scans ${bytes(x.baseline_live_bytes)} a day`],
+        ["Time saved, forecast", `${secs(x.seconds_saved)} a day`],
+        ["BigQuery bytes a day", `${bytes(x.live_bytes_per_day)} for queries, ${bytes(x.build_bytes_per_day)} for builds`],
+        ["Scan ratio", has(x.scan_ratio) ? `${pct(x.scan_ratio)} of today's bytes` : "unknown: some bytes were not reported"],
+        ["Lake seconds a day", secs(x.lake_compute_seconds_per_day)],
+        ["Stored", has(x.stored_bytes) ? bytes(x.stored_bytes) : "unknown"],
+        ["Queries served live", x.queries_served_live], ["Queries failing", x.queries_failing ?? 0],
         ["Queries answered by a table", x.covered], ["Setpoints", [x.setpoint, x.setpoints].filter(Boolean).join(", ")],
         ["Changes the model", x.model_change ? "yes: never picked without approval" : "no: annotations only"],
         ["Within limits", x.feasible ? "yes" : `no: ${x.why_not || ""}`]])];
@@ -568,7 +587,7 @@ function runs(root) {
     rowsOr(body, r, "No routine has run yet.", (rows) => table(rows, [
       ["Started", (x) => when(x.started)], ["Loop", (x) => `${x.kind} ${x.mode || ""}`], ["Result", (x) => x.outcome],
       ["Number", (x) => (has(x.decided) ? `${x.passed} of ${x.decided}` : has(x.total_ms) ? ms(x.total_ms) : "")],
-      ["Cost", (x) => usd(x.cost_usd), 1], ["Edits", (x) => (has(x.edits_tried) ? `${x.edits_accepted} of ${x.edits_tried} kept` : "")]],
+      ["Edits", (x) => (has(x.edits_tried) ? `${x.edits_accepted} of ${x.edits_tried} kept` : "")]],
       (x) => (x.run ? (x.kind === "speed" ? go("cost", "replay", x.run) : go("quality", "run", x.run)) : null)));
   });
   panel(root, "Runs", "Eval runs score answers; replays time queries.", async (body) => {

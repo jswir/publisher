@@ -311,7 +311,16 @@ def option_rows(workdir: pathlib.Path) -> tuple[list[dict[str, Any]], list[dict[
                          "baseline_seconds": sec(base.get("objective_after")),
                          "usd_per_day": o.get("usd_per_day"), "baseline_usd": base.get("usd_per_day"),
                          "covered": o.get("covered"), "cost_method": o.get("cost_method"),
-                         "tier": sim.get("tier")})
+                         "tier": sim.get("tier"),
+                         # Physical units, which the app shows instead of dollars.
+                         "live_bytes_per_day": o.get("live_bytes_per_day"),
+                         "build_bytes_per_day": o.get("build_bytes_per_day"),
+                         "baseline_live_bytes": base.get("live_bytes_per_day"),
+                         "lake_compute_seconds_per_day": o.get("lake_compute_seconds_per_day"),
+                         "stored_bytes": o.get("stored_bytes"),
+                         "queries_failing": o.get("queries_failing"),
+                         "queries_served_live": o.get("queries_served_live"),
+                         "scan_ratio": o.get("scan_ratio")})
         for p in sim.get("predictions") or []:
             preds.append({"simulation": label, "option": p.get("option"), "qid": p.get("qid"),
                           "source": p.get("source"), "count": p.get("count"),
@@ -319,7 +328,8 @@ def option_rows(workdir: pathlib.Path) -> tuple[list[dict[str, Any]], list[dict[
                           "low_ms": p.get("low_ms"), "high_ms": p.get("high_ms"),
                           "answered_by": p.get("answered_by"), "table_name": p.get("table"),
                           "method": p.get("method"), "covered": p.get("covered"),
-                          "why_not": p.get("why_not")})
+                          "why_not": p.get("why_not"), "bytes": p.get("bytes"),
+                          "ran_on": p.get("ran_on"), "fails": p.get("fails")})
     return opts, preds
 
 

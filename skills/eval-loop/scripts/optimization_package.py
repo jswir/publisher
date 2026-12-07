@@ -160,12 +160,17 @@ REBUILT_TYPES: dict[str, dict[str, str]] = {
         "model_change": "BOOLEAN", "feasible": "BOOLEAN", "why_not": "VARCHAR",
         "seconds_per_day": "DOUBLE", "seconds_low": "DOUBLE", "seconds_high": "DOUBLE",
         "baseline_seconds": "DOUBLE", "usd_per_day": "DOUBLE", "baseline_usd": "DOUBLE",
-        "covered": "INTEGER", "cost_method": "VARCHAR", "tier": "VARCHAR",},
+        "covered": "INTEGER", "cost_method": "VARCHAR", "tier": "VARCHAR",
+        "live_bytes_per_day": "DOUBLE", "build_bytes_per_day": "DOUBLE",
+        "baseline_live_bytes": "DOUBLE", "lake_compute_seconds_per_day": "DOUBLE",
+        "stored_bytes": "DOUBLE", "queries_failing": "INTEGER", "queries_served_live": "INTEGER",
+        "scan_ratio": "DOUBLE",},
     "option_queries": {
         "simulation": "VARCHAR", "option": "VARCHAR", "qid": "VARCHAR", "source": "VARCHAR",
         "count": "INTEGER", "before_ms": "DOUBLE", "predicted_ms": "DOUBLE", "low_ms": "DOUBLE",
         "high_ms": "DOUBLE", "answered_by": "VARCHAR", "table_name": "VARCHAR",
-        "method": "VARCHAR", "covered": "BOOLEAN", "why_not": "VARCHAR",},
+        "method": "VARCHAR", "covered": "BOOLEAN", "why_not": "VARCHAR", "bytes": "DOUBLE",
+        "ran_on": "VARCHAR", "fails": "BOOLEAN",},
     "touches": {
         "origin": "VARCHAR", "qid": "VARCHAR", "kind": "VARCHAR", "name": "VARCHAR",},
 }

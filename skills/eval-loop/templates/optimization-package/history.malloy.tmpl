@@ -195,6 +195,12 @@ source: queries is duckdb.sql("""
     table_share is count() { where: served_by != 'live' and served_by is not null and served_by != '' } / nullif(count(), 0)
     #(doc) Time spent serving, in seconds, wherever it ran.
     serve_seconds is duration_ms.sum() / 1000
+    #(doc) Seconds the lake spent answering queries.
+    lake_seconds is duration_ms.sum() { where: ran_on = 'credible' } / 1000
+    #(doc) Queries served live from the warehouse.
+    live_count is count() { where: ran_on = 'warehouse' and (served_by = 'live' or served_by is null or served_by = '') }
+    #(doc) Queries that ran in the warehouse and reported no bytes scanned. When it is above 0, `scanned_gb` is too low.
+    bytes_unknown is count() { where: ran_on = 'warehouse' and bytes_scanned is null }
     #(doc) What serving cost where each query ran.
     serve_usd_total is serve_usd.sum()
     #(doc) What serving cost on the warehouse.
@@ -220,7 +226,7 @@ source: queries is duckdb.sql("""
   view: by_version is {
     group_by: model_version
     aggregate: query_count, shape_count, table_share, serve_seconds, scanned_gb, serve_usd_total,
-      warehouse_usd, credible_usd, over_limit_count
+      warehouse_usd, credible_usd, over_limit_count, lake_seconds, live_count, bytes_unknown
     order_by: model_version desc
   }
   #(doc) How many queries took how long, per version: the latency histogram.
@@ -336,10 +342,15 @@ source: builds is duckdb.sql("""
     build_seconds is build_ms.sum() / 1000
     build_usd_total is build_usd.sum()
     scanned_gb is bytes_scanned.sum() / 1e9
-  #(doc) Builds per version: how many, how long, what they scanned and cost.
+    #(doc) GB the builds wrote: each built table's size, summed over its builds.
+    stored_gb is bytes.sum() / 1e9
+    #(doc) Seconds of builds whose table is written to the lake.
+    lake_build_seconds is build_ms.sum() { where: storage_destination is not null and storage_destination != '' } / 1000
+  #(doc) Builds per version: how many, how long, what they scanned, wrote and cost.
   view: by_version is {
     group_by: model_version
-    aggregate: build_count, failed_builds, build_seconds, scanned_gb, build_usd_total
+    aggregate: build_count, failed_builds, build_seconds, scanned_gb, build_usd_total, stored_gb,
+      lake_build_seconds
     order_by: model_version desc
   }
   #(doc) Build cost per day and version.

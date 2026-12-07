@@ -8,7 +8,9 @@ source: options is duckdb.table('options.csv') extend {
   primary_key: option
   dimension:
     #(doc) true when the option meets every limit in the objective
-    meets_objective is feasible = 'yes'
+    # DuckDB may read a yes/no column as a boolean, so compare the text of
+    # either.
+    meets_objective is feasible::string ? 'yes' | 'true'
   measure:
     #(doc) Options simulated
     option_count is count()
@@ -24,7 +26,7 @@ source: predictions is duckdb.table('predictions.csv') extend {
     #(doc) Queries
     query_count is count()
     #(doc) Queries a table would answer
-    answered_count is count() { where: covered = 'yes' }
+    answered_count is count() { where: covered::string ? 'yes' | 'true' }
     #(doc) Time saved in a day across these queries, in milliseconds
     total_saved_ms is saved_ms.sum()
 }

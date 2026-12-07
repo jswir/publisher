@@ -347,8 +347,8 @@
                "size": 6246
             },
             "scripts/build_history.py": {
-               "digest": "sha256:01e6de6e653f5c87edc8e184913bb372be24ce93bae54b8c078f75c6d79bb8ab",
-               "size": 23554
+               "digest": "sha256:15203242729e4feaeb2e89ceded3b1abfb200943008c06ac27c22808bcb865ea",
+               "size": 24342
             },
             "scripts/build_run_package.py": {
                "digest": "sha256:3c2e5d783f9882f4084ded407c1866ff3d1275f85ea1e157a51f9b9258c0934c",
@@ -459,8 +459,8 @@
                "size": 1073
             },
             "scripts/optimization_package.py": {
-               "digest": "sha256:e9b3f83ecb3d64f242c98ca458f4c4d79f9badd7de41ffe1ea4c6d506a891211",
-               "size": 18714
+               "digest": "sha256:40114c81d1a4672b1b45b92b17a3a1876e0c71ceee67ff7b389ce8d287941f4a",
+               "size": 19068
             },
             "scripts/predictions.py": {
                "digest": "sha256:cbbdd9e00f3e3d004ee87f027fb4ad6f51ae5519bf43d97bf72bd717c6e4221d",
@@ -523,8 +523,8 @@
                "size": 14500
             },
             "scripts/simulate.py": {
-               "digest": "sha256:cb7f5a56676e6a781279e5cba11e1d94e656ed7ae5c76d97800c519227cc9a63",
-               "size": 135296
+               "digest": "sha256:3b21c7a66a05239d93484c87d07caf1ee5f244990181e98b41caa8c79626cf53",
+               "size": 135475
             },
             "scripts/truth_query.py": {
                "digest": "sha256:f295b8e0ac69ae8411efc1c9387c5823c37f848ade4134a233ffa8af9b41b618",
@@ -579,20 +579,20 @@
                "size": 19298
             },
             "templates/optimization-package/history.malloy.tmpl": {
-               "digest": "sha256:4f810319f03612a0c5b6d24a68febb95a80daaf9b9163009d6f7ae0a4985006c",
-               "size": 23412
+               "digest": "sha256:e9d19911fdd1c2dc8c4bb59360b2f22c5e3f0f3e71ada881b18694bfcf1e4fc0",
+               "size": 24309
             },
             "templates/optimization-package/optimization.malloy.tmpl": {
-               "digest": "sha256:11838c386911b40048e2c0f5b56c70b6080ee29857840a4be43d353fffe9da07",
-               "size": 24543
+               "digest": "sha256:d7519b21872eae4e0732e9f058e00a08769d1c2ef77e85eb1b790c2e2a9c4929",
+               "size": 27570
             },
             "templates/optimization-package/optimization_report.malloy.tmpl": {
                "digest": "sha256:0b40bf92bd5bd05cf9e8d1d6761dc662736400410fda32197b4434f15e28a513",
                "size": 1492
             },
             "templates/optimization-package/public/app.js": {
-               "digest": "sha256:fbc14a1031cd9d5c9a9220c55bc266d88273341c9c39c20ad955b137be56cb00",
-               "size": 36271
+               "digest": "sha256:23f2f77ee47444e789516a5fbf95cef17ad7deaad49d81a99ae791f498e888c7",
+               "size": 37852
             },
             "templates/optimization-package/public/index.html": {
                "digest": "sha256:72da7a01bb83b1c18f1ba0bc1f5a1fc36ea6350fc3bb425cd5d7c3818f672019",
@@ -603,8 +603,8 @@
                "size": 385
             },
             "templates/speed-options-package/public/app.js": {
-               "digest": "sha256:aa2eddc8612849d32a66ce45c68b31ccf665ce7d1d70850932ef0ff003dd57b8",
-               "size": 4354
+               "digest": "sha256:d17c4beaa1b0576209a98de49c1f12fcfa8aa727f3fb627bb652eb657ee44418",
+               "size": 5046
             },
             "templates/speed-options-package/public/index.html": {
                "digest": "sha256:a6ee120ebda2c3cdd2daa2ee9f4d668bba5f77999c8b167c163fd9671fd9ddac",
@@ -615,8 +615,8 @@
                "size": 333
             },
             "templates/speed-options-package/speed_options.malloy.tmpl": {
-               "digest": "sha256:3798d0c808cb41949d149c86bb884271e1b0727271e2f70556a8f8b47a5a2fd4",
-               "size": 1393
+               "digest": "sha256:e004d87cfa0826e78d52d89fb067af0dce7b54d5956784bb5895b04f623186eb",
+               "size": 1516
             },
             "templates/speed-run-package/public/app.js": {
                "digest": "sha256:d98733e2fc35a1bd898490c7f1769d2fa1533200241908c34106180118a897bc",

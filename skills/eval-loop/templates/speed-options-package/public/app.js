@@ -18,8 +18,9 @@ async function load() {
     document.getElementById("assumptions").replaceChildren(
       ...lines.filter((l) => l.kind === "assumption").map((l) => el("li", null, l.text)));
     const opts = await Publisher.query(MODEL, `run: options -> {
-      select: option, kind, source, grain, measures, tier, covered, objective_before, objective_after,
-        saved_ms_per_day, build_ms_per_day, staleness_hours, usd_per_day, meets_objective, why_not
+      select: option, kind, \`source\`, grain, measures, tier, covered, objective_before, objective_after,
+        saved_ms_per_day, build_ms_per_day, staleness_hours, live_bytes_per_day, build_bytes_per_day,
+        lake_compute_seconds_per_day, queries_failing, meets_objective, why_not
       order_by: meets_objective desc, objective_after
     }`);
     const host = document.getElementById("options");
@@ -50,8 +51,16 @@ function optionRow(o, max) {
     b.title = num(v);
     bars.append(b);
   }
-  const usd = o.usd_per_day == null || o.usd_per_day === "" ? "" : ` · $${Number(o.usd_per_day).toFixed(3)}/day`;
-  row.append(name, bars, el("div", "num", `${num(o.saved_ms_per_day, " ms")}${usd}`),
+  // BigQuery bytes a day, queries and builds; unknown when either is.
+  const has = (v) => v != null && v !== "";
+  const scan = has(o.live_bytes_per_day) && has(o.build_bytes_per_day)
+    ? ` · ${(Number(o.live_bytes_per_day) + Number(o.build_bytes_per_day)) / 1e9 >= 0.01
+        ? ((Number(o.live_bytes_per_day) + Number(o.build_bytes_per_day)) / 1e9).toFixed(2) : "<0.01"} GB scanned/day`
+    : " · bytes unknown";
+  const lake = has(o.lake_compute_seconds_per_day) && Number(o.lake_compute_seconds_per_day) > 0
+    ? ` · ${Number(o.lake_compute_seconds_per_day).toFixed(1)} lake s/day` : "";
+  const failing = Number(o.queries_failing) > 0 ? ` · ${o.queries_failing} failing` : "";
+  row.append(name, bars, el("div", "num", `${num(o.saved_ms_per_day, " ms")}${scan}${lake}${failing}`),
              el("div", "num", num(o.build_ms_per_day, " ms")), el("div", "num", `${o.staleness_hours} h`));
   const toggle = async () => {
     const open = row.getAttribute("aria-expanded") === "true";
@@ -63,7 +72,7 @@ function optionRow(o, max) {
     try {
       const qs = await Publisher.query(MODEL, `run: predictions -> {
         where: option = ${lit(o.option)}
-        select: qid, \`count\`, before_ms, predicted_ms, covered, why_not
+        select: qid, \`count\`, before_ms, predicted_ms, saved_ms, covered, why_not
         order_by: saved_ms desc
       }`);
       d.replaceChildren(...qs.map((q) => {

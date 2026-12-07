@@ -110,9 +110,11 @@ class InTheSimulation(Model):
 
     def test_the_scan_ratio_is_bytes_scanned_over_the_baseline(self):
         rows = [row("a", grouped=["status"], measures=["revenue"])]
-        opt, _ = sim.score(rows, [], self.obj(), "baseline")
+        opt, _ = sim.score(rows, [], self.obj(), "x")
         self.assertEqual((opt["live_bytes_per_day"], opt["build_bytes_per_day"]), (1e9, 0))
         self.assertEqual(opt["scan_ratio"], 0.5)
+        # Today is measured against itself.
+        self.assertEqual(sim.score(rows, [], self.obj(), "baseline")[0]["scan_ratio"], 1.0)
 
     def test_extracts_are_proposed_only_when_asked(self):
         rows = [row("a", grouped=["status"], measures=["revenue"])]

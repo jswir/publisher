@@ -306,7 +306,9 @@ source: timings is duckdb.sql("""
     from w join {{read:runs}} r on r.run = w.run_id group by w.workload)
   select t.*, w.workload, w.workload_size, w.main_workload, b.baseline_run,
          t.median_ms * t.runs_a_day / 1000.0 as seconds_a_day,
-         {{usd:t.ran_on|t.median_ms|t.query_cost_bytes}} * t.runs_a_day as usd_a_day
+         {{usd:t.ran_on|t.median_ms|t.query_cost_bytes}} * t.runs_a_day as usd_a_day,
+         case when t.ran_on = 'warehouse' then t.query_cost_bytes * t.runs_a_day end as warehouse_bytes_a_day,
+         case when t.ran_on != 'warehouse' then t.median_ms * t.runs_a_day / 1000.0 end as lake_seconds_a_day
   from t join w using (run_id) join b using (workload)
   left join {{read:price_card}} p on true
 """) extend {
@@ -317,6 +319,14 @@ source: timings is duckdb.sql("""
     seconds_per_day is seconds_a_day.sum()
     usd_per_day is usd_a_day.sum()
     table_answered is count() { where: answered_by_table }
+    #(doc) Bytes BigQuery scanned a day for the queries that ran in the warehouse. Read it with `bytes_unknown`: a query that reported no bytes is left out of the sum, not counted as 0.
+    warehouse_bytes_per_day is warehouse_bytes_a_day.sum()
+    #(doc) Queries that ran in the warehouse and reported no bytes scanned. When it is above 0, `warehouse_bytes_per_day` is too low.
+    bytes_unknown is count() { where: ran_on = 'warehouse' and query_cost_bytes is null }
+    #(doc) Seconds a day the lake spent answering queries.
+    lake_seconds_per_day is lake_seconds_a_day.sum()
+    #(doc) Queries served live from the warehouse.
+    live_queries is count() { where: ran_on = 'warehouse' }
   #(doc) Every query in one replay, slowest first. Filter on run_id.
   view: run_queries is {
     group_by: qid, tags, `source`, answered_by, table_id, median_ms, min_ms, runs_a_day,
@@ -333,7 +343,8 @@ source: timings is duckdb.sql("""
 #(doc) One replay's totals: seconds and dollars a day over its set of queries.
 source: replay_totals is timings -> {
   group_by: run_id, workload, workload_size, main_workload, baseline_run
-  aggregate: query_count, seconds_per_day, usd_per_day, table_answered
+  aggregate: query_count, seconds_per_day, usd_per_day, table_answered,
+    warehouse_bytes_per_day, bytes_unknown, lake_seconds_per_day, live_queries
 }
 
 #(doc) One replay as a whole: seconds and dollars a day for its set of queries, and against the first replay of the same queries, the time and money saved (positive is better). A measurement, unlike `options`, which is a forecast.
@@ -350,13 +361,15 @@ source: replays is replay_totals extend {
   #(doc) Today, measured: the first replay of the main workload (the largest set of stored queries).
   view: today is {
     where: is_baseline and main_workload
-    group_by: run_id, workload_size, seconds_per_day, usd_per_day
+    group_by: run_id, workload_size, seconds_per_day, usd_per_day, warehouse_bytes_per_day,
+      bytes_unknown, lake_seconds_per_day, live_queries
     limit: 1
   }
   #(doc) The measured change on the main workload that saved the most time against today, with the version line it ran. A line may change the model's shape; the replay does not record which.
   view: best_change is {
     where: not is_baseline and main_workload
-    group_by: run_id, line is run.line, workload_size, seconds_per_day, seconds_saved, usd_saved
+    group_by: run_id, line is run.line, workload_size, seconds_per_day, seconds_saved, usd_saved,
+      warehouse_bytes_per_day, bytes_unknown, lake_seconds_per_day, live_queries
     order_by: seconds_saved desc
     limit: 1
   }
@@ -364,24 +377,46 @@ source: replays is replay_totals extend {
   view: measured is {
     group_by: run_id, line is run.line, version is run.version, started is run.started,
       workload_size, is_baseline, seconds_per_day, usd_per_day, seconds_saved, usd_saved,
-      table_answered, baseline_run, p50_ms is run.p50_ms
+      table_answered, baseline_run, p50_ms is run.p50_ms, warehouse_bytes_per_day, bytes_unknown,
+      lake_seconds_per_day, live_queries
     order_by: workload_size desc, started
   }
 }
 
 #(doc) The workload's queries one simulated option affects: the time today and forecast (ms, with a low-high band), what would answer each, and why not when nothing would. `method` says how the time was forecast: measured on a built table, a small table, or no gain assumed.
 source: option_queries is duckdb.sql("""
-  select * exclude ("count"), coalesce("count", 1) as runs_a_day,
-         simulation || '|' || option as option_key
-  from {{read:option_queries}}
+  with q as (select * from {{read:option_queries}})
+  select q.* exclude ("count"), coalesce(q."count", 1) as runs_a_day,
+         q.simulation || '|' || q.option as option_key,
+         b.bytes as before_bytes
+  from q left join q b on b.simulation = q.simulation and b.qid = q.qid and b.option = 'baseline'
 """) extend {
   measure:
     query_count is count()
     covered_count is count() { where: covered = true }
+    #(doc) Queries served live from the warehouse under the option.
+    live_count is count() { where: ran_on = 'warehouse' }
+    #(doc) Queries a table in the lake answers under the option, an extract or a stored copy.
+    lake_count is count() { where: ran_on = 'lake' }
+    #(doc) Queries that would fail under the option, because an extract cannot answer them. They never run live.
+    failing_count is count() { where: fails = true }
+    #(doc) Bytes BigQuery scans a day for these queries today, all live. A query with no known bytes is left out.
+    bytes_before is sum(before_bytes * runs_a_day)
+    #(doc) Bytes BigQuery scans a day for these queries under the option.
+    bytes_after is sum(bytes * runs_a_day) { where: ran_on = 'warehouse' }
+    seconds_before is sum(before_ms * runs_a_day) / 1000
+    seconds_after is sum(predicted_ms * runs_a_day) / 1000
+  #(doc) Per source, side by side: today, every query live from BigQuery, against the option, where an extract or stored copy may answer in the lake. Filter on option_key (simulation | option).
+  view: by_source is {
+    group_by: `source`
+    aggregate: query_count, live_count, lake_count, failing_count, bytes_before, bytes_after,
+      seconds_before, seconds_after
+    order_by: bytes_before desc
+  }
   #(doc) One option's queries, biggest saving first. Filter on option_key (simulation | option).
   view: per_query is {
     group_by: qid, `source`, runs_a_day, before_ms, predicted_ms, low_ms, high_ms, answered_by,
-      table_name, method, why_not
+      table_name, method, why_not, ran_on, fails, bytes, before_bytes
     order_by: before_ms desc
   }
 }
@@ -417,14 +452,18 @@ source: options is duckdb.sql("""
   view: frontier is {
     group_by: simulation, option, setpoint, setpoints, on_frontier, feasible, model_change, tier,
       seconds_per_day, seconds_low, seconds_high, usd_per_day, baseline_seconds, baseline_usd,
-      seconds_saved, usd_saved, covered, tables, why_not
+      seconds_saved, usd_saved, covered, tables, why_not, live_bytes_per_day, build_bytes_per_day,
+      baseline_live_bytes, lake_compute_seconds_per_day, stored_bytes, queries_failing,
+      queries_served_live, scan_ratio
     order_by: usd_per_day
   }
   #(doc) The named setpoints of every simulation, newest first: what each would save, forecast.
   view: named_setpoints is {
     where: setpoint is not null or setpoints is not null
     group_by: made_at, simulation, option, setpoint, setpoints, feasible, model_change,
-      seconds_per_day, seconds_low, seconds_high, usd_per_day, seconds_saved, usd_saved, tables
+      seconds_per_day, seconds_low, seconds_high, usd_per_day, seconds_saved, usd_saved, tables,
+      live_bytes_per_day, build_bytes_per_day, lake_compute_seconds_per_day, stored_bytes,
+      queries_failing, queries_served_live, scan_ratio
     order_by: made_at desc, usd_per_day
   }
   #(doc) Every simulation with its options counted, newest first.
