@@ -67,3 +67,15 @@ reads no data and is free.
   environment, a project to bill the dry run to (the connection's, or
   `--bq-project`), and the `bq` command. Through a proxy it skips, and the
   report says why. Then unknown bytes stay unknown.
+
+## Extracts
+
+`simulate --extracts` also proposes an extract of each source the live queries read. An extract is a copy of a source's columns in the lake, read in place of the warehouse. `#(extract)` is unreleased, so every rule below comes from `docs/extracts.md` and is provisional until an extract is built and read.
+
+- The copy holds the columns the workload's queries read: the fields they group, filter and aggregate by, traced through the model to the columns underneath, plus the columns joins match on.
+- A query the extract cannot answer fails. It never falls back to live. A missing column is `EXTRACT_MISSING_COLUMN`. A join from an extract to a source that is not extracted is `EXTRACT_JOIN_LIVE`.
+- A rollup over an extracted source is refused.
+- Builds a day come from `freshness.window`, which is set to `max_staleness_hours`. `freshness.max` is not a schedule: past it, queries fail.
+- An extract is a change to the model: the source is rewritten into query form. Each proposed extract carries the `annotation` a person would write.
+
+Each option reports `queries_failing` and `queries_served_live`, BigQuery bytes a day for queries and builds (`live_bytes_per_day`, `build_bytes_per_day`), `lake_compute_seconds_per_day`, and `scan_ratio`: the bytes scanned a day over the baseline's.

@@ -93,6 +93,7 @@ sys.path.insert(0, str(HERE))
 import config  # noqa: E402
 import costmodel  # noqa: E402
 import dry_run_bytes  # noqa: E402
+import extracts  # noqa: E402
 import rules  # noqa: E402
 import ledger  # noqa: E402
 
@@ -114,9 +115,14 @@ OPTION_COLUMNS = ["option", "kind", "source", "grain", "measures", "tier", "cove
                   "queries_served", "runs_served", "coverage_basis", "rows", "rows_basis",
                   "stored_bytes", "size_basis", "build_basis", "build_bytes_high",
                   "objective_basis", "objective_low", "objective_high", "freshness_basis",
-                  "changes_shape", "basis"]
+                  "changes_shape", "basis",
+                  # Physical units, what the apps show: BigQuery bytes a day
+                  # live and for builds, lake seconds, failing queries.
+                  "live_bytes_per_day", "build_bytes_per_day", "lake_compute_seconds_per_day",
+                  "stored_bytes_basis", "queries_failing", "queries_served_live", "scan_ratio",
+                  "locations"]
 PREDICTION_COLUMNS = ["option", "qid", "source", "count", "bytes", "before_ms", "predicted_ms",
-                      "covered", "table", "why_not"]
+                      "covered", "table", "why_not", "bytes_basis", "ran_on", "fails"]
 
 
 # ------------------------------------------------------------------ inputs
@@ -577,7 +583,9 @@ def covers(table: dict[str, Any], row: dict[str, Any]) -> tuple[bool, str | None
         return False, "no path report for this query, so its shape is unknown"
     if shape.get("sourceName") != table["source"]:
         return False, "another source"
-    if table["kind"] == "materialized":
+    if table["kind"] in costmodel.STORED_KINDS:
+        # An extract answers only what its columns hold; score() fails the
+        # rest (extracts.fails), and they never fall back to live.
         return True, None
     # A joined field returned under its own path carries its annotations
     # (docs, formats), which a rollup's stored columns cannot; Publisher
@@ -647,6 +655,15 @@ def proposed_tables(rows: list[dict[str, Any]],
                       - set(declared.get("materialized") or {})):
         out.append({"kind": "materialized", "source": src, "name": f"copy of {src}",
                     "grain": [], "measures": [], "tier": "estimate"})
+    # An extract of each source a live query reads, only when asked
+    # (--extracts): `#(extract)` is unreleased, and an extract changes the
+    # model's shape. Builds a day come from freshness.window, which
+    # max_staleness_hours maps to (provisional).
+    window = (obj or {}).get("max_staleness_hours")
+    for t in [] if not (obj or {}).get("propose_extracts") else extracts.propose(live, (obj or {}).get("extract_model") or extracts.read_model(None)):
+        t["freshness_window_hours"] = window
+        t["annotation"] = extracts.annotation(t, window)
+        out.append(t)
     return out
 
 
@@ -905,12 +922,27 @@ def table_bytes(t: dict[str, Any], obj: dict[str, Any]) -> float | None:
         return t["bytes"]
     if t["kind"] == "materialized":
         return (obj.get("source_bytes") or {}).get(t["source"])
+    if t["kind"] == extracts.KIND:
+        # Its selected columns over every row. The warehouse's size of the
+        # source is a different number (another format, every column).
+        return None if t.get("rows") is None else t["rows"] * 8 * max(1, len(t.get("columns") or []))
     if t.get("rows") is not None:
         return t["rows"] * 8 * max(1, len(t.get("grain") or []) + len(t.get("measures") or []))
     return None
 
 
 WAREHOUSE, LAKE = "warehouse", "lake"
+
+
+def stored_basis(t: dict[str, Any]) -> str:
+    """How a table's stored size is known, as table_bytes works it out."""
+    if t.get("bytes") is not None:
+        return "a build or the server reported it"
+    if t["kind"] == "materialized":
+        return "source_bytes (the warehouse's size)" if t.get("source") else "unknown"
+    if t.get("rows") is not None:
+        return "rows x 8 bytes a column"
+    return "unknown"
 
 
 def count_by(xs: Any) -> dict[str, int]:
@@ -932,11 +964,15 @@ def table_location(t: dict[str, Any], obj: dict[str, Any]) -> str:
       loses its `storage=` (with a warning) and is built in the warehouse;
     - a stored copy of a source, or a stored answer, lives in the lake when
       `table_storage` allows it (`credible` or `either`), else in the
-      warehouse."""
+      warehouse;
+    - an extract always lives in the lake (provisional, from
+      docs/extracts.md)."""
     if t.get("location") in (WAREHOUSE, LAKE):
         return t["location"]
     if t.get("kind") == "rollup":
         return WAREHOUSE
+    if t.get("kind") == extracts.KIND:
+        return LAKE
     return LAKE if obj.get("table_storage") in ("credible", "either") else WAREHOUSE
 
 
@@ -947,6 +983,13 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     table is priced where it lives (table_location)."""
     cache_ms = obj.get("cache_ms") or 250.0
     serving = [t for t in tables if t.get("verdict") not in ("live", "refused")]
+    # An extract replaces its source: a rollup over it is refused, and a
+    # query it cannot answer fails (extracts.py, rules 3 to 5; provisional).
+    extracted = {t["source"]: t for t in serving if t["kind"] == extracts.KIND}
+    refused_rollups = [t for t in serving if t["kind"] == "rollup" and t["source"] in extracted]
+    serving = [t for t in serving if t not in refused_rollups]
+    model = obj.get("extract_model") or {"fields": {}, "joins": {}, "keys": {}}
+    failing: list[str] = []
     stored = {t["source"] for t in serving if t["kind"] == "materialized"}
     preds: list[dict[str, Any]] = []
     before, after, low, high = [], [], [], []
@@ -955,7 +998,13 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     for r in rows:
         count = r.get("count") or 1
         hit, why = None, None
-        for t in serving:
+        src = (r.get("shape") or {}).get("sourceName")
+        fail = extracts.fails(r, model, extracted, joined_sources(r, obj)) if extracted else None
+        if fail:
+            failing.append(r["qid"])
+        elif src in extracted:
+            hit = extracted[src]
+        for t in [] if (fail or hit) else serving:
             ok, w = covers(t, r)
             if ok and t["kind"] == "materialized":
                 # A stored source answers a query only when every source the
@@ -969,6 +1018,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                 hit = t
                 break
             why = why or (w if w != "another source" else None)
+        why = fail or why
         if not serving and tables:
             why = "; ".join(f"{t.get('name')}: {t.get('verdict_message') or t.get('verdict')}"
                             for t in tables)
@@ -1005,6 +1055,9 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             live.append({"count": count, "ms": new, "bytes": read_bytes, "cache": 0.0})
         elif already:
             live.append({"count": count, "ms": new, "bytes": read_bytes, "cache": 0.0})
+        elif fail:
+            # It errors: it scans nothing and runs nowhere.
+            read_bytes, bytes_basis, where = 0, None, None
         else:
             live.append({"count": count, "ms": ms, "bytes": read_bytes, "cache": cache})
         before.append((was, count))
@@ -1015,7 +1068,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                       "bytes": read_bytes, "bytes_basis": bytes_basis, "ran_on": where,
                       "cache_hit_rate": cache, "before_ms": round(was, 1),
                       "predicted_ms": round(new, 1), "low_ms": round(lo, 1), "high_ms": round(hi, 1),
-                      "method": method, "covered": bool(hit or already),
+                      "method": method, "covered": bool(hit or already), "fails": bool(fail),
                       "answered_by": (hit["kind"] if hit and not already else rules.kind(r)),
                       "table": (table_name(hit) if hit and not already
                                 else (r.get("served_by") or {}).get("tableId")),
@@ -1050,7 +1103,8 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         # host too old to report them), and then this guess is unknown, not 0.
         most = max((r["query_cost_bytes"] for r in on
                     if isinstance(r.get("query_cost_bytes"), (int, float))), default=None)
-        full = (obj.get("source_bytes") or {}).get(t["source"]) if t["kind"] == "materialized" else None
+        full = ((obj.get("source_bytes") or {}).get(t["source"])
+                if t["kind"] in ("materialized", extracts.KIND) else None)
         # Best first: what a real build read (a check measured it), a
         # BigQuery dry run of the build's own query, the server's buildCost
         # fact (the sizes of the tables it reads: an upper bound), the
@@ -1093,6 +1147,15 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                         + sum(1 for b in builds if b["bytes"] is None))
     bytes_day = round(sum(known)) if not bytes_unreported else None
     build_only, _ = costmodel.warehouse_usd(obj, [], builds, per_day)
+    # In bytes BigQuery scans (not bills): queries still run in the
+    # warehouse, and builds. None when any count is unknown.
+    live_scan = (None if any(q["bytes"] is None for q in live)
+                 else round(sum(q["bytes"] * q["count"] * (1 - q["cache"]) for q in live)))
+    build_scan = (None if any(b["bytes"] is None for b in builds)
+                  else round(sum(b["bytes"] for b in builds) * per_day))
+    base_scan = obj.get("baseline_live_bytes")
+    scan_ratio = (round((live_scan + build_scan) / base_scan, 4)
+                  if live_scan is not None and build_scan is not None and base_scan else None)
     why_not = []
     if obj["max_build_ms_per_day"] and build_day > obj["max_build_ms_per_day"]:
         why_not.append(f"its builds take {span(build_day)} of warehouse time a day ({span(build)} a refresh, "
@@ -1107,6 +1170,11 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         why_not.append(f"{len(over)} quer{'y' if len(over) == 1 else 'ies'} still over "
                        f"max_query_ms: {', '.join(over[:5])}")
     why_not += stored_join_conflicts(serving, obj)
+    why_not += [f"a rollup on {t['source']} is refused while {t['source']} is extracted "
+                f"(rollup-not-built, extract_reader_stored; provisional)" for t in refused_rollups]
+    if failing:
+        why_not.append(f"{len(failing)} quer{'y' if len(failing) == 1 else 'ies'} would fail, never run "
+                       f"live, under its extracts: {', '.join(failing[:5])}")
     have = {t.get("name") for t in tables}
     missing = sorted({r for t in tables for r in t.get("requires") or [] if r not in have})
     if missing:
@@ -1157,6 +1225,14 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         "build_bytes": (None if any(b["bytes"] is None for b in builds)
                         else round(sum(b["bytes"] for b in builds))),
         "bytes_unreported": bytes_unreported,
+        # What the apps show: physical units, no money.
+        "live_bytes_per_day": live_scan,
+        "build_bytes_per_day": build_scan,
+        "lake_compute_seconds_per_day": round((lake_read_ms + lake_build_day) / 1000, 3),
+        "queries_failing": len(failing),
+        "queries_served_live": sum(1 for p in preds if p["ran_on"] == WAREHOUSE and not p["covered"]),
+        "scan_ratio": scan_ratio,
+        "stored_bytes_basis": "; ".join(sorted({stored_basis(t) for t in serving})) or None,
         # Where each byte count came from: `reported` by the query when it
         # ran, a BigQuery `dry_run`, a table's size, or a guess for a build.
         "bytes_basis": {
@@ -1430,7 +1506,7 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
 
     Today's cost (`baseline_usd`) is what `max_cost_vs_baseline` is a share of."""
     base, _ = score(rows, [], obj, "baseline")
-    obj = {**obj, "baseline_usd": base["usd_per_day"]}
+    obj = {**obj, "baseline_usd": base["usd_per_day"], "baseline_live_bytes": base["live_bytes_per_day"]}
     sets: list[tuple[str, list[dict[str, Any]], str | None]] = [("baseline", [], None)]
     if candidate:
         sets.append(("candidate", tables, None))
@@ -1704,7 +1780,9 @@ def history_rows(sim: dict[str, Any], package: str | None, at: str,
                     "served_by": p.get("answered_by"), "table_id": p.get("table"),
                     "duration_ms": p["predicted_ms"], "low_ms": p.get("low_ms"),
                     "high_ms": p.get("high_ms"),
-                    "bytes_scanned": p.get("bytes"), "status": "ok",
+                    "bytes_scanned": p.get("bytes"),
+                    # A query an extract cannot answer errors (provisional).
+                    "status": "error" if p.get("fails") else "ok",
                     # Where the query ran: where its table lives.
                     "engine": rules.LAKE if p.get("ran_on") == LAKE else rules.WAREHOUSE,
                     "shape_key": p["qid"], "scenario": scenario})
@@ -1944,6 +2022,12 @@ def assumptions(obj: dict[str, Any], tier: str) -> list[str]:
          "table's rows times 8 bytes a column"
          if (obj.get("credible_usd_per_gb_month") or obj.get("usd_per_gb_month"))
          else "storage is not priced: set credible_usd_per_gb_month (or usd_per_gb_month)"),
+        *([("extracts (--extracts) follow docs/extracts.md, and every rule is provisional: no extract "
+            "has been built and read. An extract lives in the lake and holds the columns the "
+            "workload's queries read. A query it cannot answer fails and never runs live. A rollup "
+            "over an extracted source is refused. Builds a day come from freshness.window, set to "
+            "max_staleness_hours; freshness.max is not a schedule, so it is not used")]
+          if obj.get("propose_extracts") else []),
         *([f"calibrated from {obj['calibratedFrom']}: table_read_ms and build_factor = "
            f"{obj.get('build_factor', 1):g} are what that check measured"]
           if obj.get("calibratedFrom") else []),
@@ -2120,6 +2204,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--count-rows", action="store_true",
                     help="count each candidate's rows with one query on the live source (not free: "
                          "each scans about what its build would)")
+    ap.add_argument("--extracts", action="store_true",
+                    help="also propose an extract of each source the live queries read: a copy of "
+                         "the columns they use in the lake. #(extract) is unreleased, so its rules "
+                         "here are provisional, and an extract is a change to the model")
     ap.add_argument("--dry-run-bytes", action="store_true",
                     help="ask BigQuery, by a dry run (free; reads nothing), what each workload query "
                          "and each table's build would scan. Needs direct BigQuery access: skips, "
@@ -2191,6 +2279,8 @@ def main(argv: list[str] | None = None) -> int:
     obj["declared"] = declared_tables(pathlib.Path(repo) if repo else None)
     obj["extends"] = model_extends(pathlib.Path(repo) if repo else None)
     obj["join_aliases"] = join_aliases(pathlib.Path(repo) if repo else None)
+    obj["extract_model"] = extracts.read_model(pathlib.Path(repo) if repo else None)
+    obj["propose_extracts"] = a.extracts
     if not repo:
         print("note: no [model] repo, so every measure is assumed one a rollup can hold; "
               "set it to read which cannot (distinct counts, averages)", file=sys.stderr)

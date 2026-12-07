@@ -218,6 +218,8 @@ SMALL_TABLE_ROWS = 1_000_000
 # for a count, 504 ms for a group-by with an average). The forecast is of a
 # warm read, `table_read_ms` (40), since a table refreshed daily is read warm
 # by every query but the first; the first read is not modelled.
+# Tables that hold a whole source's rows: a stored copy, and an extract.
+STORED_KINDS = ("materialized", "extract")
 STORED_SCAN_ROWS_PER_SECOND = 64_000_000
 STORED_DISTINCT_ROWS_PER_SECOND = 5_000_000
 # A fit of a large table's read time on its size missed by this factor when
@@ -287,7 +289,9 @@ def stored_read_ms(table: dict[str, Any], row: dict[str, Any],
     `stored_distinct_rows_per_second` when the query counts distinct values
     (`row["distinct_count"]`), which Credible dev measured far slower. Added
     to `table_read_ms`, the time any table read takes."""
-    if table.get("kind") != "materialized" or table.get("rows") is None:
+    # An extract is read like a stored copy: the source's rows in the lake
+    # (provisional: no extract has been read and timed).
+    if table.get("kind") not in STORED_KINDS or table.get("rows") is None:
         return None
     distinct = bool(row.get("distinct_count"))
     key = "stored_distinct_rows_per_second" if distinct else "stored_scan_rows_per_second"
@@ -314,7 +318,7 @@ def measured_here(m: dict[str, Any], table: dict[str, Any]) -> bool:
         return False
     if m.get("source") and table.get("source") and m["source"] != table["source"]:
         return False
-    if table.get("tableId") or m.get("kind") != "materialized":
+    if table.get("tableId") or m.get("kind") not in STORED_KINDS:
         return bool(table.get("tableId")) and m.get("table") == table["tableId"]
     return True
 
@@ -367,6 +371,6 @@ def unmeasured_large(table: dict[str, Any], rows: list[dict[str, Any]], obj: dic
         return False
     if table.get("rows") is not None and table["rows"] <= small:
         return False
-    if table.get("kind") == "materialized" and table.get("rows") is not None:
+    if table.get("kind") in STORED_KINDS and table.get("rows") is not None:
         return False    # forecast from its size and a measured read speed
     return not any(measured_here(m, table) for r in rows for m in measurements(obj, r))
