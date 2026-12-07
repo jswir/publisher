@@ -1349,3 +1349,21 @@ class LocalRunBugs(unittest.TestCase):
         sim.predicted_refusals(tables, obj)
         self.assertEqual(tables[0]["verdict"], "refused")
         self.assertIn("leaf extends base, a storage= source", tables[0]["verdict_message"])
+
+    def test_a_join_named_in_doc_text_or_a_comment_is_not_a_join(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "m.malloy").write_text(
+            "source: turns is bq.table('t') extend {\n"
+            "  #(doc) One row a turn; join_one: a is agents gives its agent.\n"
+            "  // join_many: c is calls\n"
+            "  -- join_one: e is events\n"
+            "  /* join_cross: g is groups */\n"
+            "  join_one: users is bq.table('u') on uid = users.id\n"
+            "}\n"
+            "#(doc) source: fake is turns, in words\n"
+            "source: recent is turns extend { where: day > @2026 }\n")
+        self.assertEqual(sim.model_joins(d), {"turns": {"users"}, "recent": {"users"}})
+        self.assertEqual(sim.join_aliases(d), {"turns": {"users": "users"}, "recent": {"users": "users"}})
+        self.assertEqual(sim.model_extends(d), {"recent": "turns"})
+        self.assertEqual(set(sim.extracts.read_model(d)["joins"]["turns"]), {"users"})

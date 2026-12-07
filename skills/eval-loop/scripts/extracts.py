@@ -40,6 +40,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "eval-answer" / "scripts"))
 
 import config  # noqa: E402
+import rules  # noqa: E402
 
 KIND = "extract"
 
@@ -83,7 +84,7 @@ def read_model(repo: pathlib.Path | None) -> dict[str, Any]:
     parent: dict[str, str] = {}
     joins: dict[str, dict[str, tuple[str, set[str], set[str]]]] = {}
     for f in config.malloy_files(repo):
-        text = re.sub(r"//[^\n]*", "", f.read_text())
+        text = rules.code_only(f.read_text())
         heads = list(SOURCE_HEAD.finditer(text))
         for i, h in enumerate(heads):
             name = h.group(1)

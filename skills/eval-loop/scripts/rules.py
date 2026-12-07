@@ -164,6 +164,20 @@ def string_gate_blocks(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return out
 
 
+# ------------------------------------------------------- model text
+
+_NOT_CODE = re.compile(r"/\*.*?\*/|//[^\n]*|--[^\n]*|(?:(?<=^)|(?<=\s))#[^\n]*", re.S | re.M)
+
+
+def code_only(text: str) -> str:
+    """Malloy text with its comments (`//`, `--`, `/* */`) and annotations
+    (`#(doc) ...`, `# bar_chart`, `##! ...`, each to the end of its line)
+    removed, so a reading of the code never takes a word of doc text or a
+    comment for a join, a source or a field. Each removed span keeps its
+    newlines, so line structure is unchanged."""
+    return _NOT_CODE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+
+
 # ------------------------------------------------------- table annotations
 
 # The annotations that declare a stored table, by the name each is read as.

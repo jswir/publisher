@@ -425,7 +425,7 @@ def model_extends(repo: pathlib.Path | None) -> dict[str, str]:
     p extend {...}`), and that parent. Read from the .malloy files."""
     if not repo or not repo.is_dir():
         return {}
-    text = "\n".join(re.sub(r"//[^\n]*", "", f.read_text()) for f in config.malloy_files(repo))
+    text = "\n".join(rules.code_only(f.read_text()) for f in config.malloy_files(repo))
     return {m.group(1): m.group(2) for m in SOURCE_DEF.finditer(text)
             if m.group(2) and m.group(2) != m.group(1) and not text[m.end():m.end() + 1] == "."}
 
@@ -489,7 +489,8 @@ def model_joins(repo: pathlib.Path | None) -> dict[str, set[str]]:
     an estimate; the dry run is the router's own word."""
     if not repo or not repo.is_dir():
         return {}
-    text = "\n".join(f.read_text() for f in config.malloy_files(repo))
+    # Comments and #(doc) text are not code: a join named in them is not one.
+    text = "\n".join(rules.code_only(f.read_text()) for f in config.malloy_files(repo))
     starts = [(m.start(), m.group(1), m.group(2)) for m in SOURCE_DEF.finditer(text)]
     own: dict[str, set[str]] = {}
     base: dict[str, str | None] = {}
@@ -521,13 +522,18 @@ def join_aliases(repo: pathlib.Path | None) -> dict[str, dict[str, str]]:
     the source that name reads. Read from the .malloy files, so an estimate."""
     if not repo or not repo.is_dir():
         return {}
-    text = "\n".join(f.read_text() for f in config.malloy_files(repo))
+    # Comments and #(doc) text are not code: a join named in them is not one.
+    text = "\n".join(rules.code_only(f.read_text()) for f in config.malloy_files(repo))
     starts = [(m.start(), m.group(1), m.group(2)) for m in SOURCE_DEF.finditer(text)]
     own: dict[str, dict[str, str]] = {}
     base: dict[str, str | None] = {}
     for i, (at, name, parent) in enumerate(starts):
         end = starts[i + 1][0] if i + 1 < len(starts) else len(text)
-        own[name] = {a: (src or a) for a, src in JOIN_ALIAS.findall(text[at:end])}
+        seg = text[at:end]
+        # An inline table (`users is bq.table(...)`) is named by its alias.
+        own[name] = {m.group(1): (m.group(2) if m.group(2) and seg[m.end():m.end() + 1] != "."
+                                  else m.group(1))
+                     for m in JOIN_ALIAS.finditer(seg)}
         base[name] = parent
 
     def aliases(name: str, seen: frozenset[str] = frozenset()) -> dict[str, str]:
