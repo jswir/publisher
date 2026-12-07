@@ -25,10 +25,11 @@ by construction. You never edit the model either.
 question has one right answer. Fix each part that is wrong where it lives,
 or hold the question for a person and say why.
 
-**What the conductor hands you:** the question id, the runs and checks it
-was in, and what the conductor found from what it may see (the judge's
-reason, the answers' queries, the model, the data). Treat that as leads to
-check, not facts.
+**What the conductor hands you:** the question id, the checks and runs it
+was in, and the verdicts `R` printed, sometimes with a lead from the model
+or the data. The conductor may not read the judge's reasons or the answers
+(the blind rule), so gather them yourself, as step 1 says. Treat any lead as
+something to check, not a fact.
 
 1. **Look first.** Read `auditing-an-answer-key.md` and do what it says: the
    question, the judge's full reason on every run, every run's answer and

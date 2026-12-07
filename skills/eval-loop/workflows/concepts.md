@@ -156,9 +156,11 @@ terminal. If a script prints a golden anyway, say so in your reply; it is a
 bug.
 
 The repair agent holds goldens too (`../reference/repair-agent.md`). You start it
-and hand it what you found; it never sees the model edits of the workflow
-run, and what it tells you has the same `[golden]` redaction. You never
-repair a key yourself.
+with the question ids, the checks and runs they were in, and the verdicts `R`
+printed. It gathers the judge's reasons and the answers itself, since you
+may not read them. It never sees the model edits of the workflow run, and
+what it tells you has the same `[golden]` redaction. You never repair a key
+yourself.
 
 Diagnosis agents do hold goldens. What diagnose writes for you (what it
 prints, `clusters.jsonl`, `diagnoses.jsonl`, `clustering.md`, the issues) has
@@ -491,8 +493,8 @@ reword a question, and a person (or an agent a person asks) retires one.
 
 | Stuck on | How you know | What you do | Give up when |
 | --- | --- | --- | --- |
-| The judge doubts a key | `R check` lists a doubted golden; `R decide` says "held for repair" or HALT | Gather what you may see: the judge's reason, both answers' queries, the model, the data. Start the repair agent (`../reference/repair-agent.md`) with it. A held question no longer stops the loop: carry on with the others. Turn each model finding it replies with into a candidate | the repair agent holds it for a person (`R end` then says "Incomplete: needs a person"): list it, with its evidence, in your reply |
-| A question passes on one run and fails on the next, with the model unchanged | `R check` lists it as a flip in the baseline | Start the repair agent: an unstable question usually has two fair readings, or a doc the data contradicts | as above |
+| The judge doubts a key | `R check` lists a doubted golden; `R decide` says "held for repair" or HALT | Start the repair agent (`../reference/repair-agent.md`) with the question id, the check and runs it was in, and the verdicts `R` printed. It reads the judge's reason and the answers itself: you may not. A held question no longer stops the loop: carry on with the others. Turn each model finding it replies with into a candidate | the repair agent holds it for a person (`R end` then says "Incomplete: needs a person"): list it, with its evidence, in your reply |
+| A question passes on one run and fails on the next, with the model unchanged | `R check` lists it as a flip in the baseline | Start the repair agent: an unstable question usually has two fair readings, or a doc the data contradicts. Not when diagnose names `agent-skill` as its owner: the answering agent's shared skill is at fault, which neither the repair agent nor a model edit fixes. List it in your reply with diagnose's evidence and confidence, and do not target it | as above; for `agent-skill`, never: report it |
 | A question fails on every candidate, whatever the edit | the same target is rejected twice, and diagnose's owner is not the model | Ask diagnose whether the question can be answered from the model at all. If the question reads two ways or the key may be wrong, start the repair agent | the repair agent holds it |
 | The model does not define a term the answers depend on | diagnose writes an `UNDEFINED-TERM` issue from the judge's `model_gap`, whatever the verdict | A model fix: a candidate that defines the term (a dimension, a filter, or a doc that names the default). Once the model defines it, the question has one reading | never: it is ordinary improve work |
 | A model doc says something the data contradicts | diagnose quotes the doc line, and a query you run shows otherwise | This is a model fix: a candidate whose edit corrects the line | never: it is ordinary improve work |

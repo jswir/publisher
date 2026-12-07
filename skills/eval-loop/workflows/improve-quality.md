@@ -44,6 +44,11 @@ of up to 3 candidates and what became of each. Candidates are screened on
       has two readings, and the fix is a doc that picks the default, or a
       dimension that makes one reading the obvious query. The keep rule
       counts it as fixed once it passes 5 tries in a row with the candidate.
+      An unstable question whose diagnosed owner is `agent-skill` is not
+      yours to fix: the answering agent's shared skill is at fault, which no
+      model edit and no repair settles. Do not target it, and do not start
+      the repair agent for it. List it in your reply with diagnose's
+      evidence and its confidence.
       Then the stable failures, the largest cluster first. Never repeat a
       rejected candidate unless you can say what is different. Diagnose's owner decides, not the flip's class: a
       flip classed `answerer_slip` is still the model's to fix when diagnose
