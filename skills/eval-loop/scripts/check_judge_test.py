@@ -81,5 +81,25 @@ class SampleAnswers(unittest.TestCase):
             shutil.rmtree(run.parent, ignore_errors=True)
 
 
+class RepeatDefault(unittest.TestCase):
+    """`--repeat` defaults to 3 under --from-run, and only when it is not given."""
+
+    def _repeat(self, *extra):
+        from unittest import mock
+        seen = {}
+        with mock.patch.object(cj, "judge_sample", lambda a: seen.setdefault("n", a.repeat) and 0):
+            cj.main(["--set", "s", "--from-run", "r", *extra])
+        return seen["n"]
+
+    def test_an_explicit_repeat_1_is_kept(self):
+        self.assertEqual(self._repeat("--repeat", "1"), 1)
+
+    def test_no_repeat_means_3(self):
+        self.assertEqual(self._repeat(), 3)
+
+    def test_an_explicit_repeat_5_is_kept(self):
+        self.assertEqual(self._repeat("--repeat", "5"), 5)
+
+
 if __name__ == "__main__":
     unittest.main()

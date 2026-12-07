@@ -367,8 +367,8 @@
                "size": 5298
             },
             "scripts/check_judge.py": {
-               "digest": "sha256:4205ac860f088735baffa2a49693325364ad08be5eb83d2f412a4cdf03eb4985",
-               "size": 21976
+               "digest": "sha256:015bede78269714cdfaf7c51b263875431cb2afb53419f09dd9c72974662f172",
+               "size": 22249
             },
             "scripts/check_set.py": {
                "digest": "sha256:75359ab1645150d10803a126759d198aa92733693a356c70b674102f0744cd4b",

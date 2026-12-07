@@ -222,9 +222,9 @@ def main(argv: list[str] | None = None) -> int:
                          "eval-judge/SKILL.md in the copy, and point here. The "
                          "judge pin follows the copy, so the report names the "
                          "broken doctrine rather than the repo's.")
-    ap.add_argument("--repeat", type=int, default=1,
+    ap.add_argument("--repeat", type=int, default=None,
                     help="judge each fixture N times, to tell a real regression "
-                         "from judge nondeterminism")
+                         "from judge nondeterminism (default 1; 3 with --from-run)")
     ap.add_argument("--only", default=None, help="comma-separated qids")
     ap.add_argument("--from-run", type=pathlib.Path, default=None,
                     help="judge a sample of this run's answers --repeat times "
@@ -235,6 +235,11 @@ def main(argv: list[str] | None = None) -> int:
                     help="with --from-run: how many answers to judge again")
     ap.add_argument("--out", type=pathlib.Path, default=None)
     a = ap.parse_args(argv)
+    # The default depends on the mode, so it is applied only when --repeat was
+    # not given. This turned an explicit `--repeat 1` into 3 under --from-run,
+    # tripling the cost of a check that asked for one judgement.
+    if a.repeat is None:
+        a.repeat = 3 if a.from_run else 1
     # Refused, not clamped. `--repeat 0` judged nothing and still reported every
     # fixture green: `all(x == want for x in [])` is vacuously True, so `fails`
     # came back empty and this exited 0 having never called the judge once. A
@@ -256,8 +261,6 @@ def main(argv: list[str] | None = None) -> int:
     # repeat: no code scorer, and no rejudging inside a repeat.
     a.no_code_scorer, a.judge_once = True, True
     if a.from_run:
-        if a.repeat == 1:
-            a.repeat = 3
         return judge_sample(a)
 
     fx_path = a.fixtures or (a.set_dir / "judge-regressions.jsonl")
