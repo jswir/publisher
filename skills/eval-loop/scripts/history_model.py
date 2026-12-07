@@ -1277,6 +1277,20 @@ OPTION_ROWS = """select p.*, p.before_ms - p.predicted_ms as saves_ms,
     left join ({option_chosen}) o on o.target = p.target and p."option" = o."option"
       and p.simulation_id = o.simulation_id"""
 
+# Each option's result per domain (record.py's `domain_result`), the
+# forecast with what a replay of the same option measured beside it, and
+# whether it is from the target's newest simulation (`newest`).
+DOMAIN_RESULTS = """with d as (select r.*, w.started_at as simulated_at from ({domain_result}) r
+      left join ({workflow}) w on w.workflow_run_id = r.workflow_run_id),
+    m as (select simulation_id, "option", "domain", p95_ms as measured_p95_ms,
+      report_load_ms as measured_report_load_ms, meets as measured_meets, run_id as measured_run_id
+      from d where recorded_from = 'replay')
+    select f.*, m.measured_p95_ms, m.measured_report_load_ms, m.measured_meets, m.measured_run_id,
+      coalesce(f.simulated_at = max(f.simulated_at) over (partition by f.target), false) as newest
+    from (select * from d where recorded_from = 'forecast') f
+    left join m on m.simulation_id = f.simulation_id and m."option" = f."option" and m."domain" = f."domain"
+"""
+
 MALLOY = """
 // The eval set. Only modelers can read this package: `goldens` holds every
 // answer key, and pull_set.py reads it to build a run's set. No column here
@@ -1998,6 +2012,42 @@ source: source_sizes is {db}.sql(\"\"\"{source_size}\"\"\") extend {{
   }}
 }}
 
+// Each option's result per analytical domain (record.py's `domain_result`,
+// domains.py): the domain's targets, what the option delivers, and whether
+// it meets them. A report's load time is an estimate. `measured_*` is what a
+// replay of the same option measured, when one did. `demo` names the
+// scenario that wrote a demo row (eval.py demo-data); empty on a real one.
+source: domain_results is {db}.sql(\"\"\"{domain_results}\"\"\") extend {{
+  primary_key: `key`
+  // Per domain, the option the newest simulation picked: the target and the
+  // result side by side, its cost a day and where it serves from.
+  view: by_domain is {{
+    where: newest and chosen
+    select: `domain`, serving, `option`, closest, freshness_hours, staleness_hours, refreshes_per_day,
+      tail_ms, p95_ms, p95_basis, slowest_tile, slowest_tile_ms, slowest_report, report_load_ms, report_tiles,
+      report_load_basis, option_usd_per_day, price_basis, meets, why_not, measured_p95_ms,
+      measured_report_load_ms, measured_meets, measured_run_id, simulation_id, simulated_at, demo
+    order_by: meets, `domain`
+    limit: 2000
+  }}
+  // Every option of the newest simulation, per domain: what each would do.
+  view: by_option is {{
+    where: newest
+    select: `option`, `domain`, serving, chosen, closest, p95_ms, report_load_ms, staleness_hours,
+      option_usd_per_day, price_basis, meets, why_not
+    order_by: `domain`, chosen desc, option_usd_per_day
+    limit: 5000
+  }}
+  // The picked option's result per domain in each simulation, oldest first.
+  view: over_time is {{
+    where: chosen
+    select: simulated_at, simulation_id, `domain`, p95_ms, report_load_ms, option_usd_per_day, meets,
+      measured_p95_ms, serving
+    order_by: simulated_at, `domain`
+    limit: 5000
+  }}
+}}
+
 // What the app calls each run, measurement, question and candidate, in one answer.
 source: names is {db}.sql(\"\"\"{names}\"\"\") extend {{
   primary_key: name_key
@@ -2371,6 +2421,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("attention", ATTENTION, "workflow case question_status check kind_status candidate_status")
     part("option_chosen", OPTION_CHOSEN, "option candidate candidate_status workflow")
     part("option_rows", OPTION_ROWS, "option_query option_chosen")
+    part("domain_results", DOMAIN_RESULTS, "domain_result workflow")
     part("prices", PRICES, "price_card workflow timing option", list_prices=", ".join(
         (f"'{v}'" if isinstance(v, str) else f"{v!r}::double") + f' as "{k}"'
         for k, v in costmodel.LIST_PRICES.items()))

@@ -286,6 +286,9 @@ DRY_RUNS = ("serves", "no_table_serves", "not_checkable", "not_run")
 
 V = None  # any value
 BUILD_FROM = ("replay", "production", "forecast")
+# Where a domain_result row came from: a simulation's forecast, or a replay
+# of the built option.
+DOMAIN_FROM = ("forecast", "replay")
 SIZE_METHODS = ("replay_count", "simulate_count", "eval_toml")
 ALL_ROWS = "all"  # source_size.grain of a count of every row
 BUILD_STATUSES = ("built", "failed", "building", "unknown")
@@ -333,7 +336,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("base_version", "varchar", V), ("request", "varchar", V), ("agents_version", "varchar", V),
         # The commit of the skills this run's scripts and agents read, and
         # whether the skills differed from it: what reproduces the run.
-        ("harness_commit", "varchar", V), ("harness_dirty", "boolean", V)]),
+        ("harness_commit", "varchar", V), ("harness_dirty", "boolean", V),
+        # A demo row (eval.py demo-data): which scenario wrote it; empty on a real one.
+        ("demo", "varchar", V)]),
     "step": (("workflow_run_id", "seq", "event"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("seq", "integer", V),
         ("task", "varchar", tuple(TASK_KIND)), ("kind", "varchar", KINDS),
@@ -378,7 +383,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # Where it ran: the Publisher's host and environment, and whether the
         # version it measured was published (a local package served from its
         # folder is not). Empty on a row written before these were recorded.
-        ("host", "varchar", V), ("environment", "varchar", V), ("published", "boolean", V)]),
+        ("host", "varchar", V), ("environment", "varchar", V), ("published", "boolean", V),
+        # A demo row (eval.py demo-data): which scenario wrote it; empty on a real one.
+        ("demo", "varchar", V)]),
     "answer": (("run_id", "qid", "attempt"), [
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("qid", "varchar", V), ("attempt", "integer", V),
@@ -427,7 +434,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("scorer", "varchar", ("llm", "code", "person", "")), ("judge_votes", "varchar", V),
         ("judge_agree", "boolean", V),
         # The content of the question it answered (case.content_sha).
-        ("case_sha", "varchar", V)]),
+        ("case_sha", "varchar", V),
+        # A demo row (eval.py demo-data): which scenario wrote it; empty on a real one.
+        ("demo", "varchar", V)]),
     # A person's correction of one answer's verdict (`R override`). The
     # judge's answer row stays as it was; the history reads this outcome
     # over it, with `scorer` read as `person`.
@@ -456,7 +465,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # when live or unknown), where it ran (rules.ran_on), and the case's
         # tags, comma-joined: a cache hit rate is set per tag.
         ("table_id", "varchar", V), ("engine", "varchar", (rules.WAREHOUSE, rules.LAKE, "")),
-        ("tags", "varchar", V)]),
+        ("tags", "varchar", V),
+        # A demo row (eval.py demo-data): which scenario wrote it; empty on a real one.
+        ("demo", "varchar", V)]),
     # `issue_id` is the diagnosis's own id, new each run. `issue_key` names
     # the same gap from run to run: a hash of its target, code and component.
     "issue": (("run_id", "issue_id", "qid"), [
@@ -578,7 +589,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # one refresh of its tables reads, and a day of the workload with it
         # (its runs and its builds), in bytes read and in time.
         ("build_bytes", "double", V), ("warehouse_bytes_per_day", "double", V),
-        ("warehouse_ms_per_day", "double", V)]),
+        ("warehouse_ms_per_day", "double", V),
+        # A demo row (eval.py demo-data): which scenario wrote it; empty on a real one.
+        ("demo", "varchar", V)]),
     # One simulated option's forecast for one workload row: its time before
     # and with the option, whether a table of the option answers it
     # (`covered`), which one (`stored_table`), and why not when none does.
@@ -589,7 +602,30 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("before_ms", "double", V), ("predicted_ms", "double", V),
         ("covered", "boolean", V), ("stored_table", "varchar", V), ("why_not", "varchar", V),
         # The bytes the warehouse reads for it with the option (0 when a table answers).
-        ("bytes", "double", V)]),
+        ("bytes", "double", V),
+        # A demo row (eval.py demo-data): which scenario wrote it; empty on a real one.
+        ("demo", "varchar", V)]),
+    # One option's result for one analytical domain (simulate.py's
+    # domains.csv, domains.py): the domain's targets, what the option
+    # delivers against them, and whether it meets them. `recorded_from`
+    # `forecast` is a simulation's; `replay` is what a replay of the built
+    # option measured, so a forecast and its outcome sit side by side.
+    # `option_usd_per_day` is the whole option's cost: tables are shared
+    # across domains, so it is not split.
+    "domain_result": (("simulation_id", "option", "domain", "recorded_from"), [
+        ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("run_id", "varchar", V),
+        ("simulation_id", "varchar", V), ("option", "varchar", V), ("domain", "varchar", V),
+        ("recorded_from", "varchar", DOMAIN_FROM), ("serving", "varchar", (rules.LAKE, rules.WAREHOUSE, "")),
+        ("freshness_hours", "double", V), ("tail_ms", "double", V),
+        ("staleness_hours", "double", V), ("refreshes_per_day", "double", V),
+        ("p95_ms", "double", V), ("p95_basis", "varchar", ("measured", "forecast", "")),
+        ("queries", "integer", V), ("runs_per_day", "double", V),
+        ("slowest_tile", "varchar", V), ("slowest_tile_ms", "double", V),
+        ("slowest_report", "varchar", V), ("report_load_ms", "double", V), ("report_tiles", "integer", V),
+        ("report_load_basis", "varchar", ("estimate", "")),
+        ("option_usd_per_day", "double", V), ("price_basis", "varchar", (*costmodel.PRICE_BASES, "")),
+        ("meets", "boolean", V), ("why_not", "varchar", V), ("closest", "boolean", V),
+        ("chosen", "boolean", V), ("demo", "varchar", V)]),
     # One table built: by a package when a replay read it (`replay`, from
     # the newest materialization's manifest), by the host (`production`), or
     # in a simulated option (`forecast`). Keyed by build, never by source:
@@ -606,7 +642,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("build_ms", "double", V), ("rows", "bigint", V), ("scanned_bytes", "bigint", V),
         ("stored_bytes", "bigint", V), ("status", "varchar", BUILD_STATUSES), ("error", "varchar", V),
         ("refresh", "varchar", V), ("serving_state", "varchar", (*SERVING_STATES, "")),
-        ("data_as_of", "varchar", V)]),
+        ("data_as_of", "varchar", V),
+        # A demo row (eval.py demo-data): which scenario wrote it; empty on a real one.
+        ("demo", "varchar", V)]),
     # How large a source, or one of its tables, was each time it was
     # measured: a replay's count() per source, `simulate --count-rows`, or
     # the set's `[performance] source_bytes`. `grain` is `all` for every
@@ -615,14 +653,18 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("run_id", "varchar", V),
         ("simulation_id", "varchar", V), ("source", "varchar", V), ("kind", "varchar", V),
         ("grain", "varchar", V), ("measured_at", "timestamp", V), ("rows", "bigint", V),
-        ("bytes", "bigint", V), ("method", "varchar", SIZE_METHODS), ("error", "varchar", V)]),
+        ("bytes", "bigint", V), ("method", "varchar", SIZE_METHODS), ("error", "varchar", V),
+        # A demo row (eval.py demo-data): which scenario wrote it; empty on a real one.
+        ("demo", "varchar", V)]),
     # The set's `[performance]` price card as a workflow run priced its
     # options with it (`R options`): costmodel.PRICE_CARD's columns. Readers
     # take each target's newest card; the history package's cost.malloy
     # prices from it.
     "price_card": (("workflow_run_id",), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("at", "timestamp", V),
-        *costmodel.PRICE_CARD]),
+        *costmodel.PRICE_CARD,
+        # A demo row (eval.py demo-data): which scenario wrote it; empty on a real one.
+        ("demo", "varchar", V)]),
     # A version of the set a quality run measured, by its hash
     # (measurement.set_sha): written the first time a workflow run measures
     # it, with a `set_member` row per question and the `case` and `golden`
@@ -691,7 +733,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("environment", "varchar", V), ("target", "varchar", V), ("revision", "integer", V),
         ("workflow_run_id", "varchar", V), ("at", "timestamp", V),
         ("quality", "boolean", V), ("latency", "boolean", V), ("removed", "boolean", V),
-        ("changed_by", "varchar", V)]),
+        ("changed_by", "varchar", V),
+        # A demo row (eval.py demo-data): which scenario wrote it; empty on a real one.
+        ("demo", "varchar", V)]),
 }
 
 # The package that holds every target's history in an environment (the history
@@ -4025,6 +4069,24 @@ def cmd_options(a) -> int:
                 "stored_table": p.get("table") or None, "why_not": p.get("why_not") or None,
                 "bytes": p.get("bytes") if p.get("bytes") not in (None, "") else None}
                 for p in csv.DictReader(f) if p.get("option") and p.get("qid")])
+    # Each option's result per domain (domains.py), when the simulation
+    # wrote it: what the app's domain page reads.
+    doms = a.simulation / "domains.csv"
+    if doms.is_file():
+        yes = {"yes": True, "no": False}
+        num = lambda v: v if v not in (None, "") else None  # noqa: E731
+        with doms.open() as f:
+            write(a.out, "domain_result", f"{st.wf}_dr{st['option_n']}{resumed_tag(st)}", [{
+                **base_row(st), "run_id": replay, "simulation_id": a.simulation.name,
+                "recorded_from": "forecast",
+                **{c: num(d.get(c)) for c in ("option", "domain", "serving", "freshness_hours", "tail_ms",
+                                              "staleness_hours", "refreshes_per_day", "p95_ms", "p95_basis",
+                                              "queries", "runs_per_day", "slowest_tile", "slowest_tile_ms",
+                                              "slowest_report", "report_load_ms", "report_tiles",
+                                              "report_load_basis", "option_usd_per_day", "price_basis",
+                                              "why_not")},
+                **{c: yes.get(d.get(c)) for c in ("meets", "closest", "chosen")}}
+                for d in csv.DictReader(f) if d.get("option") and d.get("domain")])
     write(a.out, "source_size", f"{st.wf}_ss{st['option_n']}{resumed_tag(st)}", simulation_sizes(a, st))
     write(a.out, "price_card", f"{st.wf}_pc{st['option_n']}{resumed_tag(st)}",
           [{**base_row(st), "at": now(), **costmodel.price_card(priced_with(a))}])

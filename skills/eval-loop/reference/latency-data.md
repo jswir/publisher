@@ -26,6 +26,15 @@ views `build_history.py` rebuilds from run folders (`timings`, `options`,
 Only its `price_card` columns come from `SCHEMA`. Folding the rest in is open
 work.
 
+## Demo rows
+
+Every table the demo data generator writes (`eval.py demo-data`) has a `demo`
+column naming the scenario that wrote the row: `target`, `workflow`,
+`measurement`, `answer`, `timing`, `option`, `option_query`, `build`,
+`source_size`, `price_card` and `domain_result`. It is empty on a real row.
+`scenario` is not used for this: it already names a forecast in the
+optimization package's tables.
+
 ## Null is unknown, never zero
 
 A value nobody reported is stored as null. Zero is a measurement: a query that
@@ -187,3 +196,32 @@ query has no cost of its own (`costmodel.warehouse_usd` prices the day).
   `predicted_ms` (ms for one run), `covered` (a table of the option answers
   it), `stored_table`, `why_not`, and `bytes` the warehouse reads for it with
   the option (0 when a table answers).
+
+## Per domain: `domain_result`
+
+One row per option and analytical domain (`R options`, from the
+simulation's `domains.csv`; `scripts/domains.py` holds the rules). A domain is
+a published entry point, a source the package's `index.malloy` exposes; a
+replayed query belongs to the domain of the source it reads. Key:
+`simulation_id`, `option`, `domain`, `recorded_from`.
+
+| Column | Unit | Null means |
+|---|---|---|
+| `recorded_from` | `forecast` (a simulation's) or `replay` (what a replay of the built option measured) | |
+| `serving` | where stored tables live: `[performance] serving` | not recorded |
+| `freshness_hours`, `tail_ms` | h; ms: the domain's targets, its own `[performance.domain.<name>]` or the package's | |
+| `staleness_hours`, `refreshes_per_day` | h; builds a day: how often the option refreshes the domain's tables | the option stores no table of the domain: it is answered live |
+| `p95_ms`, `p95_basis` | ms: the slowest 5% of the domain's runs, each query counted as often as it runs; `measured` when every query's time is measured, `forecast` when any is predicted | no query of the domain ran |
+| `queries`, `runs_per_day` | the domain's replayed queries, and their runs a day in the workload | |
+| `slowest_tile`, `slowest_tile_ms` | the query id of the domain's slowest report tile, and its time on its slowest repeat (`max_ms`); a forecast tile has one number, its predicted time | the domain has no report tile |
+| `slowest_report`, `report_load_ms`, `report_tiles` | the domain's slowest report to load, its load time in ms and its tiles | the domain has no report tile |
+| `report_load_basis` | `estimate`: N tiles on P parallel slots load in ceil(N/P) waves, each as long as its slowest tile; P is `credible_slots` (4) or `warehouse_slots` (8, not measured) | no report |
+| `option_usd_per_day`, `price_basis` | USD a day for the whole option, as `option.usd_per_day`: tables are shared across domains, so it is not split; where its prices came from | a price it needs is unknown |
+| `meets` | the option meets the domain's freshness and tail targets | |
+| `why_not` | each target it misses, naming the domain and the tile, report or query | it meets them |
+| `closest` | no option met every target, and this one misses by least | |
+| `chosen` | the option the objective picked: the cheapest that meets every target, else the closest | |
+
+A query is a report tile when its workload line names the report (`report`)
+or it ran with a report's path as its model. The workload's counts decide how
+much each query weighs; no target is set per query.

@@ -1391,6 +1391,25 @@ class LatencyTest(Base):
         self.assertEqual((card["warehouse_billing"], card["usd_per_tib_scanned"], card["usd_per_compute_hour"],
                           card["target"]), ("bytes", "6.25", "", TARGET))
 
+    def test_options_stores_each_options_result_per_domain(self):
+        self.R("begin", "--task", "improve-latency", "--target", TARGET)
+        self.R("measure")
+        sim = self.tmp / "sim-d"
+        sim.mkdir()
+        (sim / "options.csv").write_text("option,kind\ncheapest,rollup\n")
+        (sim / "domains.csv").write_text(
+            "option,domain,serving,freshness_hours,tail_ms,p95_ms,p95_basis,slowest_report,report_load_ms,"
+            "report_tiles,report_load_basis,option_usd_per_day,meets,why_not,closest,chosen\n"
+            "cheapest,orders,warehouse,24.0,1000.0,62.0,forecast,sales.malloy,250.0,20,estimate,1.9,yes,,no,yes\n"
+            "baseline,orders,warehouse,24.0,1000.0,1500.0,measured,,,,,0.4,no,domain orders: slow,no,no\n")
+        self.assertEqual(self.R("options", "--simulation", str(sim))[0], 0)
+        got = {r["option"]: r for r in self.rows("opt_domain_result__")}
+        c, b = got["cheapest"], got["baseline"]
+        self.assertEqual((c["domain"], c["recorded_from"], c["p95_ms"], c["report_load_ms"], c["meets"],
+                          c["chosen"], c["simulation_id"], c["demo"]),
+                         ("orders", "forecast", "62.0", "250.0", "true", "true", "sim-d", ""))
+        self.assertEqual((b["meets"], b["why_not"], b["report_load_ms"]), ("false", "domain orders: slow", ""))
+
     def test_served_from_is_a_set_and_never_writes_the_retired_name(self):
         self.assertEqual(record.served('["none", "database", "none"]'), "none,database")
         self.assertEqual(record.served(["storage", "none", "extract"]), "extract,none")
@@ -2586,7 +2605,7 @@ class NamesTest(unittest.TestCase):
         names += [record.table_name("flip", f"{wf}_12_fl_half-a"), record.table_name("candidate", cid),
                   record.table_name("candidate_run", f"{cid}_b"), record.table_name("option", f"{wf}_o9"),
                   record.table_name("option_query", f"{wf}_oq9"), record.table_name("source_size", f"{wf}_ss9"),
-                  record.table_name("price_card", f"{wf}_pc9"),
+                  record.table_name("price_card", f"{wf}_pc9"), record.table_name("domain_result", f"{wf}_dr9"),
                   record.table_name("log_sample", f"{wf}_ask_20261231")]
         names += [record.table_name("judge_check", lab) for lab in labels]
         names += [record.table_name("candidate_event", f"{cid}_{record.EVENT_CODE[e]}") for e in record.EVENTS]
