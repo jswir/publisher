@@ -1414,6 +1414,14 @@ class LatencyTest(Base):
         self.assertEqual(self.R("options", "--simulation", str(sim))[0], 0)
         self.assertIn("# recorded 2 options from sim-x (baseline, all)", self.err)
         self.assertIn("R candidate --option <name>", self.err)
+        base = self.state()["baseline_replay"]
+        self.assertIn(f"against replay {base}.", self.err)
+        # A simulation that names its replay is recorded against that one,
+        # not the baseline.
+        (sim / "options.json").write_text(json.dumps({"from": "/abs/runs/perf-07/"}))
+        self.assertEqual(self.R("options", "--simulation", str(sim))[0], 0)
+        self.assertIn("against replay perf-07.", self.err)
+        self.assertEqual({r["run_id"] for r in self.rows(f"{record.PREFIX}option__")}, {base, "perf-07"})
 
     def test_an_unversioned_baseline_is_compared_by_the_servers_source_hash(self):
         from unittest import mock

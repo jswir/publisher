@@ -3718,9 +3718,17 @@ def cmd_options(a) -> int:
                       "R exec -- EVAL simulate --from <replay> again and read its report")
     st["option_n"] = int(st.get("option_n", 0)) + 1
     st["simulation_id"] = a.simulation.name
+    # The replay the options were simulated against: --run, else the one the
+    # simulation names (its options.json `from`), else the baseline replay.
+    try:
+        named = json.loads((a.simulation / "options.json").read_text()).get("from")
+    except (OSError, ValueError, AttributeError):
+        named = None
+    replay = (a.run or (pathlib.Path(str(named).rstrip("/")).name if named else None)
+              or st.get("baseline_replay") or "")
     keep = [c for c, _, _ in SCHEMA["option"][1]]
     write(a.out, "option", f"{st.wf}_o{st['option_n']}{resumed_tag(st)}", [{
-        **{k: r.get(k) for k in keep}, **base_row(st), "run_id": a.run or st.get("baseline_replay") or "",
+        **{k: r.get(k) for k in keep}, **base_row(st), "run_id": replay,
         "simulation_id": a.simulation.name} for r in rows])
     # Each option's forecast for each workload row, when the simulation wrote
     # it: what the app's page of one replayed row reads.
@@ -3728,7 +3736,7 @@ def cmd_options(a) -> int:
     if preds.is_file():
         with preds.open() as f:
             write(a.out, "option_query", f"{st.wf}_oq{st['option_n']}{resumed_tag(st)}", [{
-                **base_row(st), "run_id": a.run or st.get("baseline_replay") or "",
+                **base_row(st), "run_id": replay,
                 "simulation_id": a.simulation.name, "option": p.get("option"), "query_id": p.get("qid"),
                 "source_name": p.get("source"), "times_run": p.get("count") or None,
                 "before_ms": p.get("before_ms") or None, "predicted_ms": p.get("predicted_ms") or None,
@@ -3739,7 +3747,7 @@ def cmd_options(a) -> int:
     st.save()
     names = [r.get("option") or "?" for r in rows]
     print(f"# recorded {len(rows)} option{'s' if len(rows) != 1 else ''} from {a.simulation.name} "
-          f"({', '.join(names)}), against replay {a.run or st.get('baseline_replay') or '(none)'}. "
+          f"({', '.join(names)}), against replay {replay or '(none)'}. "
           f"Next: R candidate --option <name> --title ...", file=sys.stderr)
     return 0
 
