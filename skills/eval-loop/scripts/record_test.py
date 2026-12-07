@@ -318,6 +318,17 @@ class ImproveQualityTest(Base):
         self.R("end")
         self.assertIsNone(self.state()["step"])
 
+    def test_check_prints_the_number_without_repaired_keys(self):
+        # q1's key was repaired by an agent and no person has reviewed it.
+        (self.set / "cases.jsonl").write_text("".join(json.dumps(
+            {"qid": q, "split": "dev", **({"golden": {"status": "repaired"}} if q == "q1" else {})}) + "\n"
+            for q in QIDS))
+        self.fake.default = {**self.fake.default, "q2": "no_match"}
+        self.assertEqual(self.baseline()[0], 0)
+        for side in ("a", "b"):
+            self.assertIn(f"# run {side} without the 1 key(s) repaired and not reviewed (q1): passed 8 of 9",
+                          self.err)
+
     def test_rejected_stores_rule_names_only(self):
         self.baseline()
         self.R("candidate", "--targets", "q1", "--title", "t")

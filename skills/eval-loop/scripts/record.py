@@ -2858,12 +2858,15 @@ def cmd_check(a) -> int:
     if repaired:
         # A key an agent repaired counts, and a person has not checked it yet:
         # the number without it travels with the number (concepts.md).
+        # A check's run entries keep `verdicts` (qid -> verdict), not their
+        # answer rows (with_summary drops those).
+        import flip_table
         for side in ("a", "b"):
-            rows = [x for r in p[side] for x in r["rows"] if x["qid"] not in repaired]
-            if rows:
+            vs = [v for r in p[side] for q, v in r["verdicts"].items() if q not in repaired]
+            if vs:
                 print(f"# run {side} without the {len(repaired)} key(s) repaired and not reviewed "
-                      f"({', '.join(repaired)}): passed {sum(x.get('passed') is True for x in rows)} of "
-                      f"{sum(x.get('verdict') is not None for x in rows)}", file=sys.stderr)
+                      f"({', '.join(repaired)}): passed {sum(flip_table.passed(v) is True for v in vs)} of "
+                      f"{sum(v is not None for v in vs)}", file=sys.stderr)
     return 0
 
 
