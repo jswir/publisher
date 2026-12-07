@@ -1387,3 +1387,64 @@ class LocalRunBugs(unittest.TestCase):
                            {**lake, "credible_usd_per_compute_hour": 0.0}, "o")
         self.assertEqual(opt["credible_usd_per_day"], 0.0)
         self.assertIsNotNone(opt["usd_per_day"])
+
+
+class Collation(unittest.TestCase):
+    """A replay that ran a query live instead of from a stored copy over a
+    string comparison is forecast live; a stored read no replay checked
+    says collation unknown."""
+
+    # A served-copy decline as the path report gives it (query_replay.skipped).
+    DECLINED = {"kind": "materialized", "outcome": "skipped", "reason": "NOT_SERVED", "code": "served_copy",
+                "declineCode": "served_copy_filter_comparison",
+                "detail": "the query filters on `status`, which a stored table does not compare as its "
+                          "source does: its source compares the string under a collation the stored "
+                          "table does not keep",
+                "comparison": {"field": "status", "compare": "none", "why": "collation_mismatch"}}
+    OBJ = {**OBJ, "max_staleness_hours": 24.0}
+    COPY = {"kind": "materialized", "source": "order_items", "name": "copy", "grain": [], "measures": [],
+            "tier": "hand", "rows": 1000}
+
+    def test_a_query_a_replay_ran_live_over_a_collation_is_forecast_live(self):
+        filtered = row("f", ["category"], ["total_sales"], 1194, filtered=["status"])
+        plain = row("p", ["category"], ["total_sales"], 1000)
+        built = [{**filtered, "skipped": [self.DECLINED]},
+                 {**plain, "served_by": {"kind": "materialized", "measuredOn": "table"}, "median_ms": 40}]
+        evidence = sim.rules.stored_read_evidence({"perf-built": built})
+        self.assertEqual(evidence["f"]["refused"][0]["kind"], "materialized")
+        self.assertEqual(evidence["p"]["served"], [{"kind": "materialized", "run": "perf-built"}])
+        opt, preds = sim.score([filtered, plain], [self.COPY], {**self.OBJ, "stored_reads": evidence}, "o")
+        by = {p["qid"]: p for p in preds}
+        self.assertEqual((by["f"]["predicted_ms"], by["f"]["covered"]), (1194, False))
+        self.assertTrue(by["f"]["why_not"].startswith("COLLATION: replay perf-built ran it live, not from "
+                                                     "a materialized table: the query filters on `status`"))
+        self.assertTrue(by["p"]["covered"])
+        self.assertEqual(by["p"]["collation"], "served")
+        self.assertEqual(opt["collation_unknown"], 0)
+        self.assertEqual(sim.collation_summary(preds), {"refused": ["f"], "unknown": []})
+        self.assertIn("collation: 1 query (f) ran live in a replay instead of from a stored table",
+                      "\n".join(sim.collation_lines(sim.collation_summary(preds))))
+
+    def test_an_older_server_s_sentence_alone_is_read_as_a_collation_decline(self):
+        old = {k: v for k, v in self.DECLINED.items() if k not in ("declineCode", "comparison")}
+        self.assertTrue(sim.rules.compares_strings_differently(old))
+        self.assertFalse(sim.rules.compares_strings_differently({"reason": "GRAIN_TOO_COARSE"}))
+
+    def test_a_stored_read_no_replay_checked_says_collation_unknown(self):
+        q = row("q", ["category"], ["total_sales"], 3000, filtered=["status"])
+        opt, preds = sim.score([q], [self.COPY], self.OBJ, "o")
+        self.assertTrue(preds[0]["covered"])
+        self.assertEqual(preds[0]["collation"], "unknown")
+        self.assertEqual(opt["collation_unknown"], 1)
+        # A simulated replay routes to a table that does not exist: no check.
+        sim_only = sim.rules.stored_read_evidence(
+            {"sim": [{**q, "served_by": {"kind": "materialized", "mode": "simulated", "measuredOn": "live"}}]})
+        self.assertEqual(sim_only, {})
+        text = sim.report({"options": [], "predictions": preds, "objective": self.OBJ, "assumptions": [],
+                           "unmergeable": [], "label": "x", "tier": "hand", "from": "r",
+                           "packageErrors": [], "collation": sim.collation_summary(preds)})
+        self.assertIn("collation unknown: 1 query (q) are forecast to read a stored table that no replay "
+                      "read them from", text)
+        # A live forecast has no collation to know.
+        _, base = sim.score([q], [], self.OBJ, "baseline")
+        self.assertIsNone(base[0]["collation"])

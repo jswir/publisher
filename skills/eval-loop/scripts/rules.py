@@ -164,6 +164,51 @@ def string_gate_blocks(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return out
 
 
+# A path report's sentence for a table declined over a string comparison,
+# from a server that sends no declineCode (read_admission.ts).
+_COMPARES_TEXT = "does not compare as its source does"
+
+
+def compares_strings_differently(skip: dict[str, Any]) -> bool:
+    """Whether a path report's skip (a replay row's `skipped` item) passed a
+    table over because it may not compare a string as the warehouse does (a
+    collation): the leg's `declineCode` ends in `_comparison`, it carries a
+    `comparison`, its reason is COMPARISON_SEMANTICS, or, from a server
+    that sends none of those, its sentence says so."""
+    return (str(skip.get("declineCode") or "").endswith("_comparison")
+            or isinstance(skip.get("comparison"), dict)
+            or skip.get("reason") == "COMPARISON_SEMANTICS"
+            or _COMPARES_TEXT in str(skip.get("detail") or ""))
+
+
+def stored_read_evidence(replays: dict[str, list[dict[str, Any]]]) -> dict[str, dict[str, Any]]:
+    """What the replays given (name -> rows) show about each query reading a
+    stored table, by qid:
+
+    - `refused`: a list of {kind, run, why}, one per table kind a replay
+      passed over for a string comparison (compares_strings_differently),
+      so the query ran live instead;
+    - `served`: a list of {kind, run}, one per replay in which a built
+      table answered it, timed on the table (not under simulated
+      materialization, where no table exists and its read is never
+      checked)."""
+    out: dict[str, dict[str, Any]] = {}
+    for run, rows in replays.items():
+        for r in rows:
+            qid = str(r.get("qid"))
+            sb = r.get("served_by") or {}
+            if (sb.get("kind") not in (LIVE, None) and sb.get("mode") != "simulated"
+                    and sb.get("measuredOn") != "live"):
+                out.setdefault(qid, {}).setdefault("served", []).append({"kind": sb["kind"], "run": run})
+            for k in r.get("skipped") or []:
+                if compares_strings_differently(k):
+                    why = k.get("detail") or k.get("declineCode") or k.get("reason")
+                    got = out.setdefault(qid, {}).setdefault("refused", [])
+                    if not any(g["kind"] == k.get("kind") for g in got):
+                        got.append({"kind": k.get("kind"), "run": run, "why": why})
+    return out
+
+
 # ------------------------------------------------------- model text
 
 _NOT_CODE = re.compile(r"/\*.*?\*/|//[^\n]*|--[^\n]*|(?:(?<=^)|(?<=\s))#[^\n]*", re.S | re.M)

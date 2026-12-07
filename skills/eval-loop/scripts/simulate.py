@@ -705,6 +705,34 @@ def proposed_tables(rows: list[dict[str, Any]],
     return out
 
 
+def collation_summary(preds: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """The queries a replay showed run live instead of from a stored table
+    over a string comparison (`refused`), and those forecast to read a
+    stored table that no replay read from a built one of its kind
+    (`unknown`), across every option."""
+    return {"refused": sorted({p["qid"] for p in preds if str(p.get("why_not") or "").startswith("COLLATION:")}),
+            "unknown": sorted({p["qid"] for p in preds if p.get("collation") == "unknown"})}
+
+
+def collation_lines(c: dict[str, list[str]] | None) -> list[str]:
+    """The report's lines for collation_summary."""
+    if not c:
+        return []
+    out = []
+    if c.get("refused"):
+        out.append(f"collation: {len(c['refused'])} quer{'y' if len(c['refused']) == 1 else 'ies'} "
+                   f"({', '.join(c['refused'][:5])}) ran live in a replay instead of from a stored "
+                   f"table, which may not compare their strings as the warehouse does; each is "
+                   f"forecast live on a table of that kind")
+    if c.get("unknown"):
+        out.append(f"collation unknown: {len(c['unknown'])} quer{'y' if len(c['unknown']) == 1 else 'ies'} "
+                   f"({', '.join(c['unknown'][:5])}) are forecast to read a stored table that no replay "
+                   f"read them from, so whether it compares their strings as the warehouse does is not "
+                   f"known. Their forecast assumes it does. Fix: build the option and replay the "
+                   f"workload, then simulate again")
+    return out
+
+
 def extract_skips(rows: list[dict[str, Any]], live: list[dict[str, Any]]) -> list[str]:
     """Why queries were not used to propose an extract: an extract is
     proposed only from queries answered live with a path report's shape."""
@@ -1083,6 +1111,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             failing.append(r["qid"])
         elif src in extracted:
             hit = extracted[src]
+        evidence = (obj.get("stored_reads") or {}).get(str(r.get("qid"))) or {}
         for t in [] if (fail or hit) else serving:
             ok, w = covers(t, r)
             if ok and t["kind"] == "materialized":
@@ -1093,6 +1122,13 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                 if apart:
                     ok, w = False, (f"JOIN_NOT_STORED: the query reads {', '.join(apart)} through a "
                                     f"join, and this option does not store {'it' if len(apart) == 1 else 'them'}")
+            # A replay already showed a table of this kind passed over for
+            # this query over a string comparison (a collation), so it ran
+            # live instead: forecast it live.
+            no = next((x for x in evidence.get("refused") or [] if x["kind"] == t["kind"]), None)
+            if ok and no:
+                ok, w = False, (f"COLLATION: replay {no['run']} ran it live, not from a {t['kind']} "
+                                f"table: {no['why']}")
             if ok:
                 hit = t
                 break
@@ -1104,12 +1140,19 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         already = rules.kind(r) not in (rules.LIVE, None)
         ms = r["median_ms"]
         cache = 0.0 if already else costmodel.cache_rate(r, obj)
+        collation = None
         # A run the warehouse's result cache answers is free and quick; a
         # table has no such cache.
         was = (1 - cache) * ms + cache * min(cache_ms, ms)
         if hit and not already:
             f = costmodel.read_forecast(hit, {**r, "today_ms": was}, obj)
             new, lo, hi, method = f["ms"], f["low"], f["high"], f["method"]
+            # Whether the table compares this query's strings as the
+            # warehouse does is known only from a replay in which a built
+            # table of its kind answered it. Otherwise the stored read is
+            # assumed, and said to be.
+            collation = ("served" if any(x["kind"] == hit["kind"] for x in evidence.get("served") or [])
+                         else "unknown")
         else:
             new = lo = hi = was
             method = "measured: already answered by a table" if already else "measured live"
@@ -1149,6 +1192,9 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                       "cache_hit_rate": cache, "before_ms": round(was, 1),
                       "predicted_ms": round(new, 1), "low_ms": round(lo, 1), "high_ms": round(hi, 1),
                       "method": method, "covered": bool(hit or already), "fails": bool(fail),
+                      # For a forecast stored read: `served` when a replay read
+                      # it from a built table of that kind, `unknown` otherwise.
+                      "collation": collation,
                       # A query an extract cannot answer has no answer: it fails.
                       "answered_by": ("fails" if fail else hit["kind"] if hit and not already
                                       else rules.kind(r)),
@@ -1320,6 +1366,8 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         "build_bytes_per_day": build_scan,
         "lake_compute_seconds_per_day": round((lake_read_ms + lake_build_day) / 1000, 3),
         "queries_failing": len(failing),
+        # Forecast stored reads no replay checked against a built table.
+        "collation_unknown": sum(1 for p in preds if p["collation"] == "unknown"),
         "queries_served_live": sum(1 for p in preds if p["ran_on"] == WAREHOUSE and not p["covered"]),
         "scan_ratio": scan_ratio,
         "stored_bytes_basis": "; ".join(sorted({stored_basis(t, obj) for t in serving})) or None,
@@ -1958,6 +2006,7 @@ def report(sim: dict[str, Any]) -> str:
                      f"tableName), or dry-run the build SQL, and set source_bytes = {{ {src} = <bytes> }}")
     for t in sim.get("predicted_refusals") or []:
         lines.append(f"predicted refusal ({t['code']}): {t['why']}")
+    lines += collation_lines(sim.get("collation"))
     for w in sim.get("extract_skips") or []:
         lines.append(f"extract not proposed: {w}")
     for w in sim.get("oldFormWarnings") or []:
@@ -2478,6 +2527,12 @@ def main(argv: list[str] | None = None) -> int:
             obj.setdefault("measured", {}).setdefault(qid, []).append(got)
     if replays:
         print(f"measured reads from: {', '.join(replays)}", file=sys.stderr)
+    # Which queries a replay ran live because a stored table may not compare
+    # their strings as the warehouse does (the path report's collation
+    # declines), and which a built table answered: from every replay given.
+    given = {a.from_run: rows, **({a.served: served_rows} if a.served else {}),
+             **{m: read_replay(runs / m) for m in [*a.blocked_by, *replays]}}
+    obj["stored_reads"] = rules.stored_read_evidence(given)
     dry = None
     if a.dry_run_bytes:
         dry = dry_run_bytes.annotate(cfg.model_publisher(), cfg.get("model", "environment"),
@@ -2509,6 +2564,7 @@ def main(argv: list[str] | None = None) -> int:
            "packageErrors": errors, "oldFormWarnings": old_forms, "legacyAnnotations": legacy,
            "options": opts, "predictions": preds,
            "gate_blocked": blocked,
+           "collation": collation_summary(preds),
            # Why --extracts left a source or a query out (none when not asked).
            "extract_skips": obj.get("extract_skips") if a.extracts else None,
            # What BigQuery's dry runs said, or why none ran (--dry-run-bytes).

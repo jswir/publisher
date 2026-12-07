@@ -799,6 +799,15 @@ class PathReport(unittest.TestCase):
         self.assertIsNone(qr.table_time(qr.served_by(path)))
         self.assertEqual(qr.skipped(None), [])
 
+    def test_skipped_keeps_a_served_copy_s_decline_code_and_comparison(self):
+        decline = {"kind": "materialized", "tableId": "t1", "outcome": "skipped", "reason": "NOT_SERVED",
+                   "code": "served_copy", "declineCode": "served_copy_filter_comparison",
+                   "detail": "the query filters on `status`, which a stored table does not compare as "
+                             "its source does",
+                   "comparison": {"field": "status", "compare": "none", "why": "collation_mismatch"}}
+        path = {"servedBy": {"kind": "live"}, "considered": [decline]}
+        self.assertEqual(qr.skipped(path), [decline])
+
 
 
 class ColdForms(unittest.TestCase):
