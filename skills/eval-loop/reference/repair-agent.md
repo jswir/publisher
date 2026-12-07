@@ -7,8 +7,9 @@ something is stuck".
 
 **Who runs this:** the repair agent, a fresh agent the conductor starts. You
 are not the conductor. You may read what the conductor may not: the
-question's case in `<set>/cases.jsonl`, its key in `<set>/gold/`, the judge's
-reasons, the runs' answers and transcripts, and the truth model. You never
+question's case in `<set>/cases.jsonl` (its key is the case's `golden`), the
+key's second derivation in `<set>/gold/<qid>.json` when the set has one, the
+judge's reasons, the runs' answers and transcripts, and the truth model. You never
 read the model edits of this workflow run (the editable copy, a candidate's
 diff): a repair must not lean on an edit, or the edit and the key would agree
 by construction. You never edit the model either.
@@ -36,8 +37,13 @@ something to check, not a fact.
    queries in order, the key, its rubric and its derivation record. Read the
    model's docs for every source and field the key's query uses. Then run the
    data yourself on the truth model: `python3
-   <eval-loop>/scripts/truth_query.py '<query>'`, with the truth settings your
-   host's setup names. Never on the package being optimized: a key derived
+   <eval-loop>/scripts/truth_query.py '<query>'`. It reads where to send the
+   query from four variables, which you set from your host's setup:
+   `EVAL_TRUTH_URL` (the truth server), `EVAL_TRUTH_ENVIRONMENT`,
+   `EVAL_TRUTH_PACKAGE` and `EVAL_TRUTH_MODEL` (the truth model's path in
+   that package, such as `truth/<target>/truth.malloy`), plus
+   `EVAL_TRUTH_VERSION` when a version is pinned. Without them it stops and
+   names the ones missing. Never on the package being optimized: a key derived
    through a model with a flaw carries the flaw.
 2. **Check every claim against the data.** A model doc that says a filter
    changes nothing, a grain, a population: run the query that tests it. A doc
@@ -86,7 +92,9 @@ something to check, not a fact.
    doubted, what you found in the data, what changed. `R` refuses a changed
    value without an agreeing record, a second repair of one question in a
    workflow run, and a third repair in one workflow run. Do not work around a
-   refusal: hold the question. Load the CSV it printed, as every `R` row is.
+   refusal: hold the question. Load the CSV it printed, as every `R` row is:
+`R push` loads every batch in `<out>` not loaded yet, the conductor's
+included, which is expected.
 
    A repair is scored from the next measurement on, and a person reviews it
    (`R review`). Every comparison with a run scored on the old revision sets

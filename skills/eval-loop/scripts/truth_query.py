@@ -35,7 +35,8 @@ def main(argv: list[str]) -> int:
         return 2
     missing = [k for k in ENV if not os.environ.get(k)]
     if missing:
-        print(f"Not set: {', '.join(missing)}. Fix: run this through derive_keys.py, which sets them.",
+        print(f"Not set: {', '.join(missing)}. Fix: run this through derive_keys.py, which sets them, "
+              f"or set them yourself from your host's setup (the repair agent does).",
               file=sys.stderr)
         return 2
     url, env, pkg, model = (os.environ[k] for k in ENV)
