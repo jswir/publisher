@@ -42,6 +42,24 @@ class Reconcile(unittest.TestCase):
         self.assertEqual(got["total"]["billed_bytes"], 2 * 10485760)
         self.assertEqual(got["total"]["pct_diff_billed"], -100.0)
 
+    def test_with_every_call_s_bytes_null_the_total_is_unknown_not_0(self):
+        # The live shape: a replay through a proxy whose host reports no
+        # bytes, so every call's are null, and no job matched.
+        rows = [{"qid": "a", "correlation_ids": ["c1", "c2", "c3"], "cost_bytes_calls": [None] * 3},
+                {"qid": "b", "correlation_ids": ["c4", "c5", "c6"], "cost_bytes_calls": [None] * 3}]
+        got = rj.reconcile(rows, [])
+        self.assertEqual(got["total"], {"reported_bytes": None, "processed_bytes": None,
+                                        "billed_bytes": None, "calls_unreported": 6,
+                                        "pct_diff_processed": None, "pct_diff_billed": None})
+        self.assertEqual(rj.lines({"project": "p", "region": "us", **got})[1:], [
+            "  no query compared: reported bytes unknown",
+            "  6 of 6 timed calls reported no bytes (unknown, not 0)"])
+
+    def test_a_job_with_no_byte_count_makes_its_query_s_unknown(self):
+        jobs = [{**JOBS[0]}, {**JOBS[1], "total_bytes_processed": None}]
+        by = {q["qid"]: q for q in rj.reconcile(ROWS, jobs)["queries"]}
+        self.assertEqual((by["a"]["processed_bytes"], by["a"]["billed_bytes"]), (None, 2 * 10485760))
+
     def test_the_sql_reads_the_label_and_refuses_an_unsafe_id(self):
         sql = rj.jobs_sql("my-proj", "us", ["c1", "x'; drop"], "2026-12-01T00:00:00Z")
         self.assertIn("`my-proj`.`region-us`.INFORMATION_SCHEMA.JOBS", sql)
@@ -71,7 +89,8 @@ class Run(unittest.TestCase):
         self.assertEqual(rj.lines(got), [
             "job log (proj, region-us): 3 of 4 timed calls matched a job by its query_id label",
             "  1 queries compared: reported 200 bytes; the log says 200 processed (+0%) and "
-            "20,971,520 billed (-100%)"])
+            "20,971,520 billed (-100%)",
+            "  1 of 4 timed calls reported no bytes (unknown, not 0)"])
         self.assertEqual(rj.lines({"skipped": "no bq"}), ["job log: skipped: no bq"])
 
     def test_through_a_proxy_bq_project_reads_the_job_log_directly(self):

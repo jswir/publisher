@@ -105,22 +105,41 @@ def reconcile(rows: list[dict[str, Any]], jobs: list[dict[str, Any]]) -> dict[st
         calls = r.get("cost_bytes_calls") or []
         known = [b for b in calls if isinstance(b, (int, float))]
         reported = sum(known) if known and len(known) == len(calls) else None
-        processed = sum(num(j.get("total_bytes_processed")) or 0 for j in found) if found else None
-        billed = sum(num(j.get("total_bytes_billed")) or 0 for j in found) if found else None
+        processed = job_total(found, "total_bytes_processed")
+        billed = job_total(found, "total_bytes_billed")
         queries.append({"qid": r["qid"], "calls": len(ids),
                         "calls_matched": sum(1 for c in ids if c in by_id), "jobs": len(found),
                         "reported_bytes": reported, "processed_bytes": processed, "billed_bytes": billed,
                         "pct_diff_processed": pct_diff(reported, processed),
                         "pct_diff_billed": pct_diff(reported, billed)})
-    whole = [q for q in queries if q["calls_matched"] == q["calls"] and q["reported_bytes"] is not None]
-    rep = sum(q["reported_bytes"] for q in whole)
-    proc = sum(q["processed_bytes"] or 0 for q in whole)
-    bill = sum(q["billed_bytes"] or 0 for q in whole)
+    whole = [q for q in queries if q["calls_matched"] == q["calls"] and q["reported_bytes"] is not None
+             and q["processed_bytes"] is not None and q["billed_bytes"] is not None]
+    # With no query compared, every total is unknown, not 0.
+    rep = sum(q["reported_bytes"] for q in whole) if whole else None
+    proc = sum(q["processed_bytes"] for q in whole) if whole else None
+    bill = sum(q["billed_bytes"] for q in whole) if whole else None
     return {"calls": len(owner), "calls_matched": sum(q["calls_matched"] for q in queries),
             "queries": queries, "compared": len(whole),
             "total": {"reported_bytes": rep, "processed_bytes": proc, "billed_bytes": bill,
-                      "pct_diff_processed": pct_diff(rep, proc) if whole else None,
-                      "pct_diff_billed": pct_diff(rep, bill) if whole else None}}
+                      # Timed calls that reported no bytes: what they read is unknown.
+                      "calls_unreported": calls_unreported(rows),
+                      "pct_diff_processed": pct_diff(rep, proc),
+                      "pct_diff_billed": pct_diff(rep, bill)}}
+
+
+def calls_unreported(rows: list[dict[str, Any]]) -> int:
+    """How many timed calls reported no bytes."""
+    return sum(1 for r in rows for b in r.get("cost_bytes_calls") or []
+               if not isinstance(b, (int, float)))
+
+
+def job_total(found: list[dict[str, Any]], key: str) -> int | None:
+    """The jobs' bytes added up. None when there are no jobs, or when a job
+    gives no number for `key`: one unknown makes the sum unknown."""
+    got = [num(j.get(key)) for j in found]
+    if not got or any(n is None for n in got):
+        return None
+    return sum(got)  # type: ignore[arg-type]
 
 
 def run(base: str, environment: str, package: str, rows: list[dict[str, Any]], region: str,
@@ -159,4 +178,9 @@ def lines(got: dict[str, Any] | None) -> list[str]:
                    f"{t['billed_bytes']:,} billed ({t['pct_diff_billed']:+g}%)"
                    if t["pct_diff_processed"] is not None and t["pct_diff_billed"] is not None else
                    f"  {got['compared']} queries compared: the log says 0 bytes processed")
+    else:
+        out.append("  no query compared: reported bytes unknown")
+    if t.get("calls_unreported"):
+        out.append(f"  {t['calls_unreported']} of {got['calls']} timed calls reported no bytes "
+                   "(unknown, not 0)")
     return out
