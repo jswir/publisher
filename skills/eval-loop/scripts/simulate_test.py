@@ -1242,6 +1242,49 @@ class OvernightBugs(unittest.TestCase):
         self.assertNotIn("small", sim.costmodel.read_forecast(t, q, LATENCY)["method"])
         self.assertEqual(sim.choose([q], [t], LATENCY)[0], [])
 
+    def test_a_fallback_count_keeps_saying_so_from_the_cache(self):
+        def fake(base, env, pkg, model, malloy, **kw):
+            if "group_by" in malloy:
+                raise urllib.error.HTTPError("u", 400, "Bad Request", {},
+                                             io.BytesIO(b'{"message":"\'duration_ms_num\' is private"}'))
+            return [{"rows__": 9_000_000}]
+        import tempfile
+        cache = pathlib.Path(tempfile.mkdtemp()) / "row-counts.json"
+        t = {"kind": "rollup", "source": "llm_usage", "grain": ["request_id", "duration_ms_num"]}
+        rows = [{**ROWS[0], "modelPath": "m.malloy"}]
+        with unittest.mock.patch("publisher_rest.query", fake):
+            sim.count_rows(self.count_cfg(), rows, [dict(t)], cache)
+        with unittest.mock.patch("publisher_rest.query", side_effect=AssertionError("sent")):
+            again = dict(t)
+            sim.count_rows(self.count_cfg(), rows, [again], cache)
+        self.assertEqual(again["rows"], 9_000_000)
+        self.assertEqual(again["rows_method"],
+                         "at most its source's rows (the grain could not be counted) (cached)")
+
+    def test_a_proposed_rollup_at_its_sources_row_grain_is_not_proposed(self):
+        copy = {"kind": "materialized", "source": "llm_usage", "grain": [], "tier": "estimate",
+                "rows": 9_302_286}
+        fine = {"kind": "rollup", "source": "llm_usage", "grain": ["request_id", "user_email"],
+                "measures": ["call_count"], "tier": "estimate", "rows": 9_302_306,
+                "rows_method": "counted (cached)"}
+        coarse = {"kind": "rollup", "source": "llm_usage", "grain": ["provider"],
+                  "measures": ["call_count"], "tier": "estimate", "rows": 3}
+        hand = dict(fine, tier="hand")
+        kept, dropped = sim.row_grain_rollups([copy, fine, coarse, hand])
+        self.assertEqual(kept, [copy, coarse, hand])
+        self.assertEqual([(d["source"], d["rows"], d["source_rows"]) for d in dropped],
+                         [("llm_usage", 9_302_306, 9_302_286)])
+        self.assertIn("has 9,302,306 groups, and llm_usage has 9,302,286 rows", dropped[0]["why"])
+        # Uncounted, it was given its source's rows: the same, said as such.
+        alone = dict(fine, rows_method="at most its source's rows (the grain could not be counted)")
+        kept, dropped = sim.row_grain_rollups([alone])
+        self.assertEqual(kept, [])
+        self.assertIn("could not be counted, so it is taken at its source's 9,302,306 rows",
+                      dropped[0]["why"])
+        # Half the rows is the line: just under it is kept.
+        kept, _ = sim.row_grain_rollups([copy, dict(fine, rows=4_651_142)])
+        self.assertEqual(len(kept), 2)
+
     def test_a_rollup_whose_count_failed_is_not_assumed_small(self):
         def fake(base, env, pkg, model, malloy, **kw):
             raise urllib.error.HTTPError("u", 500, "Server Error", {}, io.BytesIO(b"down"))

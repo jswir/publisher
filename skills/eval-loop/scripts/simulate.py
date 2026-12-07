@@ -2047,6 +2047,8 @@ def report(sim: dict[str, Any]) -> str:
                      f"tableName), or dry-run the build SQL, and set source_bytes = {{ {src} = <bytes> }}")
     for t in sim.get("predicted_refusals") or []:
         lines.append(f"predicted refusal ({t['code']}): {t['why']}")
+    for t in sim.get("row_grain_rollups") or []:
+        lines.append(f"rollup not proposed: {t['why']}")
     lines += collation_lines(sim.get("collation"))
     for w in sim.get("extract_skips") or []:
         lines.append(f"extract not proposed: {w}")
@@ -2290,7 +2292,11 @@ def count_rows(cfg: Any, rows: list[dict[str, Any]], tables: list[dict[str, Any]
         grain = t.get("grain") or []
         key = "|".join([str(cfg.get("model", "package")), t["kind"], t["source"], *grain])
         if key in known:
-            t["rows"], t["rows_method"] = known[key], "counted (cached)"
+            # A count that fell back to its source's rows keeps saying so
+            # (row_grain_rollups reads it); a plain number was counted.
+            got = known[key] if isinstance(known[key], dict) else {"rows": known[key]}
+            t["rows"] = got.get("rows")
+            t["rows_method"] = f"{got.get('method') or 'counted'} (cached)"
             continue
         whole = f"run: {t['source']} -> {{ aggregate: rows__ is count() }}"
         tries = [(whole, "counted")]
@@ -2311,7 +2317,7 @@ def count_rows(cfg: Any, rows: list[dict[str, Any]], tables: list[dict[str, Any]
                 continue
             t["rows"] = got[0]["rows__"] if got else None
             t["rows_method"] = how
-            known[key] = t["rows"]
+            known[key] = t["rows"] if how == "counted" else {"rows": t["rows"], "method": how}
             break
         else:
             t["rows"], t["rows_count_failed"] = None, True
@@ -2321,6 +2327,41 @@ def count_rows(cfg: Any, rows: list[dict[str, Any]], tables: list[dict[str, Any]
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps(known, indent=1, sort_keys=True) + "\n")
     return failed
+
+
+# A proposed rollup that keeps at least this share of its source's rows
+# aggregates almost nothing (a grain that holds a per-row key, such as a
+# request id). Its build and storage are a stored copy's, and a stored copy of
+# the source answers every query it does.
+ROW_GRAIN_SHARE = 0.5
+
+
+def row_grain_rollups(tables: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The tables without each proposed rollup at about its source's row
+    grain, and those left out, each with its rows, its source's rows and why.
+    Its source's rows are a stored copy's count, or, when its own grain could
+    not be counted, the rows it was given (its source's, by count_rows). A
+    rollup a person or a dry run named is kept: only a proposal is dropped."""
+    source_rows = {t["source"]: t["rows"] for t in tables
+                   if t.get("kind") == "materialized" and t.get("rows")}
+    kept, dropped = [], []
+    for t in tables:
+        rows = t.get("rows")
+        whole = (source_rows.get(t.get("source"))
+                 or (rows if "could not be counted" in str(t.get("rows_method") or "") else None))
+        if (t.get("kind") != "rollup" or t.get("tier") != "estimate" or not rows or not whole
+                or rows < ROW_GRAIN_SHARE * whole):
+            kept.append(t)
+            continue
+        uncounted = "could not be counted" in str(t.get("rows_method") or "")
+        dropped.append({"name": table_name(t), "source": t["source"], "rows": rows, "source_rows": whole,
+                        "why": (f"a rollup of {t['source']} by {', '.join(t.get('grain') or [])} "
+                                + (f"could not be counted, so it is taken at its source's {whole:,} rows"
+                                   if uncounted else f"has {rows:,} groups, and {t['source']} has {whole:,} rows")
+                                + f": it keeps about one row per row and aggregates nothing. Its build and "
+                                  f"storage are a stored copy's, which answers every query it would. Not "
+                                  f"proposed")})
+    return kept, dropped
 
 
 def hand_tables(given: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -2591,6 +2632,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.count_rows:
         for e in count_rows(cfg, rows, tables, sims / "row-counts.json", obj):
             print(f"  ! could not count {e}", file=sys.stderr)
+    tables, row_grain = row_grain_rollups(tables)
     uncounted = sorted({t["source"] for t in tables if t["kind"] == "materialized" and t.get("rows") is None})
     if uncounted and not a.candidate:
         print(f"note: the rows of {', '.join(uncounted)} are not known, so a stored copy of each is shown "
@@ -2619,6 +2661,8 @@ def main(argv: list[str] | None = None) -> int:
            # What BigQuery's dry runs said, or why none ran (--dry-run-bytes).
            "dry_run_bytes": dry,
            "predicted_refusals": [p_ for t in tables for p_ in t.get("predicted_refusals") or []],
+           # Proposed rollups at about their source's row grain, left out.
+           "row_grain_rollups": row_grain,
            # Stored copies whose build bytes are a guess: [performance]
            # source_bytes does not size their source.
            "dry_run": dry_run_outcome(tables) if a.candidate else None,
