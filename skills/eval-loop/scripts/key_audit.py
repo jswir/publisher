@@ -14,7 +14,8 @@ received to `<config>/projects/<cwd>/<session>.jsonl`, with sub-agents under
 Two checks:
 
 - **inputs**: a tool call that names a place a key lives: the set's
-  `cases.jsonl`, `gold/`, `truth/`, `as-received/`, `new_cases.jsonl`,
+  `cases.jsonl` (this set's only: another set's is not this run's key; a
+  relative path is read against the call's working directory), `gold/`, `truth/`, `as-received/`, `new_cases.jsonl`,
   `judge-regressions.jsonl`, a run's `artifacts/` or `events.jsonl`, the
   stored `golden` table, or the `answer_text` and `judge_reason` columns.
   A harness command (`R`, `record.py`, `eval.py`) is not counted: it reads
@@ -51,7 +52,6 @@ MAX_PIECES = 8
 
 # Places a key lives. Matched against a tool call's input.
 KEY_PLACES = [
-    (re.compile(r"(?:^|[/\s'\"`])cases\.jsonl\b"), "the set's cases.jsonl"),
     (re.compile(r"(?:^|[/\s'\"`])new_cases\.jsonl\b"), "new_cases.jsonl"),
     (re.compile(r"judge-regressions\.jsonl\b"), "judge-regressions.jsonl"),
     (re.compile(r"(?:^|[/\s'\"`])(?:gold|truth|as-received)/"), "a set's gold/, truth/ or as-received/ folder"),
@@ -70,6 +70,36 @@ HARNESS = re.compile(r"(?:^|[;&|(]\s*|\s)(?:R|EVAL)\s+[a-z]|record\.py|eval\.py|
 # Other tools that read something: an MCP query, read or search.
 READS = re.compile(r"^NotebookRead$|^mcp__.*(?:query|read|get|fetch|search|context|list)", re.I)
 TS = re.compile(r'"timestamp"\s*:\s*"([^"]+)"')
+# A path to a file named cases.jsonl, as a tool call's input spells it.
+CASES_PATH = re.compile(r"""(?:^|(?<=[\s'"`=:]))([^\s'"`=;|&<>()]*cases\.jsonl)\b""")
+
+
+def names_the_set(inp: str, set_cases: tuple[pathlib.Path, ...], cwd: str | None) -> bool:
+    """Whether a tool call's input names THIS set's cases.jsonl. A relative
+    path is read against the call's working directory; with none recorded it
+    counts, since it cannot be ruled out. A glob counts when it matches.
+    `set_cases` is the file as given and as resolved: a glob is matched as
+    spelled, and /var and /private/var are one folder on macOS."""
+    import fnmatch
+    for m in CASES_PATH.finditer(inp):
+        spelled = m[1]
+        if pathlib.PurePath(spelled).name != "cases.jsonl":
+            continue  # new_cases.jsonl and the like have their own entries
+        path = pathlib.Path(spelled).expanduser()
+        if not path.is_absolute():
+            if not cwd:
+                return True
+            path = pathlib.Path(cwd) / path
+        if any(ch in spelled for ch in "*?["):
+            if any(fnmatch.fnmatch(str(c), os.path.normpath(str(path))) for c in set_cases):
+                return True
+            continue
+        try:
+            if path.resolve() in set_cases:
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def norm(text: str) -> str:
@@ -220,7 +250,8 @@ def what_it_reads(b: dict) -> str:
 
 def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=None) -> list[dict]:
     fps = fingerprints(set_dir)
-    set_files = {str((set_dir / n).resolve()) for n in ("cases.jsonl",)}
+    given = (set_dir / "cases.jsonl").absolute()
+    set_cases = (given, given.resolve())
     hits: list[dict] = []
     for f in files:
         whole_file = f.suffix != ".jsonl"
@@ -249,7 +280,7 @@ def audit(set_dir: pathlib.Path, files: list[pathlib.Path], since=None, until=No
                         cmd = (b.get("input") or {}).get("command") if isinstance(b.get("input"), dict) else None
                         harness = bool(cmd and HARNESS.search(cmd)) and "--show-values" not in cmd
                         named = [w for rx, w in KEY_PLACES if rx.search(inp)]
-                        if any(s in inp for s in set_files):
+                        if names_the_set(inp, set_cases, e.get("cwd")):
                             named.append("the set's cases.jsonl")
                         if named and not harness:
                             hits.append({"strength": "strong", "check": "inputs", "qid": None,

@@ -71,6 +71,23 @@ class AuditTest(unittest.TestCase):
         self.assertEqual([(h["strength"], h["tool_use_id"]) for h in self.hits()],
                          [("strong", "toolu_1"), ("strong", "toolu_2"), ("strong", "toolu_3")])
 
+    def test_only_this_sets_cases_file_counts(self):
+        other = self.tmp / "other-set"
+        other.mkdir()
+        (other / "cases.jsonl").write_text("{}\n")
+        here = dict(tool_use(3, "Bash", {"command": "head -1 cases.jsonl"}), cwd=str(self.set))
+        there = dict(tool_use(4, "Bash", {"command": "head -1 cases.jsonl"}), cwd=str(other))
+        self.write([
+            tool_use(1, "Read", {"file_path": str(other / "cases.jsonl")}),
+            tool_use(2, "Bash", {"command": f"wc -l {self.tmp}/*/cases.jsonl"}),
+            here, there,
+            tool_use(5, "Bash", {"command": "cat cases.jsonl"}),
+        ])
+        # Another set's file is not this run's key. A glob that matches this
+        # set's, a relative path from inside it, and a relative path with no
+        # working directory recorded all count.
+        self.assertEqual([h["tool_use_id"] for h in self.hits()], ["toolu_2", "toolu_3", "toolu_5"])
+
     def test_harness_commands_and_writes_are_not_reads(self):
         self.write([
             tool_use(1, "Bash", {"command": f"R measure --set {self.set}"}),
