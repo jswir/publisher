@@ -2018,8 +2018,7 @@ source: source_sizes is {db}.sql(\"\"\"{source_size}\"\"\") extend {{
 // Each option's result per analytical domain (record.py's `domain_result`,
 // domains.py): the domain's targets, what the option delivers, and whether
 // it meets them. A report's load time is an estimate. `measured_*` is what a
-// replay of the same option measured, when one did. `demo` names the
-// scenario that wrote a demo row (eval.py demo-data); empty on a real one.
+// replay of the same option measured, when one did.
 source: domain_results is {db}.sql(\"\"\"{domain_results}\"\"\") extend {{
   primary_key: `key`
   // Per domain, the option the newest simulation picked: the target and the
@@ -2031,7 +2030,7 @@ source: domain_results is {db}.sql(\"\"\"{domain_results}\"\"\") extend {{
       tail_ms, p95_ms, p95_basis, slowest_tile, slowest_tile_ms, slowest_report, report_load_ms, report_tiles,
       report_load_basis, build_ms_per_day, warehouse_bytes_per_day, warehouse_ms_per_day, stored_bytes,
       meets, why_not, measured_p95_ms,
-      measured_report_load_ms, measured_meets, measured_run_id, simulation_id, simulated_at, demo
+      measured_report_load_ms, measured_meets, measured_run_id, simulation_id, simulated_at
     order_by: meets, `domain`
     limit: 2000
   }}

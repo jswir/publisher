@@ -1503,8 +1503,7 @@ function domainsPage() {
         },
         draw: ([rows], body) => {
           if (!rows.length) return put(body, state('No simulation has scored this package’s domains yet.'))
-          const demo = rows.find((r) => r.demo)
-          put(body, demo ? missing(`Demo data: made up by eval.py demo-data. Its times come from real measurements; its packages, domains and some prices do not.`) : null,
+          put(body,
             h('p', { text: `From the simulation of ${when(rows[0].simulated_at)} (${rows[0].simulation_id}).` }),
             plainTable(rows, [{ label: 'Domain', cell: (r) => r.domain }, { label: 'Meets?', cell: meetsWords }, { label: 'Freshness: target, then delivered', cell: freshWords },
               { label: 'Slowest 5% of runs', cell: tailWords }, { label: 'Slowest report', cell: reportWords }, { label: 'Cost a day (the whole option)', cell: costWords },

@@ -1406,8 +1406,8 @@ class LatencyTest(Base):
         got = {r["option"]: r for r in self.rows("opt_domain_result__")}
         c, b = got["cheapest"], got["baseline"]
         self.assertEqual((c["domain"], c["recorded_from"], c["p95_ms"], c["report_load_ms"], c["meets"],
-                          c["chosen"], c["simulation_id"], c["demo"]),
-                         ("orders", "forecast", "62.0", "250.0", "true", "true", "sim-d", ""))
+                          c["chosen"], c["simulation_id"]),
+                         ("orders", "forecast", "62.0", "250.0", "true", "true", "sim-d"))
         self.assertEqual((b["meets"], b["why_not"], b["report_load_ms"]), ("false", "domain orders: slow", ""))
 
     def test_served_from_is_a_set_and_never_writes_the_retired_name(self):

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """What a person sets per analytical domain, and whether an option meets it.
-Stdlib only; read by simulate.py and the demo data generator.
+Stdlib only; read by simulate.py.
 
 A domain is a published entry point: a source a package's `index.malloy`
 exposes (docs/discovery-and-access.md). A replayed query belongs to the
@@ -214,8 +214,8 @@ def check(rows: list[dict[str, Any]], preds: list[dict[str, Any]], builds: list[
 
 
 def _p95(pairs: list[tuple[float, int]]) -> float | None:
-    """The weighted p95 (rules.weighted_percentile's rule, kept here so the
-    demo generator needs no other module)."""
+    """The weighted p95 (rules.weighted_percentile's rule, kept here so
+    this module needs no other)."""
     xs = sorted(pairs)
     total = sum(c for _, c in xs)
     if not total:

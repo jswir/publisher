@@ -31,7 +31,6 @@
   python3 eval.py build-set --set <set-dir> --label prod-01   # production questions and queries into the set
   python3 eval.py predict  --set <set-dir> --quality-run fix-01 --commit <sha>   # what a change should do in production
   python3 eval.py outcomes --set <set-dir>         # what it did, once published and due
-  python3 eval.py demo-data --days 30 --targets 3 --seed 1 --out d/   # fake history for building the app (no --set)
 
 Each verb runs one script's `main` with the arguments given, after `--set`
 has picked up the set's eval.toml (skills/eval-answer/scripts/config.py). Any
@@ -59,7 +58,7 @@ import config  # noqa: E402
 VERBS = ("check", "serve", "publish", "experiment", "verify", "run", "replay",
          "query-replay", "accept", "diagnose", "improve", "package", "history", "push", "pull",
          "routine", "runs", "versions", "export", "import-run", "simulate", "ingest", "local-history", "hosted-history", "judge-sample", "build-set", "predict", "outcomes",
-         "history-export", "demo-data")
+         "history-export")
 
 
 def flag_value(args: list[str], flag: str) -> str | None:
@@ -210,10 +209,6 @@ def dispatch(argv: list[str]) -> int:
             print("usage: eval.py serve model|truth --set <set-dir> [serve.py flags]")
             return 2
         rest = ["--role", rest[0], *rest[1:]]
-    if verb == "demo-data":
-        # Made-up history: it reads no set.
-        import demo_data
-        return demo_data.main(rest)
     if flag_value(rest, "--set") is None and not asks_help:
         print(f"eval.py {verb}: --set <set-dir> is required")
         return 2

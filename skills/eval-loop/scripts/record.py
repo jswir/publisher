@@ -336,9 +336,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("base_version", "varchar", V), ("request", "varchar", V), ("agents_version", "varchar", V),
         # The commit of the skills this run's scripts and agents read, and
         # whether the skills differed from it: what reproduces the run.
-        ("harness_commit", "varchar", V), ("harness_dirty", "boolean", V),
-        # A demo row (eval.py demo-data): which scenario wrote it; empty on a real one.
-        ("demo", "varchar", V)]),
+        ("harness_commit", "varchar", V), ("harness_dirty", "boolean", V)]),
     "step": (("workflow_run_id", "seq", "event"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("seq", "integer", V),
         ("task", "varchar", tuple(TASK_KIND)), ("kind", "varchar", KINDS),
@@ -351,9 +349,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("command", "boolean", V),
         # What the step did, in plain words R writes ("Baseline, run a of
         # check 1"). Never a command line or its output.
-        ("label", "varchar", V),
-        # A demo row (eval.py demo-data): which scenario wrote it; empty on a real one.
-        ("demo", "varchar", V)]),
+        ("label", "varchar", V)]),
     "measurement": (("run_id",), [
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("seq", "integer", V), ("kind", "varchar", ("quality", "latency")),
@@ -385,9 +381,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # Where it ran: the Publisher's host and environment, and whether the
         # version it measured was published (a local package served from its
         # folder is not). Empty on a row written before these were recorded.
-        ("host", "varchar", V), ("environment", "varchar", V), ("published", "boolean", V),
-        # A demo row (eval.py demo-data): which scenario wrote it; empty on a real one.
-        ("demo", "varchar", V)]),
+        ("host", "varchar", V), ("environment", "varchar", V), ("published", "boolean", V)]),
     "answer": (("run_id", "qid", "attempt"), [
         ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
         ("qid", "varchar", V), ("attempt", "integer", V),
@@ -436,9 +430,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("scorer", "varchar", ("llm", "code", "person", "")), ("judge_votes", "varchar", V),
         ("judge_agree", "boolean", V),
         # The content of the question it answered (case.content_sha).
-        ("case_sha", "varchar", V),
-        # A demo row (eval.py demo-data): which scenario wrote it; empty on a real one.
-        ("demo", "varchar", V)]),
+        ("case_sha", "varchar", V)]),
     # A person's correction of one answer's verdict (`R override`). The
     # judge's answer row stays as it was; the history reads this outcome
     # over it, with `scorer` read as `person`.
@@ -467,9 +459,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # when live or unknown), where it ran (rules.ran_on), and the case's
         # tags, comma-joined: a cache hit rate is set per tag.
         ("table_id", "varchar", V), ("engine", "varchar", (rules.WAREHOUSE, rules.LAKE, "")),
-        ("tags", "varchar", V),
-        # A demo row (eval.py demo-data): which scenario wrote it; empty on a real one.
-        ("demo", "varchar", V)]),
+        ("tags", "varchar", V)]),
     # `issue_id` is the diagnosis's own id, new each run. `issue_key` names
     # the same gap from run to run: a hash of its target, code and component.
     "issue": (("run_id", "issue_id", "qid"), [
@@ -591,9 +581,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # one refresh of its tables reads, and a day of the workload with it
         # (its runs and its builds), in bytes read and in time.
         ("build_bytes", "double", V), ("warehouse_bytes_per_day", "double", V),
-        ("warehouse_ms_per_day", "double", V),
-        # A demo row (eval.py demo-data): which scenario wrote it; empty on a real one.
-        ("demo", "varchar", V)]),
+        ("warehouse_ms_per_day", "double", V)]),
     # One simulated option's forecast for one workload row: its time before
     # and with the option, whether a table of the option answers it
     # (`covered`), which one (`stored_table`), and why not when none does.
@@ -604,9 +592,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("before_ms", "double", V), ("predicted_ms", "double", V),
         ("covered", "boolean", V), ("stored_table", "varchar", V), ("why_not", "varchar", V),
         # The bytes the warehouse reads for it with the option (0 when a table answers).
-        ("bytes", "double", V),
-        # A demo row (eval.py demo-data): which scenario wrote it; empty on a real one.
-        ("demo", "varchar", V)]),
+        ("bytes", "double", V)]),
     # One option's result for one analytical domain (simulate.py's
     # domains.csv, domains.py): the domain's targets, what the option
     # delivers against them, and whether it meets them. `recorded_from`
@@ -627,7 +613,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("report_load_basis", "varchar", ("estimate", "")),
         ("option_usd_per_day", "double", V), ("price_basis", "varchar", (*costmodel.PRICE_BASES, "")),
         ("meets", "boolean", V), ("why_not", "varchar", V), ("closest", "boolean", V),
-        ("chosen", "boolean", V), ("demo", "varchar", V)]),
+        ("chosen", "boolean", V)]),
     # One table built: by a package when a replay read it (`replay`, from
     # the newest materialization's manifest), by the host (`production`), or
     # in a simulated option (`forecast`). Keyed by build, never by source:
@@ -644,9 +630,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("build_ms", "double", V), ("rows", "bigint", V), ("scanned_bytes", "bigint", V),
         ("stored_bytes", "bigint", V), ("status", "varchar", BUILD_STATUSES), ("error", "varchar", V),
         ("refresh", "varchar", V), ("serving_state", "varchar", (*SERVING_STATES, "")),
-        ("data_as_of", "varchar", V),
-        # A demo row (eval.py demo-data): which scenario wrote it; empty on a real one.
-        ("demo", "varchar", V)]),
+        ("data_as_of", "varchar", V)]),
     # How large a source, or one of its tables, was each time it was
     # measured: a replay's count() per source, `simulate --count-rows`, or
     # the set's `[performance] source_bytes`. `grain` is `all` for every
@@ -655,18 +639,14 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("run_id", "varchar", V),
         ("simulation_id", "varchar", V), ("source", "varchar", V), ("kind", "varchar", V),
         ("grain", "varchar", V), ("measured_at", "timestamp", V), ("rows", "bigint", V),
-        ("bytes", "bigint", V), ("method", "varchar", SIZE_METHODS), ("error", "varchar", V),
-        # A demo row (eval.py demo-data): which scenario wrote it; empty on a real one.
-        ("demo", "varchar", V)]),
+        ("bytes", "bigint", V), ("method", "varchar", SIZE_METHODS), ("error", "varchar", V)]),
     # The set's `[performance]` price card as a workflow run priced its
     # options with it (`R options`): costmodel.PRICE_CARD's columns. Readers
     # take each target's newest card; the history package's cost.malloy
     # prices from it.
     "price_card": (("workflow_run_id",), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("at", "timestamp", V),
-        *costmodel.PRICE_CARD,
-        # A demo row (eval.py demo-data): which scenario wrote it; empty on a real one.
-        ("demo", "varchar", V)]),
+        *costmodel.PRICE_CARD]),
     # A version of the set a quality run measured, by its hash
     # (measurement.set_sha): written the first time a workflow run measures
     # it, with a `set_member` row per question and the `case` and `golden`
@@ -735,9 +715,7 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("environment", "varchar", V), ("target", "varchar", V), ("revision", "integer", V),
         ("workflow_run_id", "varchar", V), ("at", "timestamp", V),
         ("quality", "boolean", V), ("latency", "boolean", V), ("removed", "boolean", V),
-        ("changed_by", "varchar", V),
-        # A demo row (eval.py demo-data): which scenario wrote it; empty on a real one.
-        ("demo", "varchar", V)]),
+        ("changed_by", "varchar", V)]),
 }
 
 # The package that holds every target's history in an environment (the history
@@ -879,8 +857,7 @@ FLUSHED = ".flushed"     # every batch CSV R flush has printed
 
 
 # A strict write refuses a row whose columns differ from the table's: a
-# column it lacks, or one the table does not have. The demo data generator
-# always writes strictly. Without it a missing column is null and an unknown
+# column it lacks, or one the table does not have. Without it a missing column is null and an unknown
 # one is dropped without a word, so a misspelt column name loses its value:
 # R_REFUSE_UNKNOWN_COLUMNS=1 refuses an unknown column in every write
 # (record_test sets it), while a writer may still leave a column out.

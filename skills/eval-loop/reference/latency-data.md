@@ -1,9 +1,8 @@
 # Latency data: what each number is, and where it is stored
 
 Every number the cost model and the history app use, with its unit, the step
-that writes it, and what a missing value means. `scripts/costmodel.py`, the
-history model (`scripts/history_model.py`) and the demo data generator cite
-this page.
+that writes it, and what a missing value means. `scripts/costmodel.py` and the
+history model (`scripts/history_model.py`) cite this page.
 
 ## One definition
 
@@ -13,10 +12,9 @@ host, and the history model reads them. Nothing else declares a column of
 them.
 
 `record.write(..., strict=True)` refuses a row whose columns differ from its
-table's, in either direction; the demo data generator writes that way. Any
-other write leaves a missing column null and drops an unknown one, unless
-`R_REFUSE_UNKNOWN_COLUMNS=1` is set, as the tests set it: then an unknown
-column, such as a misspelt name, is refused.
+table's, in either direction. Any other write leaves a missing column null and
+drops an unknown one, unless `R_REFUSE_UNKNOWN_COLUMNS=1` is set, as the tests
+set it: then an unknown column, such as a misspelt name, is refused.
 
 One exception remains. The local optimization package
 (`scripts/optimization_package.py`) still declares its own tables: the
@@ -25,15 +23,6 @@ views `build_history.py` rebuilds from run folders (`timings`, `options`,
 `option_queries` and others). Those views repeat facts this page defines.
 Only its `price_card` columns come from `SCHEMA`. Folding the rest in is open
 work.
-
-## Demo rows
-
-Every table the demo data generator writes (`eval.py demo-data`) has a `demo`
-column naming the scenario that wrote the row: `target`, `workflow`, `step`,
-`measurement`, `answer`, `timing`, `option`, `option_query`, `build`,
-`source_size`, `price_card` and `domain_result`. It is empty on a real row.
-`scenario` is not used for this: it already names a forecast in the
-optimization package's tables.
 
 ## Null is unknown, never zero
 
