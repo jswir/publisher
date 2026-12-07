@@ -9,8 +9,8 @@ writes. Stdlib only.
 
 With --package (the history package, `optimization`, one per environment),
 the model goes to <copy>/history.malloy, the template page to <copy>/public/,
-the cost views to cost.malloy, the list prices they read to prices.malloy
-(once: a person may edit a price), truth/ gets its note, and the copy's
+list prices and the dollar views over them to cost.malloy (once: a person
+may edit a price), truth/ gets its note, and the copy's
 publisher.json gets the next patch version (a published version never
 changes, so every rebuild is a new one). Leave --target out there: the one
 model reads every target, and the app shows one at a time. The app is one
@@ -2306,20 +2306,30 @@ def dropped_tables(old_model: str, batches: dict[str, list[str]]) -> list[str]:
     return sorted(set(READ_TABLE.findall(old_model)) - new)
 
 
+TRUTH_NOTE = """# Truth models
+
+One folder per quality target, `truth/<target>/`, holding that target's frozen
+truth model: the copy every answer key is derived on, never the package being
+optimized. A latency target has no folder. Folder names keep the model paths
+apart, so two targets may each declare a source of the same name.
+
+The answering agent never reads these files. The run's key audit flags any
+read of `truth/`.
+"""
+
+
 def place_files(copy: pathlib.Path, db: str) -> None:
-    """The history package's files beside the model and the app: the cost
-    views (cost.malloy, written every time), the list prices they read
-    (prices.malloy, written once with the model's connection; a person may
-    edit a price, and a rebuild keeps it), and truth/ with its note on where
-    each quality target's truth model goes."""
-    shutil.copyfile(PACKAGE_TEMPLATE / "cost.malloy", copy / "cost.malloy")
-    prices = copy / "prices.malloy"
-    if not prices.is_file():
-        prices.write_text((PACKAGE_TEMPLATE / "prices.malloy.tmpl").read_text().replace("{connection}", db))
+    """The history package's files beside the model and the app: cost.malloy
+    (public list prices and the dollar views over them, written once with the
+    model's connection; a person may edit a price, and a rebuild keeps it), and
+    truth/ with its note on where each quality target's truth model goes."""
+    cost = copy / "cost.malloy"
+    if not cost.is_file():
+        cost.write_text((PACKAGE_TEMPLATE / "cost.malloy.tmpl").read_text().replace("{connection}", db))
     (copy / "truth").mkdir(exist_ok=True)
     note = copy / "truth" / "README.md"
     if not note.is_file():
-        shutil.copyfile(PACKAGE_TEMPLATE / "truth" / "README.md", note)
+        note.write_text(TRUTH_NOTE)
 
 
 def place_app(copy: pathlib.Path, run: str | None, target: str | None = None) -> str:

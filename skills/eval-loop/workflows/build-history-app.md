@@ -64,9 +64,9 @@ run begins.
 
 1. **Get an editable copy of the history package** (a new package if there is
    none; your host's setup says how). A new one starts with `truth/` and its
-   note, `prices.malloy` (public list prices, written once: a person may
-   edit them) and `cost.malloy` (rough dollar estimates over them, which the
-   app never shows). If an earlier run left an editable copy
+   note, and `cost.malloy`: public list prices and rough dollar estimates
+   over them, which the app never shows. It is written once, so a person may
+   edit a price. If an earlier run left an editable copy
    that is not merged yet, use that one: this rebuild replaces its app.
 2. **List the stored tables** and write every name, one a line, to
    `<out>/tables.txt`: every schema, so the keyed tables appear as
