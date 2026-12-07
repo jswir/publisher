@@ -298,6 +298,8 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 "judgeSkills", "diagnoserManifest",
                 "improverManifest", "doubtedGoldens",
                 "packageSha", "servedRevision", "datasetSha",
+                # A latency replay's workload file, hashed: what it timed.
+                "workloadSha",
                 "staleEntityNames",
                 "retrievalMode", "retrievalCalls", "retrievalGate",
                 "reExecution", "coverageReport",

@@ -304,7 +304,9 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("role", "varchar", (*ROLES, "")), ("candidate_id", "varchar", V), ("check_n", "integer", V),
         ("side", "varchar", ("a", "b", "")), ("slice", "varchar", V),
         ("base_version", "varchar", V), ("draft", "boolean", V), ("content_hash", "varchar", V),
-        ("set_or_workload_id", "varchar", V), ("retrieval_mode", "varchar", V),
+        # What it measured: a quality run's set (set_version.set_sha,
+        # ledger.dataset_sha) or a latency replay's workload file, hashed.
+        ("set_sha", "varchar", V), ("workload_sha", "varchar", V), ("retrieval_mode", "varchar", V),
         ("started_at", "timestamp", V), ("status", "varchar", V),
         # Which questions it answered (SELECTIONS; empty on an old row: all),
         # and how they were chosen, as JSON: the selection asked for
@@ -358,13 +360,15 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # previous run. judge_agree: the votes agreed (null for one vote). A
         # split vote is the judge's noise, not the answer's.
         ("scorer", "varchar", ("llm", "code", "")), ("judge_votes", "varchar", V),
-        ("judge_agree", "boolean", V)]),
+        ("judge_agree", "boolean", V),
+        # The content of the question it answered (case.content_sha).
+        ("case_sha", "varchar", V)]),
     # One sample of a run's answers judged again (check_judge.py --from-run),
     # once per set version: how often a verdict the judge was sure of came out
     # differently, which says whether its confidence can be trusted.
     "judge_check": (("workflow_run_id", "run_id"), [
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("run_id", "varchar", V),
-        ("set_or_workload_id", "varchar", V), ("at", "timestamp", V), ("judge_model", "varchar", V),
+        ("set_sha", "varchar", V), ("at", "timestamp", V), ("judge_model", "varchar", V),
         ("repeat", "integer", V), ("sampled", "integer", V), ("sure", "integer", V),
         ("sure_changed", "integer", V), ("changed", "integer", V), ("unstable", "integer", V)]),
     "timing": (("run_id", "query_id"), [
@@ -473,6 +477,19 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("covered", "boolean", V), ("stored_table", "varchar", V), ("why_not", "varchar", V),
         # The bytes the warehouse reads for it with the option (0 when a table answers).
         ("bytes", "double", V)]),
+    # A version of the set a quality run measured, by its hash
+    # (measurement.set_sha): written the first time a workflow run measures
+    # it, with a `set_member` row per question and the `case` and `golden`
+    # rows storage lacked, so the stored set is the set the runs measured.
+    # When it was first measured is the earliest measurement of it.
+    "set_version": (("target", "set_sha"), [
+        ("target", "varchar", V), ("set_sha", "varchar", V), ("workflow_run_id", "varchar", V),
+        ("at", "timestamp", V), ("questions", "integer", V), ("dev", "integer", V),
+        ("holdout", "integer", V), ("test", "integer", V)]),
+    "set_member": (("target", "set_sha", "qid"), [
+        ("target", "varchar", V), ("set_sha", "varchar", V), ("qid", "varchar", V),
+        ("workflow_run_id", "varchar", V), ("split", "varchar", ("dev", "holdout", "test", "")),
+        ("state", "varchar", CASE_STATES), ("case_sha", "varchar", V), ("golden_sha", "varchar", V)]),
     # The eval set (set_store.py). Keyed on target and qid with a revision:
     # readers take the highest revision per key, and nothing is updated.
     "case": (("target", "qid"), [
@@ -1832,7 +1849,9 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         "check_n": check_n, "side": side, "slice": slice_ or "",
         "base_version": pv.get("id") or pv.get("baseVersion") or st.get("base_version"),
         "draft": role == "candidate", "content_hash": pv.get("contentHash") or meta.get("packageSha"),
-        "set_or_workload_id": meta.get("datasetSha"), "retrieval_mode": meta.get("retrievalMode"),
+        "set_sha": meta.get("datasetSha") if kind == "quality" else None,
+        "workload_sha": meta.get("workloadSha") if kind == "latency" else None,
+        "retrieval_mode": meta.get("retrievalMode"),
         "started_at": meta.get("started"), "status": meta.get("status"), "rerun": rerun,
         "selection": selection if kind == "quality" else "",
         "selection_params": json.dumps(params, sort_keys=True) if kind == "quality" and params else None,
@@ -1850,6 +1869,7 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         import set_store
         sc = {c["qid"]: c for c in set_store.read_jsonl(a.set_dir / "cases.jsonl")} \
             if (a.set_dir / "cases.jsonl").is_file() else {}
+        shas = measured_set(a, st, meta.get("datasetSha"))
         # Which key scored it: the run's own record, else the set it was run against
         # (a case with a golden and no revision is revision 1, as set_store stores it).
         def key_rev(r: dict):
@@ -1858,7 +1878,9 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         write(a.out, "answer", rid, [{
             **base_row(st), "run_id": rid, "qid": r["qid"], "attempt": r.get("sample") or 0,
             "split": r.get("split") or "", "verdict": r.get("verdict"), "passed": r.get("passed"),
-            "golden_revision": key_rev(r), "golden_sha": (sc.get(r["qid"]) or {}).get("goldenSha") or "",
+            "golden_revision": key_rev(r),
+            "golden_sha": (shas.get(r["qid"]) or {}).get("golden_sha") or (sc.get(r["qid"]) or {}).get("goldenSha") or "",
+            "case_sha": (shas.get(r["qid"]) or {}).get("case_sha") or (sc.get(r["qid"]) or {}).get("caseSha") or "",
             "doubted": r["qid"] in q["doubted"],
             "no_golden": r["qid"] in q["no_golden"],
             **q["detail"].get((r["qid"], r.get("sample")), {})} for r in rows])
@@ -1877,6 +1899,54 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         write(a.out, "candidate_run", f"{rid}_{role_code(link_role or role, cand)}", [{
             **base_row(st), "candidate_id": cid, "run_id": rid, "role": link_role or role}])
     return out
+
+
+def measured_set(a, st: State, sha: str | None) -> dict[str, dict]:
+    """qid -> the set_member row of the set a quality run measured. The
+    first time this workflow run sees a set hash it stores that version: a
+    `set_version` row, a `set_member` row per question, and the `case` and
+    `golden` rows storage does not hold yet. Nothing is stored when the set
+    on disk is not the one the run scored."""
+    import ledger
+    import set_store
+    if not sha:
+        return {}
+    if ledger.dataset_sha(a.set_dir) != sha:
+        print(f"# the set at {a.set_dir} is not the one this run scored; its version is not stored",
+              file=sys.stderr)
+        return {}
+    target, at = st["target"], now()
+    rows = set_store.rows_from_set(a.set_dir, target, st.wf, at, meta=False)
+    cases = {c["qid"]: c for c in set_store.read_jsonl(a.set_dir / "cases.jsonl")}
+    # A set pulled from storage names the stored rows' hashes; a set written
+    # here has its hashes computed as check_row will.
+    members: dict[str, dict] = {}
+    for r in rows["case"]:
+        c = cases.get(r["qid"]) or {}
+        members[r["qid"]] = {**base_row(st), "set_sha": sha, "qid": r["qid"], "split": r.get("split") or "",
+                             "state": r.get("state") or "selected",
+                             "case_sha": c.get("caseSha") or content_sha(r), "golden_sha": ""}
+    for g in rows["golden"]:
+        c = cases.get(g["qid"]) or {}
+        members[g["qid"]]["golden_sha"] = c.get("goldenSha") or content_sha(g)
+    seen = list(st.get("sets_seen") or [])
+    if sha in seen:
+        return members
+    seen.append(sha)
+    st["sets_seen"] = seen
+    st.save()
+    batch = f"{st.wf}_s{len(seen)}{resumed_tag(st)}"
+    splits = [m["split"] for m in members.values()]
+    write(a.out, "set_version", batch, [{
+        **base_row(st), "set_sha": sha, "at": at, "questions": len(members),
+        **{s: splits.count(s) for s in ("dev", "holdout", "test")}}])
+    write(a.out, "set_member", batch, list(members.values()))
+    # A row the set was pulled from (it names its hash) is in storage already.
+    for t, col, pulled in (("case", "case_sha", "caseSha"), ("golden", "golden_sha", "goldenSha")):
+        have = {(r.get("qid"), r.get("content_sha")) for r in stored_rows(a, t)}
+        write(a.out, t, batch, [r for r in rows[t] if not (cases.get(r["qid"]) or {}).get(pulled)
+                                and (r["qid"], members[r["qid"]][col]) not in have])
+    return members
 
 
 def side_complete(side: list[dict], slices: dict[str, str]) -> bool:
@@ -3230,7 +3300,7 @@ def cmd_judge_check(a) -> int:
     meta = json.loads((run / "run.json").read_text())
     sha = meta.get("datasetSha")
     done = [r for r in stored_rows(a, "judge_check")
-            if r.get("target") == st.get("target") and (r.get("set_or_workload_id") or "") == (sha or "")]
+            if r.get("target") == st.get("target") and (r.get("set_sha") or "") == (sha or "")]
     if done and not a.again:
         print(f"# set version {str(sha)[:12]} already has a judge check ({done[0].get('run_id')}); "
               f"--again to run another.", file=sys.stderr)
@@ -3242,7 +3312,7 @@ def cmd_judge_check(a) -> int:
         raise Refused(f"check_judge.py exited {rc} and wrote no report.", "read its output above, fix, run again")
     r = json.loads(report.read_text())
     write(a.out, "judge_check", label, [{
-        **base_row(st), "run_id": label, "set_or_workload_id": sha, "at": now(),
+        **base_row(st), "run_id": label, "set_sha": sha, "at": now(),
         "judge_model": r.get("judgeModel"), "repeat": r.get("repeat"), "sampled": r.get("sampled"),
         "sure": r.get("sure"), "sure_changed": r.get("sureChanged"), "changed": r.get("changed"),
         "unstable": r.get("unstable")}])

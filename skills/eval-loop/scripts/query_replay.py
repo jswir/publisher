@@ -1140,6 +1140,8 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         "setName": cfg.set_meta.get("name") or cfg.set_name,
         "datasetVersion": cfg.set_meta.get("datasetVersion"),
         "datasetSha": ledger.dataset_sha(a.set_dir),
+        "workloadSha": hashlib.sha256(pathlib.Path(a.queries).read_bytes()).hexdigest()
+        if a.queries and pathlib.Path(a.queries).is_file() else None,
         "environment": a.environment, "package": a.package, "modelPath": default_model,
         "asOf": getattr(a, "as_of", None), "publisher": a.publisher, "repeats": a.repeats, "cold": getattr(a, "cold", False) is True, "budgetMs": a.budget_ms,
         "latencyBand": a.band, "materialization": mat,

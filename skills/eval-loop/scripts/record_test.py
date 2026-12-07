@@ -64,6 +64,7 @@ class FakeEval:
         self.doubted: dict[str, list[str]] = {}
         self.attempt: dict = {}  # extra fields of every attempt event
         self.score: dict = {}    # extra fields of every score event
+        self.after_run = None    # called after a quality run is written
 
     def __call__(self, words, env_file, capture=False):
         self.calls.append(list(words))
@@ -80,8 +81,10 @@ class FakeEval:
             qids = QIDS[:5] if sl == "half-a" else QIDS[5:] if sl == "half-b" else self.qids
             if flag("--only"):
                 qids = flag("--only").split(",")
+            import ledger
             (d / "run.json").write_text(json.dumps({"status": "complete", "package": TARGET,
                                                     "packageVersion": {"id": "1.0.0"},
+                                                    "datasetSha": ledger.dataset_sha(pathlib.Path(flag("--set"))),
                                                     "answererModel": "sonnet", "judgeModel": "opus",
                                                     "maxTurns": 30, "answererCostUsd": 1.5,
                                                     "judgeCostUsd": 0.5,
@@ -94,6 +97,8 @@ class FakeEval:
                                         "rankedSummary": {"entityIds": ["measure:s:total"]}}) + "\n")
                     f.write(json.dumps({"kind": "score", "qid": q, "sample": 0, "verdict": vs.get(q),
                                         **self.score}) + "\n")
+            if self.after_run:
+                self.after_run()
             return 0, ""
         if words[:2] == ["EVAL", "query-replay"]:
             label = flag("--label")
@@ -2432,6 +2437,7 @@ class NamesTest(unittest.TestCase):
         names += [record.table_name("judge_check", lab) for lab in labels]
         names += [record.table_name("candidate_event", f"{cid}_{record.EVENT_CODE[e]}") for e in record.EVENTS]
         names += [record.table_name(t, f"{wf}_k99") for t in ("case", "golden", "case_ask", "review")]
+        names += [record.table_name(t, f"{wf}_s99_r0a1b") for t in ("set_version", "set_member", "case", "golden")]
         names += [record.table_name(t, f"{record.slug(TARGET)}_seed_0123abcd") for t in ("case", "golden", "set_meta")]
         for n in names:
             self.assertLessEqual(len(n), 63, n)
@@ -2613,26 +2619,69 @@ class ReasonWordsTest(unittest.TestCase):
         self.assertEqual([k for k, v in record.REASON_LABEL.items() if "," in v], [])
 
 
-class RunOnlyQuestionTest(unittest.TestCase):
-    def test_a_question_the_runs_answered_without_a_set_row_is_in_the_set(self):
-        import shutil as sh
-        if not sh.which("duckdb"):
+class SetVersionTest(Base):
+    """A quality run stores the version of the set it measured, once per
+    workflow run: what it held, and the case rows storage lacked."""
+
+    def setUp(self):
+        super().setUp()
+        (self.set / "cases.jsonl").write_text("".join(json.dumps({"qid": q, "question": f"what is {q}?",
+                                                                  "split": "dev" if q != "q9" else "test"}) + "\n"
+                                                      for q in QIDS))
+
+    def test_the_measured_set_is_stored_once_with_its_text(self):
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        self.R("measure")
+        (v,) = self.rows("opt_set_version__")
+        self.assertEqual((v["questions"], v["dev"], v["test"]), (str(len(QIDS)), str(len(QIDS) - 1), "1"))
+        members = {r["qid"]: r for r in self.rows("opt_set_member__")}
+        self.assertEqual(set(members), set(QIDS))
+        cases = {r["qid"]: r for r in self.rows("opt_case__")}
+        self.assertEqual(cases["q1"]["question"], "what is q1?")
+        self.assertEqual(members["q1"]["case_sha"], cases["q1"]["content_sha"])
+        ms = self.rows("opt_measurement__")
+        self.assertEqual({m["set_sha"] for m in ms}, {v["set_sha"]})
+        self.assertEqual({m["workload_sha"] for m in ms}, {""})
+        answers = [a for a in self.rows("opt_answer__") if a["qid"] == "q1"]
+        self.assertEqual({a["case_sha"] for a in answers}, {cases["q1"]["content_sha"]})
+
+    def test_a_set_already_stored_is_not_stored_again(self):
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        before = len(self.rows("opt_case__"))
+        self.R("end")
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        # a second workflow run writes the version again (it is keyed), never the cases
+        self.assertEqual(len(self.rows("opt_case__")), before)
+        self.assertEqual(len(self.rows("opt_set_version__")), 2)
+
+    def test_a_set_changed_since_the_run_stores_no_version(self):
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.fake.after_run = lambda: (self.set / "cases.jsonl").write_text("")
+        self.R("measure")
+        self.assertEqual(self.rows("opt_set_version__"), [])
+        self.assertIn("not the one this run scored", self.err)
+
+    def test_the_question_view_reads_the_stored_set(self):
+        if not shutil.which("duckdb"):
             self.skipTest("no DuckDB CLI")
-        d = pathlib.Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, d)
-        with contextlib.redirect_stdout(io.StringIO()):
-            record.write(d, "case", "s", [{"target": "t", "qid": "q1", "question": "one?", "split": "dev",
-                                           "state": "selected"}])
-            record.write(d, "answer", "r1", [{"run_id": "r1", "workflow_run_id": "w", "target": "t", "qid": q,
-                                              "attempt": 0, "split": "dev", "passed": True} for q in ("q1", "q2")])
-        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(d.glob(f"{record.PREFIX}{t}__*.csv"))]
+        self.R("begin", "--task", "measure-quality", "--target", TARGET)
+        self.R("measure")
+        parts = {t: [f"read_csv('{f}', all_varchar = true)" for f in sorted(self.out.glob(f"{record.PREFIX}{t}__*.csv"))]
                  for t in record.SCHEMA}
-        body = history_model.sources(parts, "t")["question_status"]
+        body = history_model.sources(parts, TARGET)["question_status"]
         r = subprocess.run(["duckdb", "-list", "-noheader", "-c",
-                            f"select qid, split, state, key_status, answers_scored from ({body}) order by qid"],
+                            f"select qid, split, key_status, answers_scored from ({body}) where qid = 'q9'"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.splitlines(), ["q1|dev|selected|no_key|1", "q2|dev|selected|from_runs|1"])
+        self.assertEqual(r.stdout.splitlines(), ["q9|test|no_key|1"])
+        body = history_model.sources(parts, TARGET)["set_versions"]
+        r = subprocess.run(["duckdb", "-list", "-noheader", "-c", f"select questions, measurements from ({body})"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines(), [f"{len(QIDS)}|1"])
 
 
 class HistoryModelTest(unittest.TestCase):

@@ -47,6 +47,10 @@ Two things about a target can be optimized:
 - **stored table**: a table `R` writes in storage. Its name is
   `opt_<table>__<batch>` (one batch) or `opt.<table>` (the keyed table
   every batch is merged into by key). Only `<target>-opt`'s model may name one.
+- **set version**: the set as one run measured it, named by a hash of
+  `cases.jsonl` and `set.json` (`set_sha`). `R` stores each version a run
+  measured, with every question in it, so two runs measured the same set when
+  their `set_sha` match, and a score that moved with the set is not a model change.
 - **workload**: the target's queries for a latency measurement, one per line
   with how often it ran (`workload.jsonl`).
 - **question**: one thing a person might ask the model. Storage calls it a

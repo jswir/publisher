@@ -601,22 +601,15 @@ QUESTION_STATUS = """select q.*, {key_label} as key_status_label from (
       case when g.status in ('needs_review', 'repaired') and r.decision = 'accept' then 'verified'
            when g.status in ('needs_review', 'repaired') and r.decision = 'reject' then 'invalid'
            else g.status end as golden_status,
-      case when g.qid is null and not c.in_set then 'from_runs'
-           when g.qid is null then 'no_key'
+      case when g.qid is null then 'no_key'
            when g.status in ('needs_review', 'repaired') and r.decision = 'accept' then 'verified'
            when g.status in ('needs_review', 'repaired') and r.decision = 'reject' then 'invalid'
            else coalesce(nullif(g.status, ''), 'no_key') end as key_status,
       coalesce(a.answers_right, 0) as answers_right, coalesce(a.answers_scored, 0) as answers_scored,
       coalesce(k.asks, 0) as asks, k.users, k.first_seen, k.last_seen
-    -- a question the runs answered that the set has no row for (its set was
-    -- not stored here): known by its id and split from its answers
-    from (select *, true as in_set from ({case})
-          union all by name
-          select a.target, a.qid, arg_max(a.split, a.run_id) as split, 'selected' as state, false as in_set
-          from ({answer}) a
-          where not exists (select 1 from ({case}) c2 where c2.target = a.target and c2.qid = a.qid)
-            and nullif(a.qid, '') is not null
-          group by a.target, a.qid) c
+    -- every question a run measured has a case row: R stores the set
+    -- version a run measured (record.measured_set)
+    from ({case}) c
     left join ({golden}) g on g.target = c.target and g.qid = c.qid
     left join ({review}) r on r.target = g.target and r.qid = g.qid and r.revision = g.revision
       and (nullif(r.golden_sha, '') is null or nullif(g.content_sha, '') is null or r.golden_sha = g.content_sha)
@@ -628,8 +621,7 @@ QUESTION_STATUS = """select q.*, {key_label} as key_status_label from (
                from ({case_ask}) group by qid) k on k.qid = c.qid) q"""
 KEY_STATUS_LABEL = {"verified": "Verified", "needs_review": "Needs review", "provisional": "Provisional",
                     "repaired": "Repaired by an agent, scored, not reviewed yet",
-                    "invalid": "Rejected in review", "no_key": "No key",
-                    "from_runs": "Known from the runs only: its set row was not stored"}
+                    "invalid": "Rejected in review", "no_key": "No key"}
 
 # Every revision of every golden, with the review of it and the key itself:
 # its value, both derivation queries and what each returned. The app shows
@@ -644,6 +636,16 @@ KEY_HISTORY = """select g.target, g.qid, g.revision, g.target || '|' || g.qid ||
     from ({golden_all}) g
     left join ({review}) r on r.target = g.target and r.qid = g.qid and r.revision = g.revision
       and (nullif(r.golden_sha, '') is null or nullif(g.content_sha, '') is null or r.golden_sha = g.content_sha)"""
+
+# One row per version of the set a quality run measured: its counts, and
+# when it was first and last measured. A check's two sides and a candidate's
+# runs measured the same set when their measurements share a set_sha.
+SET_VERSIONS = """select v.*, m.first_measured, m.last_measured, coalesce(m.measurements, 0) as measurements
+    from ({set_version}) v
+    left join (select target, set_sha, min(started_at) as first_measured, max(started_at) as last_measured,
+                      count(*) as measurements
+               from ({measurement}) where nullif(set_sha, '') is not null group by target, set_sha) m
+      using (target, set_sha)"""
 
 # One row per answer, with what a page of it shows: the question's text, the
 # measurement it belongs to, and the class of its flip when the two runs of
@@ -1108,6 +1110,27 @@ source: questions is {db}.sql(\"\"\"{question_status}\"\"\") extend {{
   }}
 }}
 
+// Each version of the set a quality run measured, and its questions: a
+// measurement's set_sha names the version it measured, so "did the score move
+// or did the set move" is a join. Hashes and counts, never a key.
+source: set_versions is {db}.sql(\"\"\"{set_versions}\"\"\") extend {{
+  primary_key: set_sha
+  view: by_version is {{
+    select: set_sha, questions, dev, holdout, test, first_measured, last_measured, measurements
+    order_by: first_measured desc
+    limit: 200
+  }}
+}}
+
+source: set_members is {db}.sql(\"\"\"{set_member}\"\"\") extend {{
+  primary_key: `key`
+  view: by_question is {{
+    select: set_sha, qid, split, state, case_sha, golden_sha
+    order_by: qid
+    limit: 5000
+  }}
+}}
+
 // Every revision of every key, the review of it, and the key itself: its
 // value, the canonical and verify queries, and what each returned. For the
 // person who reads the app. An agent that edits the model never queries it.
@@ -1321,7 +1344,7 @@ source: judge_checks is {db}.sql(\"\"\"{judge_check}\"\"\") extend {{
     sure_total is sum(sure)
     sure_changed_total is sum(sure_changed)
   view: by_set_version is {{
-    select: workflow_run_id, run_id, set_or_workload_id, `at`, judge_model, `repeat`, sampled, sure,
+    select: workflow_run_id, run_id, set_sha, `at`, judge_model, `repeat`, sampled, sure,
       sure_changed, changed, unstable
     order_by: `at` desc
     limit: 200
@@ -1855,6 +1878,7 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("question_status", QUESTION_STATUS, "case golden review answer case_ask",
          key_label=label("q.key_status", KEY_STATUS_LABEL))
     part("key_history", KEY_HISTORY, "golden_all review")
+    part("set_versions", SET_VERSIONS, "set_version measurement")
     part("measurement_labelled", MEASUREMENT_LABELLED, "measurement candidate candidate_run workflow",
          kind_label=label("'measure_' || m.kind", KIND_LABEL), version_words=VERSION_WORDS,
          test_package=TEST_PACKAGE_WORDS,

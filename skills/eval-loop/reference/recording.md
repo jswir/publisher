@@ -46,6 +46,13 @@ Storage holds two kinds of rows:
   asked in a log sample (`case_ask`), and the set's description (`set_meta`).
   A row is never changed: a change is a new row with a higher revision, and
   readers take the highest revision per question.
+- **The set each run measured.** The first time a workflow run measures a
+  version of the set, `R` stores it: a `set_version` row (its hash, the
+  measurement's `set_sha`, and its questions by split), a `set_member` row
+  per question (`case_sha`, `golden_sha`, split, state), and any `case` or
+  `golden` row storage lacked. Each answer names the question it answered
+  (`case_sha`) and the key it was scored against (`golden_sha`). A latency
+  replay names its workload file's hash (`workload_sha`) instead.
 - **What each run did:** ids, verdicts, timings, classes, numbers and
   versions, and the text below, which a person needs to see why an answer
   got its verdict or why a pull request holds what it does. `record.py`'s
