@@ -4,17 +4,19 @@
 //
 // Who opens it: the modeler who asked for an optimize run, when it ends and when they review its pull request.
 // What it answers: what ran, what improved, what the questions and answers are, what the latency is, and why a pull
-// request holds what it does or a run failed. Quality on the test split leads, beside the latest latency total.
+// request holds what it does or a run failed. Whether search found what each answer needed leads: if retrieval returns
+// the right data, most of the work is done. Then quality on the test split, beside the latest latency total.
 //
 // Pages, by address (every one a hash route in index.html, so a link stays inside the frame a console puts it in).
 // There is one .html file: a console lists each one under public/ as a data app of its own. When index.html's
 // <html data-run> names a workflow run, the Overview leads with a link to that run's page.
-//   #/                    Overview: the two numbers and their trends, work in the last 30 days, what changed,
+//   #/                    Overview: what search found for the answers (and its trend beside the pass rate's),
+//                         the two numbers and their trends, work in the last 30 days, what changed,
 //                         what needs a person, recent runs
 //   #/use                 what people use: what they ask, the queries they run by source, and the sources,
 //                         dimensions, measures and views the set's questions need -> question, query
 //   #/runs                every workflow run                 -> #/run/<id>
-//   #/run/<id>            one run: its story, timeline, checks, candidates, measurements, flips
+//   #/run/<id>            one run: what search found, its story, timeline, checks, candidates, measurements, flips
 //                                                             -> measurement, candidate, question
 //   #/measurement/<id>    one eval run or replay: rates per split, every answer or query, issues
 //                                                             -> answer, query, question
@@ -40,7 +42,7 @@
 import { dataApp, block as kitBlock, dataTable, pageHead, blocks, h as kitH, query as kitQuery, S, C, store } from './kit/kit.js'
 import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, pValue, surePct, sureLine, changeLine, stabilityLine, errorText, sourceWords,
   queryLine, histogram, parse, notScored, delta, isTrue, selectionText, recentLine, rangesOverlap, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy,
-  groupTries, tryWords, wasCut, withoutMoney } from './words.js'
+  groupTries, tryWords, wasCut, withoutMoney, searchHead, searchRest, SEARCH_GROUPS, SEARCH_WORDS } from './words.js'
 
 const MODEL = 'history.malloy'
 // The target this page shows: ?target=<package> in the address, kept as links move between pages (they change only
@@ -57,6 +59,7 @@ const Q = {
   targets: 'run: targets -> picker',
   names: all('names', 'every'),
   quality: all('quality_points', 'trend'),
+  search: all('retrieval_points', 'trend'),
   stability: all('question_stability', 'totals'),
   recent: all('recently_asked', 'by_check'),
   windows: all('log_samples', 'by_window'),
@@ -80,6 +83,7 @@ const Q = {
   run: (id) => [one('workflows', 'run_row', 'workflow_run_id', id), one('measurements', 'in_run', 'workflow_run_id', id), one('checks', 'in_run', 'workflow_run_id', id), one('check_splits', 'in_run', 'workflow_run_id', id),
     one('log_samples', 'in_run', 'workflow_run_id', id), one('flips', 'in_run', 'workflow_run_id', id)],
   timeline: (id) => one('timeline', 'by_time', 'workflow_run_id', id),
+  runSearch: (id) => one('retrieval_points', 'in_run', 'workflow_run_id', id),
   measurement: (id) => one('measurements', 'one', 'run_id', id),
   splits: (id) => one('measurement_splits', 'by_split', 'run_id', id),
   answers: (id) => one('answers', 'by_question', 'run_id', id),
@@ -340,9 +344,31 @@ function qualityWords(H) {
   if (H.from === 'few') return [b('Too few questions for a rate'), `: ${of(p.passed, p.scored)} answers right over both tries of the latest valid check, on ${plural(H.n, 'question')}.`]
   return 'Quality: no valid check yet.'
 }
+// ---- What search found ----
+// Each scored answer is in one of four groups (score_retrieval.SPLIT, history_model.py RETRIEVAL_POINTS): whether
+// search returned every model entity its key names, and whether it was right. It leads the Overview and a run's page.
+const ANSWERS = 'Every answer'
+const NEEDED = 'Dimensions, measures and views the questions need'
+const SEARCH_KICKER = 'Did search find what the answers needed'
+const SEARCH_WHAT = 'For each scored answer: did search (get_context) return to the answerer every model entity its key names, and was the answer right? If search returns the right data, most of the work is done. The groups have different owners. Search missed something and the answer was wrong: a gap in the model’s docs that the model owner can fix. Search found everything and the answer was wrong: the answerer built or read the answer wrong, the last part of the work. Right although search missed something: luck, or a key that names more than the answer needs. A key that names no entity cannot be checked; it is counted apart, never as found. Recall is the share of the needed entities search returned. The pass rate is over the same answers.'
+/** One try's split: the four groups with what each means, a way into the two that need work, then the pass rate. */
+function searchFigure(p) {
+  const into = { found_wrong: () => h('a', { href: store.linkTo('measurement', p.run_id), text: p.parts > 1 ? 'Open these answers (its first part)' : 'Open these answers', onclick: () => picked.set(ANSWERS, 'found_wrong') }),
+    missed_wrong: () => h('a', { href: store.linkTo('use'), text: 'What search missed most', onclick: () => picked.set(NEEDED, 'all') }) }
+  const rows = SEARCH_GROUPS.map((g) => ({ ...g, n: p[g.key] ?? 0 }))
+  return h('div', {},
+    plainTable(rows, [{ label: 'Answers', cell: (r) => r.label }, { label: 'How many', cell: (r) => String(r.n), num: true }, { label: 'What it means', cell: (r) => r.who },
+      { label: 'Look', optional: true, cell: (r) => (r.n && into[r.key] ? into[r.key]() : '') }]),
+    h('p', { class: 'lead2__say' }, searchRest(p) ? `${searchRest(p)} ` : '', p.scored ? [h('strong', { text: `Pass rate: ${of(p.passed, p.scored)} answers right (${pct(p.pass_rate)})` }), ', over the same scored answers.'] : 'No answer was scored.',
+      p.not_scored ? ` ${plural(p.not_scored, 'answer')} had no verdict, and are in neither number.` : ''))
+}
+/** A run's try the run page leads with: its last try of a model people use, else its last try. */
+const runSearchPoint = (rows) => arr(rows).filter((r) => isTrue(r.in_use)).at(-1) || arr(rows).at(-1)
+const searchFrom = (p) => h('p', { class: 'asked' }, 'From ', link('measurement', p.run_id, measurementName(p.run_id)), p.parts > 1 ? `, measured in ${p.parts} parts` : '', '.')
+
 /** Which target the app shows, and a choice of the others: every target with history or on the list. */
 function targetPicker() {
-  const el = h('p', { class: 'built' }, 'Target: ', b(TARGET || 'none yet'))
+  const el = h('p', { class: 'built' }, 'Target: ', h('strong', { text: TARGET || 'none yet' }))
   kitQuery(Q.targets).then((rows) => {
     const others = (rows || []).map((r) => r.target).filter((t) => t && t !== TARGET)
     if (!others.length) return
@@ -355,6 +381,18 @@ function targetPicker() {
 }
 function overview() {
   return [targetPicker(), builtAfter(), blocks(
+    block({
+      kicker: SEARCH_KICKER, span: 12, period: false, allowEmpty: true, reserve: 420, queries: () => [Q.search],
+      what: `${SEARCH_WHAT} The numbers are from the newest scored try of a model people use (never a candidate’s draft, a rerun, or focus questions). The trend has every such try, oldest first: search finding everything beside answers right, so an edit’s effect on each shows apart.`,
+      headline: ([rows]) => { const p = rows.at(-1); return p ? [b(searchHead(p))] : 'Nothing says yet whether search found what the answers needed: no quality measurement of a model people use has been scored.' },
+      draw: ([rows], body) => {
+        const p = rows.at(-1)
+        if (!p) return put(body, state('No quality measurement of a model people use has been recorded yet. A measure-quality run records one, with what search returned for each answer.'))
+        put(body, searchFrom(p), searchFigure(p), h('p', { class: 'kicker', text: 'Over time · search found everything, and answers right' }))
+        trendChart(body, rows.filter((r) => r.checked > 0), { label: (x) => when(x.started_at), value: (x) => x.found_share, name: 'Search found everything', also: { name: 'Answers right', value: (x) => x.pass_rate },
+          format: pct, page: (x) => ['measurement', x.run_id], what: 'scored try' })
+      },
+    }),
     block({
       kicker: 'What people use', span: 12, period: false, allowEmpty: true, reserve: 120, queries: () => [Q.trafficSources, Q.windows, Q.needTotals],
       what: USE_WHAT,
@@ -527,13 +565,14 @@ function usePage() {
         columns: [{ key: 'source_name', label: 'Source' }, { key: 'view', label: 'View' }, { key: 'times_run', label: 'Runs', align: 'right' }, { key: 'time', label: 'Typical time', align: 'right' }, { key: 'from', label: 'Answered from' }],
       }),
       tableBlock({
-        kicker: 'Dimensions, measures and views the questions need', queries: () => [Q.needEntities],
-        what: 'Each field or view a question’s key names, with how many questions need it and how often retrieval delivered it to the answerer.',
+        kicker: NEEDED, queries: () => [Q.needEntities],
+        what: 'Each field or view a question’s key names, with how many questions need it, how often retrieval delivered it to the answerer, and how many answers it was missing from: what search missed most comes first, over every measurement. A field search keeps missing is one whose docs do not say what people ask.',
         rows: ([rows]) => rows.map((r) => ({ ...r, name: r.field || r.source_name, delivered: r.delivered_share == null ? '' : pct(r.delivered_share) })),
         empty: 'No answered question has recorded what it needs.',
         filter: { label: 'Show', initial: 'all', none: (o) => `No ${o.label.toLowerCase()} is needed by a question.`,
           options: [{ key: 'all', label: 'All', test: () => true }, { key: 'dimension', label: 'Dimensions', test: (r) => r.kind === 'dimension' }, { key: 'measure', label: 'Measures', test: (r) => r.kind === 'measure' }, { key: 'view', label: 'Views', test: (r) => r.kind === 'view' }] },
-        columns: [{ key: 'kind_label', label: 'Kind' }, { key: 'source_name', label: 'Source' }, { key: 'name', label: 'Name' }, { key: 'questions', label: 'Questions', align: 'right' }, { key: 'delivered', label: 'Delivered', align: 'right' }],
+        columns: [{ key: 'kind_label', label: 'Kind' }, { key: 'source_name', label: 'Source' }, { key: 'name', label: 'Name' }, { key: 'questions', label: 'Questions', align: 'right' }, { key: 'delivered', label: 'Delivered', align: 'right' },
+          { key: 'times_missed', label: 'Answers missing it', align: 'right' }],
       }),
       tableBlock({
         kicker: 'What people ask', queries: () => [Q.mostAsked], open: { entity: 'question', key: 'qid' },
@@ -602,6 +641,22 @@ function runPage(s) {
   return [
     head({ crumbs: () => [['runs', null, 'Runs']], title: () => runName(id) }),
     blocks(
+      block({
+        kicker: SEARCH_KICKER, period: false, allowEmpty: true, reserve: 300, queries: () => [Q.runSearch(id)],
+        what: `${SEARCH_WHAT} The numbers are from this run’s last scored try of a model people use, else its last try (a candidate’s draft, say). Every try of the run is under the toggle.`,
+        headline: ([rows]) => { const p = runSearchPoint(rows); return p ? [b(searchHead(p))] : null },
+        draw: ([rows], body) => {
+          const p = runSearchPoint(rows)
+          if (!p) return hide(body)
+          put(body, searchFrom(p), searchFigure(p))
+          if (rows.length > 1) {
+            put(body, more(`Every try of this run (${rows.length})`, plainTable(rows, [{ label: 'Try', cell: (r) => measurementName(r.run_id) },
+              ...SEARCH_GROUPS.map((g) => ({ label: g.label, cell: (r) => String(r[g.key] ?? 0), num: true })),
+              { label: 'Not checkable', cell: (r) => String(r.not_checkable ?? 0), num: true }, { label: 'Recall', cell: (r) => (r.mean_recall == null ? '' : pct(r.mean_recall)), num: true },
+              { label: 'Pass rate', cell: (r) => (r.scored ? `${of(r.passed, r.scored)} (${pct(r.pass_rate)})` : 'Not scored') }], { open: (r) => ['measurement', r.run_id] })))
+          }
+        },
+      }),
       block({
         kicker: 'What this run did', period: false, allowEmpty: true, reserve: 220, queries: () => [...Q.run(id), Q.story],
         what: 'The run’s story, written from its rows: what it was asked (in one line, with the full text behind a toggle), what it measured, what it tried, and what became of each candidate, with the reason written from the keep rule’s evidence. What it took is in time, turns and tokens.',
@@ -918,12 +973,13 @@ function measurementPage(s) {
         },
       }),
       tableBlock({
-        kicker: 'Every answer', queries: () => [Q.answers(id)], hideEmpty: true, open: { entity: 'answer', key: 'key' },
-        what: 'Each question answered once in this measurement, with the judge’s verdict, how long the answerer took, its turns, and the tokens it read (cache included; empty for a run before optimize-agents 0.0.37, which did not store them). Flipped means the other try on the same model got a different verdict. Open a row for the answer itself and the key it was scored against.',
-        rows: ([rows]) => rows.map((a) => ({ ...a, tokens: a.input_tokens, result: a.no_golden ? '– Not scored: no usable key' : outcomeText(a.outcome), flip: a.flip_cause ? `Flipped: ${a.flip_cause_label || 'not classified'}` : '' })),
-        filter: { label: 'Show', initial: 'all', none: (o) => `No answer in this measurement is ${o.label.toLowerCase()}.`, options: [{ key: 'all', label: 'All', test: () => true }, { key: 'wrong', label: 'Wrong', test: (a) => a.outcome === 'wrong' }, { key: 'none', label: 'No verdict', test: (a) => a.outcome === 'no verdict' },
+        kicker: ANSWERS, queries: () => [Q.answers(id)], hideEmpty: true, open: { entity: 'answer', key: 'key' },
+        what: 'Each question answered once in this measurement, with the judge’s verdict, whether search found everything its key names, how long the answerer took, its turns, and the tokens it read (cache included; empty for a run before optimize-agents 0.0.37, which did not store them). Flipped means the other try on the same model got a different verdict. Open a row for the answer itself and the key it was scored against.',
+        rows: ([rows]) => rows.map((a) => ({ ...a, tokens: a.input_tokens, result: a.no_golden ? '– Not scored: no usable key' : outcomeText(a.outcome), flip: a.flip_cause ? `Flipped: ${a.flip_cause_label || 'not classified'}` : '', search: searchShort(a) })),
+        filter: { label: 'Show', initial: 'all', none: (o) => `No answer in this measurement is ${o.label.toLowerCase()}.`, options: [{ key: 'all', label: 'All', test: () => true }, { key: 'wrong', label: 'Wrong', test: (a) => a.outcome === 'wrong' },
+          { key: 'found_wrong', label: 'Wrong, search found everything', test: (a) => a.retrieval_group === 'found_wrong' }, { key: 'missed_wrong', label: 'Wrong, search missed something', test: (a) => a.retrieval_group === 'missed_wrong' }, { key: 'none', label: 'No verdict', test: (a) => a.outcome === 'no verdict' },
           { key: 'near', label: 'Near match', test: (a) => a.outcome === 'near match' }, { key: 'flipped', label: 'Flipped', test: (a) => Boolean(a.flip_cause) }, { key: 'right', label: 'Right', test: (a) => a.outcome === 'right' }] },
-        columns: [{ key: 'key', label: 'Question', format: answerName }, { key: 'split', label: 'Split' }, { key: 'result', label: 'Verdict' }, { key: 'flip', label: 'Flip' },
+        columns: [{ key: 'key', label: 'Question', format: answerName }, { key: 'split', label: 'Split' }, { key: 'result', label: 'Verdict' }, { key: 'search', label: 'Search' }, { key: 'flip', label: 'Flip' },
           { key: 'seconds', label: 'Took', format: (v) => dur(v) ?? '', align: 'right' }, { key: 'turns', label: 'Turns', format: (v) => v ?? '', align: 'right' }, { key: 'tokens', label: 'Tokens read', format: (v) => count(v) ?? '', align: 'right' }],
       }),
       queryTimes(id, { hideEmpty: true }),
@@ -936,6 +992,10 @@ function measurementPage(s) {
     ),
   ]
 }
+
+// Whether search found everything an answer's key names, in a word or two, with its recall when it missed.
+const searchShort = (a) => (a.retrieval_group === 'not_checkable' ? 'Not checkable' : a.retrieval_group === 'not_scored' || !a.retrieval_group ? ''
+  : a.retrieval_group.startsWith('found') ? 'Found everything' : `Missed something${a.recall == null ? '' : ` (${pct(a.recall)} found)`}`)
 
 // ---- A key, shown to the person ----
 const show = (v) => (v === null || v === undefined ? '(empty)' : typeof v === 'object' ? JSON.stringify(v) : String(v))
@@ -1006,7 +1066,7 @@ function answerPage(s) {
             old ? null : part('The answer', a.answer_text ? h('pre', { class: 'text text--prose', text: a.answer_text }) : missing('The answerer gave no answer: it was cut off or it errored.')),
             old ? null : part('The final query', a.final_query ? h('pre', { class: 'text', text: a.final_query }) : missing('The answerer ran no query that succeeded.')),
             part(`The key it was scored against${scoredOn && String(scoredOn.revision) !== String(a.golden_revision ?? scoredOn.revision) ? ' (its newest revision; the one scored is no longer stored)' : ''}`, scoredOn ? keyView(scoredOn) : missing('This question has no key, so the answer could not be scored.')),
-            old ? null : part('Entities retrieval delivered', req.length ? [h('p', { class: 'lead2__say', text: `${req.filter((e) => got.has(e)).length} of the ${req.length} entities the key depends on were returned to the answerer.` }),
+            old ? null : part('What search found', req.length ? [h('p', { class: 'lead2__say', text: `${SEARCH_WORDS[a.retrieval_group] || 'Not scored'}. ${req.filter((e) => got.has(e)).length} of the ${req.length} entities the key depends on were returned to the answerer.${String(a.retrieval_group).startsWith('found') && req.some((e) => !got.has(e)) ? ' The key names alternatives here, and one of each is enough.' : ''}` }),
               h('ul', { class: 'entities' }, req.map((e) => h('li', {}, tone(got.has(e) ? '✓ ' : '✗ ', got.has(e) ? 'good' : 'bad'), e, got.has(e) ? '' : tone('  not delivered', 'bad'))))] : missing('The key names no entity of the model it depends on, so retrieval was not scored for this question.')))
         },
       }),

@@ -104,7 +104,8 @@ run begins.
    the app runs whole), then each of these with
    `+ { where: target = '<target>' }`, as the app runs them:
    `names -> every` (what the app calls each run, measurement, question and
-   candidate, in one answer), `quality_points -> trend`, `question_stability -> totals`,
+   candidate, in one answer), `retrieval_points -> trend`, `quality_points -> trend`,
+   `question_stability -> totals`,
    `measurements -> latency_trend`, `workflows -> work_by_kind`,
    `attention -> needs_person`, `workflows -> run_row`,
    `candidates -> candidate_row`, `questions -> by_question`,
@@ -115,7 +116,8 @@ run begins.
    `needs -> by_entity`, `questions -> most_asked`. Each must compile and run, and
    `workflows -> run_row` must list this workflow run. Then run what a
    run's page needs, filtered to this run: `workflows -> run_row`,
-   `timeline -> by_time` and `measurements -> in_run`, each with
+   `retrieval_points -> in_run`, `timeline -> by_time` and
+   `measurements -> in_run`, each with
    `+ { where: workflow_run_id = '<W>' }`. Never run `key_history`,
    `goldens` or `answers`: they hold the answer keys (the blind rule).
    `recently_asked -> by_check` holds counts only: its row for this run's

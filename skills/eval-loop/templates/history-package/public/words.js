@@ -46,6 +46,7 @@ export const GLOSSARY = [
   { term: 'Bytes read', match: ['bytes'], plain: 'How much data the warehouse read to answer a query, or to build a table. It is what a warehouse that bills by data read charges for, so the app shows it beside time. A day’s bytes count each query as often as the workload runs it. “Not recorded” means the warehouse reported none for that replay; it is never shown as zero.' },
   { term: 'Build cost', plain: 'What one refresh of an option’s tables takes from the warehouse: its time and the bytes it reads. The app shows cost in time and bytes, never in money.' },
   { term: 'Log sample', plain: 'One read of the logs over a window, to find the questions people ask.' },
+  { term: 'Search found everything', match: ['search missed', 'not checkable', 'recall'], plain: 'Every model entity a question’s key names (a source, dimension, measure, view or join) came back from search (get_context) to the answerer. Where the key names two alternatives, one is enough. Recall is the share of those entities that came back. A key that names no entity cannot be checked, and is never counted as found.' },
 ]
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
@@ -299,6 +300,51 @@ export function notScored(q, latest) {
   if (q.key_status === 'needs_review' && held && held.held) return { why: 'the repair agent could not settle it, so the run that held it ended incomplete', todo: `Read why below${held.reason ? ` (“${held.reason}”)` : ''}. Then decide it: reword or retire it with the review-set workflow, or let an agent decide (ask your agent to run the repair agent on this question with R repair --decide; it records that it chose).` }
   if (q.key_status === 'needs_review') return { why: disagreed ? 'the two ways of deriving its answer disagreed, so no key was trusted' : 'its key was derived, and nothing has confirmed it', todo: 'Read the key below. If it is right, accept it with the review-set workflow (R review --accept); if not, reject it (R review --reject). An accepted key is scored from the next run on.' }
   return { why: disagreed ? 'the two ways of deriving its answer disagreed, so no key was trusted' : 'nobody has checked its key (it is provisional)', todo: 'A provisional key is scored only once a new revision of it is derived and verified. No workflow does that yet for a question already in the set: ask for it to be derived again, or retire the question with the review-set workflow (R review --retire) so runs stop listing it.' }
+}
+
+// ---- Did search find what each answer needed (score_retrieval.SPLIT) ----
+/**
+ * The four groups of scored answers, in the order a person reads them, with who acts on each. The history model
+ * names each answer's group (`retrieval_group`); these are its words.
+ */
+export const SEARCH_GROUPS = [
+  { key: 'found_right', label: 'Search found everything, answer right', who: 'Nothing to fix.' },
+  { key: 'found_wrong', label: 'Search found everything, answer wrong', who: 'The answerer had what it needed and built or read the answer wrong: the last part of the work.' },
+  { key: 'missed_right', label: 'Search missed something, answer right anyway', who: 'Right by luck, or the key names more than the answer needs.' },
+  { key: 'missed_wrong', label: 'Search missed something, answer wrong', who: 'A gap the model owner can fix: the model’s docs did not let search find what the question needs.' },
+]
+export const SEARCH_WORDS = { ...Object.fromEntries(SEARCH_GROUPS.map((g) => [g.key, g.label])), not_checkable: 'Not checkable: the key names no entity', not_scored: 'Not scored' }
+/**
+ * What search found, retrieval first, in the words of score_retrieval.split_line: "Search found everything the
+ * answer needed for 41 of 50 questions. Of those, 37 were answered right." `p` is a retrieval_points row. Null for
+ * no row.
+ */
+export function searchLine(p, noun = 'question') {
+  const line = searchHead(p, noun)
+  if (!p || !p.checked) return line
+  return [line, searchRest(p, noun)].filter(Boolean).join(' ')
+}
+const were = (k) => (k === 1 ? 'was' : 'were')
+/** The first two sentences of searchLine: what search found, and how many of those were right. */
+export function searchHead(p, noun = 'question') {
+  if (!p) return null
+  const n = (k) => plural(k, noun)
+  const unknown = p.not_checkable || 0
+  if (!p.checked) return `Search was not checked: ${unknown ? `for the ${n(unknown)} scored, the key names no entity or no search response was recorded.` : 'no answer was scored.'}`
+  return `Search found everything the answer needed for ${p.found} of ${n(p.checked)}. Of those, ${p.found_right} ${were(p.found_right)} answered right.`
+}
+/** The rest of searchLine: what search missed, its recall, and what could not be checked. Empty when nothing. */
+export function searchRest(p, noun = 'question') {
+  const n = (k) => plural(k, noun)
+  const unknown = p.not_checkable || 0
+  const missed = p.missed_right + p.missed_wrong
+  let line = ''
+  if (missed) {
+    line += ` On the other ${missed}, search missed something the answer needed; ${p.missed_right} of those ${were(p.missed_right)} right anyway.`
+    if (p.mean_recall != null) line += ` Overall, search delivered ${pct(p.mean_recall)} of the entities the answers needed.`
+  }
+  if (unknown) line += ` ${n(unknown)} could not be checked: the key names no entity, or a search response was not recorded.`
+  return line.trim()
 }
 
 // ---- The quality headline ----
