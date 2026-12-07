@@ -83,6 +83,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import pathlib
 import posixpath
 import re
@@ -432,8 +433,12 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
         buster = form[0] if bust else None
         sent = q.get("sent") or q["query"]
         text = buster(sent, f"{q.get('qid') or 'q'}-{i}-{COLD_NONCE}") if buster else sent
-        return timed_query(a.publisher, a.environment, a.package, q["modelPath"], text,
-                           timeout=a.timeout, givens=q.get("givens"), version=version)
+        got = timed_query(a.publisher, a.environment, a.package, q["modelPath"], text,
+                          timeout=a.timeout, givens=q.get("givens"), version=version)
+        if str(got.get("error") or "").startswith("HTTP 401"):
+            # Every other call would answer 401 too: stop at the first.
+            raise SystemExit(unauthorized(a.publisher))
+        return got
 
     # The warm-up goes as written, so its path report says what answers the
     # query. Under --cold only a query answered live is refined to miss the
@@ -1076,6 +1081,16 @@ def notebook_text(a: argparse.Namespace, cfg: config.Config, path: str) -> str |
         return publisher_rest.package_models(a.publisher, a.environment, a.package, [path]).get(path)
     except Exception:  # noqa: BLE001
         return None
+
+
+def unauthorized(publisher: str) -> str:
+    """What a 401 means here: the token, which is read only from
+    EVAL_PUBLISHER_TOKEN (publisher_rest.auth_headers), is missing or is not
+    one that host takes."""
+    host = urllib.parse.urlsplit(publisher).netloc or publisher
+    held = (" (one is set, and that host refused it)"
+            if os.environ.get("EVAL_PUBLISHER_TOKEN") else "")
+    return f"401 from {host}: set EVAL_PUBLISHER_TOKEN to a token for that host{held}"
 
 
 def replay(a: argparse.Namespace, cfg: config.Config) -> int:

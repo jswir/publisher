@@ -454,7 +454,8 @@ class StubPublisher(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         StubPublisher.bodies.append(body)
         if StubPublisher.fail:
-            self.send_response(500)
+            self.send_response(StubPublisher.fail if isinstance(StubPublisher.fail, int)
+                               and not isinstance(StubPublisher.fail, bool) else 500)
             self.end_headers()
             self.wfile.write(b'{"message": "down"}')
             return
@@ -595,6 +596,34 @@ class Replay(unittest.TestCase):
         self.assertIn("every query errored", out)
         self.assertEqual(json.loads((d / "run.json").read_text())["status"], "aborted")
         self.assertIsNone(ri.record(ri.set_runs(qr.config.load(self.set)), "perf"))
+
+    def test_a_401_stops_at_the_first_query_and_names_the_token_variable(self):
+        StubPublisher.fail, StubPublisher.bodies = 401, []
+        try:
+            with unittest.mock.patch.dict(qr.os.environ, {}, clear=False):
+                qr.os.environ.pop("EVAL_PUBLISHER_TOKEN", None)
+                with self.assertRaises(SystemExit) as e:
+                    self.replay("perf-401")
+        finally:
+            StubPublisher.fail = False
+        host = self.url.split("//", 1)[1]
+        self.assertEqual(str(e.exception),
+                         f"401 from {host}: set EVAL_PUBLISHER_TOKEN to a token for that host")
+        # One query sent (its warm-up), not every query in the workload.
+        self.assertEqual(len(StubPublisher.bodies), 1)
+        self.assertFalse((self.root / "w" / "runs" / "perf-401" / "run.json").exists())
+
+    def test_a_401_with_a_token_set_says_the_host_refused_it(self):
+        StubPublisher.fail = 401
+        try:
+            with unittest.mock.patch.dict(qr.os.environ, {"EVAL_PUBLISHER_TOKEN": "t0k"}):
+                with self.assertRaises(SystemExit) as e:
+                    self.replay("perf-401b")
+        finally:
+            StubPublisher.fail = False
+        self.assertIn("set EVAL_PUBLISHER_TOKEN to a token for that host (one is set, and that "
+                      "host refused it)", str(e.exception))
+        self.assertNotIn("t0k", str(e.exception))
 
     def test_a_workload_file_is_replayed_and_its_counts_weigh_the_total(self):
         wl = self.root / "day.jsonl"

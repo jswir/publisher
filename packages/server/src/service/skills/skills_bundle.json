@@ -479,8 +479,8 @@
                "size": 9987
             },
             "scripts/query_replay.py": {
-               "digest": "sha256:37fbc7913c30e2d01e464fac521cd12e0069535f2c3d28dd6dc7007290a7309d",
-               "size": 70046
+               "digest": "sha256:ef8b7b73df9565adf5bbf9433c84d7e643fade74941f5c09ef385c79e9e6509c",
+               "size": 70745
             },
             "scripts/reconcile_jobs.py": {
                "digest": "sha256:40cde7181fcff62168ac28d68adb24460640bcbc30faf716eada55890de1a31c",
