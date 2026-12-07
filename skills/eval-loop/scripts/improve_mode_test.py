@@ -55,7 +55,9 @@ class Mode(unittest.TestCase):
             {"qid": "final", "split": "test", "tags": ["returns"]})))
         (self.repo / "evals" / "eval.toml").write_text(
             f'[paths]\nworkdir = "{self.root / "w"}"\n[model]\npackage = "p"\n'
-            f'environment = "e"\nrepo = "../pkg"\n')
+            f'environment = "e"\nrepo = "../pkg"\n'
+            # The speed edits here build tables in the warehouse.
+            f'[performance]\nserving = "warehouse"\n')
         sh(self.repo, "init", "-q", "-b", "main")
         sh(self.repo, "add", ".")
         sh(self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")

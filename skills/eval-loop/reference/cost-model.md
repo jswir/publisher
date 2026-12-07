@@ -23,7 +23,7 @@ always-on warehouse saves nothing until someone shrinks it. Credible bills
 `credible_usd_per_compute_hour` while it answers from or writes a table it
 stores, and `credible_usd_per_gb_month` for storage; a query the warehouse
 answers costs nothing on Credible. Each table is priced where it lives: a
-rollup in the warehouse, a stored copy in the lake when `table_storage`
+rollup in the warehouse, a stored copy in the lake when `serving`
 allows it. `cache_hit_rate = { dashboard = 0.2 }`
 says what share of a tag's runs the warehouse's result cache answers: free,
 in `cache_ms`.

@@ -164,7 +164,18 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     # source's own, the default), "credible" (a storage
                     # destination, `storage=`), or "either". Improve mode
                     # refuses an edit that puts one anywhere else.
-                    "table_storage": str},
+                    "table_storage": str,
+                    # The targets a person sets (eval-loop's domains.py):
+                    # how old each domain's data may be, and how slow its
+                    # slowest 5% of runs, each tile and each report's load
+                    # may be. `domain` overrides them for one domain, as
+                    # [performance.domain.<source>]. `serving` is where
+                    # stored tables live: "credible" (the default) or
+                    # "warehouse". The slots are how many of a report's
+                    # tiles run at once in each place.
+                    "freshness_hours": "positive", "tail_ms": "positive",
+                    "domain": "domains", "serving": str,
+                    "credible_slots": "count", "warehouse_slots": "count"},
     # The optimization package (eval-loop's optimization_package.py): where its
     # tables, both models and both apps live; the environments whose traffic is
     # the loop's own and never production (ingest_logs.py); and how many
@@ -192,7 +203,9 @@ BUILTIN: dict[tuple[str, str], Any] = {
     ("truth", "environment"): "truth",
     ("performance", "repeats"): 5,
     ("performance", "latency_band"): 0.2,
-    ("performance", "objective"): "latency",
+    # The cheapest option that meets every domain's targets (eval-loop's
+    # domains.py): fast first, then cheap.
+    ("performance", "objective"): "targets",
     ("performance", "slow_query_ms"): 1000.0,
     # Daily refresh, and an hour of warehouse time a day to build in.
     ("performance", "max_staleness_hours"): 24.0,
@@ -200,20 +213,38 @@ BUILTIN: dict[tuple[str, str], Any] = {
     # A warm read of a stored table: 33 to 78 ms measured on a hosted stored
     # copy (FeederWatch, 302,560 rows, 2026-12-03; eval-loop's costmodel.py).
     ("performance", "table_read_ms"): 40.0,
-    ("performance", "table_storage"): "warehouse",
+    ("performance", "serving"): "credible",
+    ("performance", "tail_ms"): 1000.0,
     ("optimization", "judge_sample"): 25,
 }
 
 
 TABLE_STORAGE = ("warehouse", "credible", "either")
+# The two targets a domain may set for itself (eval-loop's domains.py).
+DOMAIN_KEYS = ("freshness_hours", "tail_ms")
 
 
 def table_storage(cfg: Any) -> str:
-    """`[performance] table_storage`, checked."""
+    """Where a stored table may live: `[performance] serving` ("credible",
+    the default, or "warehouse"). `table_storage` is the older key, read
+    when the file sets it; it also allows "either". The two set to
+    different places is refused."""
+    data = getattr(cfg, "data", None)
+    given = data.get("performance", {}) if isinstance(data, dict) else {}
+    serving = cfg.get("performance", "serving") or "credible"
     v = cfg.get("performance", "table_storage")
+    if v is None:
+        if serving not in ("credible", "warehouse"):
+            raise SystemExit(f"Invalid eval.toml on 'performance.serving': expected credible or "
+                             f"warehouse, got {serving!r}. Fix: serving = \"credible\"")
+        return serving
     if v not in TABLE_STORAGE:
         raise SystemExit(f"Invalid eval.toml on 'performance.table_storage': expected one of "
                          f"{', '.join(TABLE_STORAGE)}, got {v!r}. Fix: table_storage = \"warehouse\"")
+    if "serving" in given and v != "either" and v != serving:
+        raise SystemExit(f"Invalid eval.toml on 'performance': serving is {serving!r} and table_storage "
+                         f"is {v!r}. Fix: keep serving = \"{serving}\" and delete table_storage, "
+                         f"its older name")
     return v
 
 
@@ -497,6 +528,17 @@ def _check(path: pathlib.Path, raw: dict[str, Any]) -> dict[str, dict[str, Any]]
                                       f"expected a table of tags to fractions from 0 to 1, "
                                       f"such as {{ dashboard = 0.2 }}, got {value!r}.")
                 out[section][key] = {k: float(v) for k, v in value.items()}
+            elif kind == "domains":
+                bad = (not isinstance(value, dict) or not value or not all(
+                    isinstance(k, str) and k and isinstance(v, dict) and v
+                    and all(dk in DOMAIN_KEYS and not isinstance(dv, bool)
+                            and isinstance(dv, (int, float)) and dv > 0 for dk, dv in v.items())
+                    for k, v in value.items()))
+                if bad:
+                    raise ConfigError(f"Invalid {path} on '{section}.{key}': expected a table per "
+                                      f"domain of {' and '.join(DOMAIN_KEYS)}, each above 0, such as "
+                                      f"[performance.domain.orders] tail_ms = 800, got {value!r}.")
+                out[section][key] = {k: {dk: float(dv) for dk, dv in v.items()} for k, v in value.items()}
             elif kind is bool:
                 if not isinstance(value, bool):
                     raise ConfigError(f"Invalid {path} on '{section}.{key}': "

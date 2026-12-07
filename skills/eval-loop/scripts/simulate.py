@@ -11,8 +11,14 @@ often it ran, what answered it and its shape (the path report's grouped-by,
 filtered-by and measures), and the speed objective in eval.toml's
 [performance] section.
 
-**The goal** (`objective = "latency"`, the default) is lower latency for each
-query a person runs: the share of runs over `slow_query_ms` (one second),
+**The goal** (`objective = "targets"`, the default) is the cheapest option
+that meets every domain's targets (domains.py): how old each domain's data
+may be (`freshness_hours`), and how slow its slowest 5% of runs, each report
+tile and each report's load may be (`tail_ms`). An option that misses one is
+not feasible; when none meets them, `closest` misses by least. Each table
+refreshes as often as its domain's freshness needs.
+
+`objective = "latency"` is lower latency for each query a person runs: the share of runs over `slow_query_ms` (one second),
 then the p95, then the p50, with every answer unchanged. Building tables is a
 limit, not a cost weighed against the time saved: tables refresh every
 `max_staleness_hours` (daily by default) and a day's builds must fit
@@ -98,13 +104,14 @@ sys.path.insert(0, str(HERE))
 
 import config  # noqa: E402
 import costmodel  # noqa: E402
+import domains  # noqa: E402
 import dry_run_bytes  # noqa: E402
 import extracts  # noqa: E402
 import reconcile_jobs  # noqa: E402
 import rules  # noqa: E402
 import ledger  # noqa: E402
 
-OBJECTIVES = ("latency", "weighted_ms", "p95_ms")
+OBJECTIVES = ("targets", "latency", "weighted_ms", "p95_ms")
 MAX_GRAIN = 6
 OPTION_COLUMNS = ["option", "kind", "source", "grain", "measures", "tier", "covered",
                   "objective_before", "objective_after",
@@ -186,10 +193,13 @@ def objective(cfg: Any) -> dict[str, Any]:
     if obj not in OBJECTIVES:
         raise SystemExit(f"Invalid eval.toml on 'performance.objective': expected one of "
                          f"{', '.join(OBJECTIVES)}, got {obj!r}. Fix: objective = \"latency\"")
+    # The per-domain targets (domains.py). Their package freshness is the
+    # staleness every table refreshes to unless its domain says otherwise.
+    targets = domains.settings(get)
     # A warehouse price the set leaves unset is estimated at public list
     # prices (costmodel.with_list_prices), and every option says so.
-    return costmodel.with_list_prices({"objective": obj,
-            "max_staleness_hours": get("max_staleness_hours"),
+    return costmodel.with_list_prices({"objective": obj, "targets": targets,
+            "max_staleness_hours": targets["freshness_hours"],
             "max_build_ms_per_day": get("max_build_ms_per_day"),
             "max_usd_per_day": get("max_usd_per_day"),
             "usd_per_compute_hour": get("usd_per_compute_hour"),
@@ -1329,7 +1339,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     def objective_value(xs: list[tuple[float, int]]) -> float | None:
         # `latency` ranks on several numbers (latency_key); its one stored
         # number is the p95.
-        if obj["objective"] in ("p95_ms", "latency"):
+        if obj["objective"] in ("p95_ms", "latency", "targets"):
             return rules.weighted_percentile(xs, 0.95)
         return round(sum(ms * c for ms, c in xs), 1)
 
@@ -1389,12 +1399,20 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     stale = obj["max_staleness_hours"]
     # Builds a day to keep the data within max_staleness_hours: whole builds
     # when the limit is under a day, a fraction (one a week is 1/7) above it.
-    per_day = (math.ceil(24 / stale) if stale < 24 else 24 / stale) if stale else 24
-    build_day = None if build is None else round(build * per_day, 1)
+    # With per-domain targets each table refreshes as often as the
+    # freshness of the domain it serves (its source) needs.
+    per_day = domains.refreshes_per_day(stale)
+    for b in builds:
+        b["per_day"] = (domains.refreshes_per_day(domains.target(obj["targets"], b["source"])[0])
+                        if obj.get("targets") else per_day)
+    if builds:
+        per_day = max(b["per_day"] for b in builds)
+    build_day = None if build is None else round(sum(b["ms"] * b["per_day"] for b in builds), 1)
     # The lake writes each table it stores for as long as its build runs, and
     # answers from it; the warehouse runs every build's query either way.
-    lake_ms = [b["ms"] for b in builds if b["location"] == LAKE]
-    lake_build_day = None if None in lake_ms else round(sum(lake_ms) * per_day, 1)
+    lake_ms = [b["ms"] * b["per_day"] if b["ms"] is not None else None
+               for b in builds if b["location"] == LAKE]
+    lake_build_day = None if None in lake_ms else round(sum(lake_ms), 1)
     wh_usd, wh_how = costmodel.warehouse_usd(obj, live, builds, per_day)
     cr_compute, cr_storage = costmodel.credible_usd(obj, lake_read_ms, lake_build_day,
                                                     None if size_unknown else lake_stored)
@@ -1407,7 +1425,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     # `bytes_unreported` counts what was missing.
     known = ([costmodel.billed_bytes(q["bytes"], obj) * q["count"] * (1 - q["cache"])
               for q in live if q["bytes"] is not None]
-             + [b["bytes"] * per_day for b in builds if b["bytes"] is not None])
+             + [b["bytes"] * b["per_day"] for b in builds if b["bytes"] is not None])
     bytes_unreported = (sum(1 for q in live if q["bytes"] is None)
                         + sum(1 for b in builds if b["bytes"] is None))
     bytes_day = round(sum(known)) if not bytes_unreported else None
@@ -1418,7 +1436,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     live_scan = (None if any(q["bytes"] is None for q in live)
                  else round(sum(q["bytes"] * q["count"] * (1 - q["cache"]) for q in live)))
     build_scan = (None if any(b["bytes"] is None for b in builds)
-                  else round(sum(b["bytes"] for b in builds) * per_day))
+                  else round(sum(b["bytes"] * b["per_day"] for b in builds)))
     base_scan = live_scan if label == "baseline" else obj.get("baseline_live_bytes")
     scan_ratio = (round((live_scan + build_scan) / base_scan, 4)
                   if live_scan is not None and build_scan is not None and base_scan else None)
@@ -1427,7 +1445,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     # some are unknown. Over the budget either way refuses the option; an
     # unknown part neither passes nor fails it, and the option names it
     # (`build_untimed`) so the report can say the check is incomplete.
-    known_day = round(sum(b["ms"] for b in builds if b["ms"] is not None) * per_day, 1)
+    known_day = round(sum(b["ms"] * b["per_day"] for b in builds if b["ms"] is not None), 1)
     if obj["max_build_ms_per_day"] and known_day > obj["max_build_ms_per_day"]:
         why_not.append(f"its builds take {'at least ' if untimed else ''}{span(known_day)} of warehouse time "
                        f"a day ({span(known_day / per_day)} a refresh, {per_day:g} a day), over the daily "
@@ -1458,6 +1476,12 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     if tables and not serving:
         why_not.append("no table would serve: " + "; ".join(
             f"{t.get('verdict_message') or t.get('verdict')}" for t in tables)[:500])
+    # Each domain's targets (domains.py): reported always, and a limit an
+    # option must meet under the `targets` objective.
+    by_domain = (domains.check(rows, preds, builds, obj["targets"], set(obj.get("reports") or ()))
+                 if obj.get("targets") else [])
+    if obj["objective"] == "targets":
+        why_not += domains.misses(by_domain)
     option = {
         "option": label,
         "kind": ",".join(sorted({t["kind"] for t in tables})) or "none",
@@ -1543,7 +1567,8 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         "why_not": "; ".join(why_not) or None,
         # What no further table can fix (a budget, a conflict, a missing base);
         # a query still over max_query_ms may be fixed by adding one.
-        "blocked": [w for w in why_not if "max_query_ms" not in w],
+        "blocked": [w for w in why_not if "max_query_ms" not in w and not w.startswith("domain ")],
+        "domains": by_domain,
     }
     option.update(tradeoff(option, serving, preds, obj))
     return option, preds
@@ -1814,6 +1839,12 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
       who has not said what speed is worth sees what each step buys;
     - `cheapest`: the lowest cost, which can be below today's.
 
+    Under the `targets` objective (the default) `cheapest` is the pick: the
+    cheapest set of tables that meets every domain's freshness and tail
+    target (domains.py), with `fastest` beside it. When no set meets them,
+    `closest` is the set that misses by least, and its `why_not` names each
+    domain, tile, report or query that misses.
+
     Today's cost (`baseline_usd`) is what `max_cost_vs_baseline` is a share of."""
     base, _ = score(rows, [], obj, "baseline")
     obj = {**obj, "baseline_usd": base["usd_per_day"], "baseline_live_bytes": base["live_bytes_per_day"]}
@@ -1826,12 +1857,15 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         if len(tables) > 1:
             sets.append(("all", tables, None))
     failed: list[tuple[str, str]] = []
+    targets = obj["objective"] == "targets"
     if tables:
         goals = [("fastest", obj, "fastest")]
         # The cost options are for a person who asked for a cost goal. Under
         # `latency` there is one pick: the fastest set within the limits.
-        priced = base["usd_per_day"] is not None and obj["objective"] != "latency"
-        if priced and not obj.get("max_cost_vs_baseline") and not obj.get("max_usd_per_day"):
+        # Under `targets` the cheapest that meets them is the pick, priced or
+        # not (unpriced, it is the least warehouse time).
+        priced = targets or (base["usd_per_day"] is not None and obj["objective"] != "latency")
+        if priced and not targets and not obj.get("max_cost_vs_baseline") and not obj.get("max_usd_per_day"):
             goals += [(f"fastest-{round(step * 100)}", {**obj, "max_cost_vs_baseline": step},
                        "fastest") for step in costmodel.BUDGET_STEPS]
         if priced:
@@ -1850,18 +1884,26 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
                 best = min([ts, *found], key=spend)
                 if best is not ts:
                     ts, how = best, how + "; a pick from the fastest search was cheaper"
-            if ts or goal == "cheapest":
+            meets = not targets or score(rows, ts, o, "x")[0]["feasible"]
+            if (ts or goal == "cheapest") and meets:
                 sets.append((name, ts, how))
                 found.append(ts)
             else:
                 failed.append((name, how))
+        if targets and not any(n == "cheapest" for n, _, _ in sets):
+            # No set meets every target: show the one that misses by least,
+            # and name what misses.
+            near = closest(rows, [[], *([t] for t in tables), tables, *found], obj)
+            sets.append(("closest", near, "no set of tables meets every domain's targets; "
+                                          "this one misses by least"))
     # One row per distinct set of tables: when the fastest, the cheapest and a
     # budget step pick the same tables, they are one option with several
     # names (`also`), so the person compares real choices.
     merged: list[tuple[str, list[dict[str, Any]], str | None]] = []
     also: dict[str, list[str]] = {}
     seen: dict[tuple[str, ...], str] = {}
-    order = {"baseline": 0, "candidate": 1, "fastest": 2, "cheapest": 3}
+    order = ({"baseline": 0, "candidate": 1, "cheapest": 2, "closest": 2, "fastest": 3} if targets
+             else {"baseline": 0, "candidate": 1, "fastest": 2, "cheapest": 3})
     for name, ts, how in sorted(sets, key=lambda x: order.get(x[0], 4)):
         key = tuple(sorted(json.dumps(t, sort_keys=True, default=str) for t in ts))
         if key in seen:
@@ -1878,15 +1920,34 @@ def options(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         if how:
             o["how_found"] = how
         opts.append(o)
+    for o in opts:
+        if o["option"] == "closest":
+            o["closest"] = True
     for name, how in failed:
+        if targets and any(o["option"] == "closest" for o in opts):
+            continue
         opts.append({**score(rows, [], obj, name)[0], "feasible": False,
                      "why_not": how, "how_found": how})
     preds = [p for (_, ps), _ in got for p in ps]
-    opts.sort(key=lambda o: (not o["feasible"], o["option"] != "fastest",
+    lead = "cheapest" if targets else "fastest"
+    opts.sort(key=lambda o: (not o["feasible"] and o["option"] != "closest", o["option"] != lead,
                              latency_key(o) if obj["objective"] == "latency" else
                              (o["objective_after"] if o["objective_after"] is not None else math.inf),
                              unknown_last(o["build_ms_per_day"]), o["option"]))
     return opts, preds
+
+
+def closest(rows: list[dict[str, Any]], sets: list[list[dict[str, Any]]],
+            obj: dict[str, Any]) -> list[dict[str, Any]]:
+    """Of `sets`, the one that misses the domains' targets by least
+    (domains.miss_key: fewest domains missed, then the smallest overshoot,
+    then the cost). Only the targets decide it: a set that breaks another
+    limit (a budget, a conflict) is passed over when any set does not."""
+    def key(ts: list[dict[str, Any]]) -> tuple[Any, ...]:
+        o, _ = score(rows, ts, obj, "x")
+        other = [w for w in o["blocked"] if not w.startswith("needs ")]
+        return (bool(other), *domains.miss_key(o["domains"], o["usd_per_day"]), len(ts))
+    return min(sets, key=key)
 
 
 # ------------------------------------------------------------------ check (learn)
@@ -2022,9 +2083,51 @@ def csv_value(v: Any) -> Any:
     return ("yes" if v else "no") if isinstance(v, bool) else v
 
 
+def pick(sim: dict[str, Any]) -> dict[str, Any] | None:
+    """The option the objective picks: under `targets` the cheapest that
+    meets every domain's targets, else the closest; otherwise the fastest."""
+    names = ("cheapest", "closest") if sim["objective"].get("objective") == "targets" else ("fastest",)
+    return next((x for n in names for x in sim["options"] if x["option"] == n), None)
+
+
+def domain_rows(sim: dict[str, Any]) -> list[dict[str, Any]]:
+    """One row per option and domain: domains.csv, which `R options` stores
+    as `domain_result`."""
+    chosen = pick(sim)
+    serving = (sim["objective"].get("targets") or {}).get("serving")
+    return [{**d, "option": x["option"], "serving": serving, "option_usd_per_day": x.get("usd_per_day"),
+             "price_basis": x.get("price_basis"), "closest": bool(x.get("closest")),
+             "chosen": x is chosen}
+            for x in sim["options"] for d in x.get("domains") or []]
+
+
+def domain_lines(sim: dict[str, Any]) -> list[str]:
+    """The pick's result per domain, for the report."""
+    x = pick(sim)
+    if not x or not x.get("domains"):
+        return []
+    out = [f"{'closest (no option meets every target)' if x.get('closest') else x['option']}, per domain:"]
+    for d in x["domains"]:
+        out.append(f"  {'ok ' if d['meets'] else 'NO '} {d['domain']}: p95 {span(d['p95_ms'])} ({d['p95_basis']}) "
+                   f"of {span(d['tail_ms'])}"
+                   + (f"; report {d['slowest_report']} loads in about {span(d['report_load_ms'])} "
+                      f"({d['report_tiles']} tiles, an estimate)" if d.get("slowest_report") else "")
+                   + (f"; refreshed every {d['staleness_hours']:g} h of {d['freshness_hours']:g}"
+                      if d.get("staleness_hours") else "; live")
+                   + (f"  ({d['why_not']})" if d.get("why_not") else ""))
+    return out
+
+
+DOMAIN_COLUMNS = ["option", "domain", "serving", "freshness_hours", "tail_ms", "staleness_hours",
+                  "refreshes_per_day", "p95_ms", "p95_basis", "queries", "runs_per_day", "slowest_tile",
+                  "slowest_tile_ms", "slowest_report", "report_load_ms", "report_tiles", "report_load_basis",
+                  "option_usd_per_day", "price_basis", "meets", "why_not", "closest", "chosen"]
+
+
 def write_csvs(dir_: pathlib.Path, sim: dict[str, Any]) -> None:
     for name, cols, rows in (("options.csv", OPTION_COLUMNS, sim["options"]),
-                             ("predictions.csv", PREDICTION_COLUMNS, sim["predictions"])):
+                             ("predictions.csv", PREDICTION_COLUMNS, sim["predictions"]),
+                             ("domains.csv", DOMAIN_COLUMNS, domain_rows(sim))):
         with (dir_ / name).open("w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
             w.writeheader()
@@ -2150,6 +2253,16 @@ def report(sim: dict[str, Any]) -> str:
                     if o["max_build_ms_per_day"] else ", with no build budget")
                  + "".join(f", {b}" for b in budget)
                  + (f", every query under {o['max_query_ms']:g} ms" if o.get("max_query_ms") else "")]
+    elif o["objective"] == "targets":
+        t = o.get("targets") or {}
+        lines = [f"goal: the cheapest option that meets every domain's targets, serving from "
+                 f"{t.get('serving', 'credible')}: data at most {t.get('freshness_hours', 24):g} h old and "
+                 f"the slowest 5% of runs, every report tile and every report's load under "
+                 f"{span(t.get('tail_ms'))}, unless a domain says otherwise"
+                 + "".join(f"; {d}: {v.get('freshness_hours', t.get('freshness_hours')):g} h, "
+                           f"{span(v.get('tail_ms', t.get('tail_ms')))}"
+                           for d, v in sorted((t.get("domain") or {}).items()))]
+        lines += domain_lines(sim)
     else:
         lines = [f"objective: lower {o['objective']}" + limits]
     base = next((x for x in sim["options"] if x["option"] == "baseline"), None)
@@ -2676,6 +2789,9 @@ def main(argv: list[str] | None = None) -> int:
                          f"got {repo}, which does not exist. Fix: repo = \"../my-model\", "
                          f"relative to eval.toml")
     obj["joins"] = model_joins(pathlib.Path(repo) if repo else None)
+    # The package's reports, so a query run with a report's path is read as
+    # one of its tiles (domains.py).
+    obj["reports"] = sorted(domains.report_paths(pathlib.Path(repo) if repo else None))
     obj["declared"] = declared_tables(pathlib.Path(repo) if repo else None)
     obj["extends"] = model_extends(pathlib.Path(repo) if repo else None)
     obj["join_aliases"] = join_aliases(pathlib.Path(repo) if repo else None)

@@ -31,7 +31,7 @@ fast, the one with fewer tables wins. An instruction may add a dollar limit
 (`objective = "weighted_ms"` or `"p95_ms"`). All of it is written into the
 set's `eval.toml` under `[performance]` before simulating.
 
-**Which table to propose.** Start from `[performance] table_storage`. It is the owner's rule about where a
+**Which table to propose.** Start from `[performance] serving` (`table_storage` is its older name). It is the owner's rule about where a
 table may be built. It is not yours to change.
 
 **`warehouse`: tables stay in the source's own warehouse.**

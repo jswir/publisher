@@ -215,7 +215,9 @@ def warehouse_usd(obj: dict[str, Any], live: list[dict[str, Any]],
     a day), `ms` (one uncached run), `bytes` (scanned by one run) and `cache`
     (share of runs the result cache answers). `builds`: one per table built
     there or read from there, each with `ms` and `bytes` for one build;
-    `per_day` builds a day."""
+    `per_day` builds a day, unless a build says its own `per_day` (each
+    table refreshes as its domain's freshness needs)."""
+    every = lambda t: t.get("per_day") or per_day  # noqa: E731
     b = billing(obj)
     if b is None:
         return None, "no warehouse price set"
@@ -233,7 +235,7 @@ def warehouse_usd(obj: dict[str, Any], live: list[dict[str, Any]],
                           f"builds report no bytes, so the cost is not known")
         # Every byte count is known here, and billing() says a per-byte price is set.
         usd = sum(scan_usd(q["bytes"], obj) * q["count"] * (1 - q["cache"]) for q in live)
-        usd += sum(scan_usd(t["bytes"], obj) for t in builds) * per_day
+        usd += sum(scan_usd(t["bytes"], obj) * every(t) for t in builds)
         floor = obj.get("min_bytes_per_query") or MIN_BYTES
         return usd, f"bytes scanned at {unit}, at least {floor / MIB:g} MiB a query, cached runs free"
     rate = obj.get("usd_per_compute_hour")
@@ -245,7 +247,7 @@ def warehouse_usd(obj: dict[str, Any], live: list[dict[str, Any]],
         return None, (f"billed by {b} at ${rate:g}/hour, and {untimed[0]} queries and {untimed[1]} builds "
                       f"have no time, so the cost is not known")
     run_ms = sum(q["ms"] * q["count"] * (1 - q["cache"]) for q in live)
-    build_ms = sum(t["ms"] for t in builds) * per_day
+    build_ms = sum(t["ms"] * every(t) for t in builds)
     if b == "time":
         return (run_ms + build_ms) / 3.6e6 * rate, f"seconds queries and builds run at ${rate:g}/hour"
     # uptime
@@ -261,7 +263,7 @@ def warehouse_usd(obj: dict[str, Any], live: list[dict[str, Any]],
         # Queries further apart than the suspend each wake the warehouse;
         # closer together, it stays up through the whole window.
         up = runs * max(each + suspend, minimum) if gap >= suspend else min(window + suspend, DAY_S)
-    up += sum(max(t["ms"] / 1000 + suspend, minimum) for t in builds) * per_day
+    up += sum(max(t["ms"] / 1000 + suspend, minimum) * every(t) for t in builds)
     return up / 3600 * rate, (f"hours the warehouse runs at ${rate:g}/hour: {runs:g} runs a day over "
                               f"{hours:g} h, suspending {suspend:g} s after the last, at least "
                               f"{minimum:g} s a resume")

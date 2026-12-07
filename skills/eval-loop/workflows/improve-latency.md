@@ -28,11 +28,13 @@ effect is measured after a person publishes.
    server watches the target (`../reference/optimizing-locally.md`).
    Every number this loop measures locally is live, and every table's time
    is predicted: never quote a local or simulated time as a table's.
-2. **The goal and limits.** Keep the defaults (daily refresh, one hour of
+2. **The goal and limits.** Keep the defaults (each domain's data at most
+   24 h old and its slowest runs, tiles and reports under 1 s; one hour of
    builds a day) unless the instruction names others; write those into
-   `<set>/eval.toml` under `[performance]` (`max_staleness_hours`,
-   `max_build_ms_per_day`, `slow_query_ms`). Say which you used. Set
-   `table_storage` to where your host builds tables, and `source_bytes` for
+   `<set>/eval.toml` under `[performance]` (`freshness_hours`, `tail_ms`,
+   a `[performance.domain.<source>]` per domain that differs,
+   `max_build_ms_per_day`; reference/query-performance.md). Say which you
+   used. Set `serving` to where your host builds tables, and `source_bytes` for
    each source whose size the catalog reports, so stored size is known.
 3. **Loop**, at most 3 candidates:
    1. **Options.** `R exec -- EVAL simulate --set <set> --from <baseline

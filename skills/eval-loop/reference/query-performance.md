@@ -139,18 +139,54 @@ Set it in `eval.toml`. It is not part of the set, so it does not move
 budget_ms    = 2000   # a query slower than this is marked slow; unset, nothing is
 repeats      = 5      # timed calls per query, after one warm-up
 latency_band = 0.2    # a change under 20% is noise
-table_storage = "warehouse"   # where a materialized table may live
+serving      = "credible"   # where stored tables live: "credible" or "warehouse"
+freshness_hours = 24  # how old any domain's data may be
+tail_ms      = 1000   # how slow any domain's slowest runs, tiles and reports may be
+
+[performance.domain.orders]   # one domain's own targets
+freshness_hours = 1
+tail_ms = 800
 ```
+
+**Targets, per domain.** A domain is a published entry point: a source the
+package's `index.malloy` exposes (docs/discovery-and-access.md). A replayed
+query belongs to the domain of the source it reads. Each domain has two
+targets, and nothing is set per query:
+
+- `freshness_hours`: each stored table refreshes often enough for the domain
+  it serves. A stricter freshness means more builds a day, and more cost.
+- `tail_ms`, checked three ways: the domain's p95 (each query counted as often
+  as it runs) is under it; every report tile is under it on its slowest repeat
+  (`max_ms`); and every report loads under it. A report's tiles load together:
+  N tiles on P parallel slots take ceil(N/P) waves, each as long as its
+  slowest tile. P is `credible_slots` (4: a Credible worker runs 4 DuckDB
+  threads) for tiles a stored table in Credible answers, and
+  `warehouse_slots` (8, not measured) for tiles the warehouse runs. The load
+  time is an estimate, and is labelled one.
+
+A query is a tile of a report when its workload line names the report
+(`"report": "sales.malloy"`), or when it ran with a report's path as its
+model (a `.malloy` file with `## artifact` in `[model] repo`). How often a
+query runs comes from the workload, never from the settings.
+
+`simulate`'s default objective, `targets`, picks the cheapest option that
+meets every domain's targets. An option that misses one is not feasible, and
+its `why_not` names the domain and the tile, report or query. When no option
+meets them, `closest` is the one that misses by least. Each option's result
+per domain is in the simulation's `domains.csv`, which `R options` stores as
+`domain_result` (reference/latency-data.md). `domains.py` holds the rules.
 
 Set `latency_band` from the environment, not the default: replay the unchanged
 package twice (`--baseline` the first). With the same package version on both
 sides, the comparison prints the largest move between them, which is that
 environment's noise. A hosted environment measured 27%.
 
-`table_storage` is the owner's rule, not a tuning knob. `warehouse` (the
-default) keeps every table in the source's own warehouse, for owners who
-require every answer to come from there. `credible` puts every table in Credible
-storage (`storage=`). `either` allows both. `simulate` prices a table read
+`serving` is the owner's rule, not a tuning knob. `credible` (the default)
+puts stored tables in Credible's storage and serving layer (`storage=`).
+`warehouse` keeps every table in the source's own warehouse, for owners who
+require every answer to come from there. `table_storage` is its older name,
+read when set; it also allows `either`. Setting both to different places is
+refused. `simulate` prices a table read
 where the table will live, and improve mode refuses an edit that puts one
 anywhere else, before anything is built.
 

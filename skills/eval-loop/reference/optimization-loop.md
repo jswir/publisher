@@ -372,7 +372,7 @@ the person sees what it would buy, but never picked unless
 median 29 ms, against 733 ms live.
 
 **Speed on hosted data.** Which table to propose, and where it may be built,
-is the rule in `latency-concepts.md`, read from `[performance] table_storage`.
+is the rule in `latency-concepts.md`, read from `[performance] serving`.
 Where no table may be built in the organization's warehouse, the form is
 `#(extract)`. Until extracts are released, a hosted environment takes the old
 form instead: `storage=` naming its storage destination, on `#(materialize)`

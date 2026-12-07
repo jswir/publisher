@@ -136,7 +136,10 @@ def workload(path: pathlib.Path, default_model: str | None) -> list[dict[str, An
     """The queries of a workload file: what people actually ran, from a host's logs.
 
     One JSON object per line: `query` (Malloy), and optionally `modelPath`,
-    `givens`, `count` (how many times it ran, default 1) and `qid`. The same
+    `givens`, `count` (how many times it ran, default 1), `qid` and `report`
+    (the path of the report the query is a tile of, when the log says; a
+    query run with a report's path as its model is read as a tile without
+    it, simulate.py's domains check). The same
     query, givens and model on two lines is one query whose counts add. With no
     `qid` a query is named by a hash of those three, so the same query has the
     same name in tomorrow's file and the two replays compare.
@@ -165,12 +168,18 @@ def workload(path: pathlib.Path, default_model: str | None) -> list[dict[str, An
         if surface is not None and (not isinstance(surface, str) or not surface.strip()):
             raise SystemExit(f"Invalid surface on {path}:{n}: expected a short text such as "
                              f'"dashboard" or "ai", got {surface!r}. Fix: leave it out when unknown')
+        report = r.get("report")
+        if report is not None and (not isinstance(report, str) or not report.strip()):
+            raise SystemExit(f"Invalid report on {path}:{n}: expected the report's path, such as "
+                             f'"sales_dashboard.malloy", got {report!r}. Fix: leave it out when unknown')
         if qid in merged:
             merged[qid]["count"] += count
         else:
             merged[qid] = {"qid": qid, "tags": r.get("tags") or [], "query": r["query"],
                            "givens": r.get("givens"), "modelPath": model, "count": count,
                            "source": source_of(r["query"])}
+            if report:
+                merged[qid]["report"] = report.strip()
         if surface:
             # One query asked from two surfaces is still one query to time;
             # its runs are kept per surface, so the time splits by them.
@@ -485,7 +494,7 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
     calls += [call(i, bust) for i in range(2, a.repeats + 1)]
     row: dict[str, Any] = {k: q.get(k) for k in ("qid", "tags", "query", "givens",
                                                  "modelPath", "source")}
-    for k in ("surfaces", "notebook", "loggedModelPath", "as_of", "as_of_form", "as_of_reason",
+    for k in ("surfaces", "report", "notebook", "loggedModelPath", "as_of", "as_of_form", "as_of_reason",
               "as_of_not_applied"):
         if q.get(k):
             row[k] = q[k]

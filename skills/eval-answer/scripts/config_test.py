@@ -123,7 +123,7 @@ class Performance(unittest.TestCase):
     def test_the_objective_defaults_and_takes_limits_and_prices(self):
         cfg = config.load(make_set({}))
         self.assertEqual((cfg.get("performance", "objective"),
-                          cfg.get("performance", "table_read_ms")), ("latency", 40.0))
+                          cfg.get("performance", "table_read_ms")), ("targets", 40.0))
         # Build cost is a limit with a default: a daily refresh, and an hour
         # of warehouse time a day to build in. A second is a slow query.
         self.assertEqual((cfg.get("performance", "max_staleness_hours"),
@@ -138,6 +138,25 @@ class Performance(unittest.TestCase):
         cfg = config.load(make_set({"eval.toml": "[performance]\n"
                                                  "source_bytes = { observations = 9.2e9 }\n"}))
         self.assertEqual(cfg.get("performance", "source_bytes"), {"observations": 9.2e9})
+
+    def test_a_domain_overrides_the_package_targets_and_serving_sets_where_tables_live(self):
+        cfg = config.load(make_set({"eval.toml": "[performance]\ntail_ms = 900\n"
+                                                 "[performance.domain.orders]\nfreshness_hours = 1\n"}))
+        self.assertEqual(cfg.get("performance", "domain"), {"orders": {"freshness_hours": 1.0}})
+        self.assertEqual(cfg.get("performance", "tail_ms"), 900.0)
+        self.assertEqual(config.table_storage(config.load(make_set({}))), "credible")
+        warehouse = config.load(make_set({"eval.toml": "[performance]\nserving = \"warehouse\"\n"}))
+        self.assertEqual(config.table_storage(warehouse), "warehouse")
+        old = config.load(make_set({"eval.toml": "[performance]\ntable_storage = \"either\"\n"}))
+        self.assertEqual(config.table_storage(old), "either")
+        both = config.load(make_set({"eval.toml": "[performance]\nserving = \"credible\"\n"
+                                                  "table_storage = \"warehouse\"\n"}))
+        with self.assertRaises(SystemExit) as e:
+            config.table_storage(both)
+        self.assertIn("delete table_storage", str(e.exception))
+        with self.assertRaises(config.ConfigError) as e:
+            config.load(make_set({"eval.toml": "[performance.domain.orders]\ntail = 800\n"}))
+        self.assertIn("freshness_hours and tail_ms", str(e.exception))
 
     def test_bad_values_say_what_was_expected(self):
         for text, expect in (("budget_ms = 0", "at least 1"),
