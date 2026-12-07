@@ -115,8 +115,11 @@ of up to 3 candidates and what became of each. Candidates are screened on
    or the turn limit ran out), end with why: `R end --status stopped --reason
    budget_reached` or `--reason turn_limit`. The app then shows the open
    candidate as "stopped before it was decided", with that reason.
-6. **Rebuild the history app:** "Rebuild the app" in `build-history-app.md`,
-   in its own pull request. Never merge it. Rebuild it even when the run
+6. **The history app:** "Rebuild the app" in `build-history-app.md`
+   says whether this run needs one: with local storage the app is rebuilt
+   once and new rows show without it, and with merged tables an unchanged
+   `// Tables read:` line needs none. When it does, rebuild it in its own
+   pull request (none for a local copy), and never merge it. Rebuild it even when the run
    stopped early or kept nothing. When there is a model pull request, rebuild
    after `R pr` so the app shows it; on a host with one pull request per
    package, the app's is a second one.

@@ -111,8 +111,11 @@ effect is measured after a person publishes.
    the write-up in the reply. A person publishes. Never build a table: an
    editable copy cannot, and a build here would write into the warehouse.
 5. `R end`.
-6. **Rebuild the history app:** "Rebuild the app" in `build-history-app.md`,
-   in its own pull request. Never merge it. Rebuild it even when the run
+6. **The history app:** "Rebuild the app" in `build-history-app.md`
+   says whether this run needs one: with local storage the app is rebuilt
+   once and new rows show without it, and with merged tables an unchanged
+   `// Tables read:` line needs none. When it does, rebuild it in its own
+   pull request (none for a local copy), and never merge it. Rebuild it even when the run
    stopped early or kept nothing.
 
 **The next step, offered in the reply.** A forecast is not a measurement,

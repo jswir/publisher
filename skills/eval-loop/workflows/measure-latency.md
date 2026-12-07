@@ -99,8 +99,11 @@ replay on the host after it is published. `../reference/optimizing-locally.md`,
    replayed make the total smaller than it should be: say how many, and leave
    them out of any comparison.
 5. `R end`.
-6. **Rebuild the history app:** "Rebuild the app" in `build-history-app.md`,
-   in its own pull request. Never merge it.
+6. **The history app:** "Rebuild the app" in `build-history-app.md`
+   says whether this run needs one: with local storage the app is rebuilt
+   once and new rows show without it, and with merged tables an unchanged
+   `// Tables read:` line needs none. When it does, rebuild it in its own
+   pull request (none for a local copy), and never merge it.
 
 **Reply:** first, this run's page in the history app. Then the workload and
 why, queries timed and failed, the p50, the p95 and the share over 1 second

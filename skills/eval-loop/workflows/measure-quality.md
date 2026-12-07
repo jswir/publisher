@@ -42,8 +42,11 @@ its conductor must never have seen a key (the blind rule in `concepts.md`).
    report their share and its range. `model_ambiguous` flips are model gaps
    worth naming; list them by question id.
 6. `R end`.
-7. **Rebuild the history app:** "Rebuild the app" in `build-history-app.md`,
-   in its own pull request. Never merge it.
+7. **The history app:** "Rebuild the app" in `build-history-app.md`
+   says whether this run needs one: with local storage the app is rebuilt
+   once and new rows show without it, and with merged tables an unchanged
+   `// Tables read:` line needs none. When it does, rebuild it in its own
+   pull request (none for a local copy), and never merge it.
 
 **Reply:** first, this run's page in the history app. Then what search
 found, before any pass rate: run `retrieval_points -> in_run` with
