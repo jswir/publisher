@@ -286,6 +286,7 @@ DRY_RUNS = ("serves", "no_table_serves", "not_checkable", "not_run")
 
 V = None  # any value
 from set_store import CASE_STATES, GOLDEN_STATUSES, REVIEW_DECISIONS  # noqa: E402
+import rules  # noqa: E402
 # The tables that hold the eval set rather than a run's results.
 SET_TABLES = ("case", "golden", "review", "case_ask", "set_meta")
 # What one answer's verdict means: it passed, it failed, the judge said
@@ -434,7 +435,12 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # The fastest of the query's repeats: with max_ms, its noise band.
         ("min_ms", "double", V),
         # The replayed query, and how often the workload says it ran.
-        ("query_text", "varchar", V), ("times_run", "double", V)]),
+        ("query_text", "varchar", V), ("times_run", "double", V),
+        # What answered the last timed call (its path report's tableId; null
+        # when live or unknown), where it ran (rules.ran_on), and the case's
+        # tags, comma-joined: a cache hit rate is set per tag.
+        ("table_id", "varchar", V), ("engine", "varchar", (rules.WAREHOUSE, rules.LAKE, "")),
+        ("tags", "varchar", V)]),
     # `issue_id` is the diagnosis's own id, new each run. `issue_key` names
     # the same gap from run to run: a hash of its target, code and component.
     "issue": (("run_id", "issue_id", "qid"), [
@@ -1953,12 +1959,15 @@ def issue_key(target: str, code: str | None, component: str | None) -> str:
 
 
 def served(v) -> str:
-    """The exporter writes served_from as a JSON list; store its names, comma-joined."""
+    """The exporter writes served_from as a JSON list (query_replay sorts
+    it); store its names once each, comma-joined. `storage` is the retired
+    name for `extract` (reference/latency-data.md): read, never written."""
     try:
         v = json.loads(v) if isinstance(v, str) else v
     except ValueError:
-        return v
-    return ",".join(map(str, v)) if isinstance(v, list) else (v or "")
+        pass
+    names = v if isinstance(v, list) else [x for x in str(v or "").split(",") if x]
+    return ",".join(dict.fromkeys(rules.EXTRACT if str(x) == rules.RETIRED_EXTRACT else str(x) for x in names))
 
 
 def host_of(url: str | None) -> str | None:
@@ -2025,12 +2034,22 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
             write_issues(a, st, run, rid)
         out.update({k: v for k, v in q.items() if k not in ("rows", "detail")})
     else:
+        raw = {r.get("qid"): r for r in ex.read_jsonl(run / "results.jsonl")} \
+            if (run / "results.jsonl").is_file() else {}
+
+        def answered(t: dict) -> dict:
+            sb = (raw.get(t.get("qid")) or {}).get("served_by")
+            return sb if isinstance(sb, dict) else {}
         write(a.out, "timing", rid, [{
             **base_row(st), "run_id": rid, "query_id": t.get("qid"), "source_name": t.get("source"),
             "median_ms": t.get("median_ms"), "max_ms": t.get("max_ms"), "served_from": served(t.get("served_from")),
             "bytes": t.get("query_cost_bytes"), "rows_sha": t.get("rows_sha"),
             "stable": not t.get("unstable_rows"), "error": clip("timing", "error", t.get("error"), one_line=True), "min_ms": t.get("min_ms"),
-            "query_text": clip("timing", "query_text", t.get("query")), "times_run": t.get("count")}
+            "query_text": clip("timing", "query_text", t.get("query")), "times_run": t.get("count"),
+            "table_id": answered(t).get("tableId"),
+            "engine": rules.ran_on(answered(t).get("kind"), answered(t).get("tier"),
+                                   (raw.get(t.get("qid")) or {}).get("served_from")),
+            "tags": ",".join((raw.get(t.get("qid")) or {}).get("tags") or []) or None}
             for t in ex.rows_timings(run, meta)])
     if cid and (role in ("candidate", "confirm") or rerun):
         write(a.out, "candidate_run", f"{rid}_{role_code(link_role or role, cand)}", [{

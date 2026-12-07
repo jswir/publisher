@@ -67,7 +67,8 @@ WAREHOUSE = "warehouse"
 LAKE = "credible"
 # The tiers a path report or `servedFrom` names for the lake: `extract`
 # today, `storage` on an older server.
-LAKE_TIERS = ("extract", "storage")
+EXTRACT, RETIRED_EXTRACT = "extract", "storage"
+LAKE_TIERS = (EXTRACT, RETIRED_EXTRACT)
 
 
 def ran_on(served_kind: str | None, tier: str | None = None,

@@ -65,6 +65,9 @@ class FakeEval:
         self.attempt: dict = {}  # extra fields of every attempt event
         self.score: dict = {}    # extra fields of every score event
         self.after_run = None    # called after a quality run is written
+        self.replay_extra: dict[int, dict] = {}  # extra fields of a replay's row i
+        self.replay_meta: dict = {}      # extra fields of a replay's run.json
+        self.replay_summary: dict = {}   # a replay's summary.json
 
     def __call__(self, words, env_file, capture=False):
         self.calls.append(list(words))
@@ -116,8 +119,14 @@ class FakeEval:
                 {"qid": f"w{i}", "source": "s", "median_ms": 100.0 * (i + 1), "max_ms": 120.0,
                  "min_ms": 90.0, "query": "run: s -> v", "count": 4,
                  # the warehouse reports the bytes it read for some rows, and none for others
-                 "query_cost_bytes": 5000 * (i + 1) if i < 2 else None}) + "\n"
+                 "query_cost_bytes": 5000 * (i + 1) if i < 2 else None,
+                 **self.replay_extra.get(i, {})}) + "\n"
                 for i in range(3)))
+            if self.replay_meta:
+                meta = json.loads((d / "run.json").read_text())
+                (d / "run.json").write_text(json.dumps({**meta, **self.replay_meta}))
+            if self.replay_summary:
+                (d / "summary.json").write_text(json.dumps(self.replay_summary))
             return 0, ""
         if words[:2] == ["SCRIPT", "flip_triage.py"]:
             a, b = pathlib.Path(flag("--a")), pathlib.Path(flag("--b"))
@@ -1301,6 +1310,27 @@ class LatencyTest(Base):
         self.R("begin", "--task", "measure-latency", "--target", TARGET, "--origin", "hosted")
         self.assertEqual(self.R("measure", "--workload", str(wl))[0], 0)
         self.assertEqual(len(self.rows("opt_timing__")), 3)
+
+    def test_a_timing_row_says_what_answered_it_where_it_ran_and_its_tags(self):
+        # The first row a stored copy in the lake answered, under the retired tier name.
+        self.fake.replay_extra = {
+            0: {"served_from": ["storage"], "tags": ["dashboard", "daily"],
+                "served_by": {"kind": "materialized", "tableId": "t-s-1", "tier": "storage"}},
+            1: {"served_from": ["none"], "served_by": {"kind": "live"}}}
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        self.assertEqual(self.R("measure")[0], 0)
+        rows = {r["query_id"]: r for r in self.rows("opt_timing__")}
+        self.assertEqual({k: rows["w0"][k] for k in ("served_from", "table_id", "engine", "tags")},
+                         {"served_from": "extract", "table_id": "t-s-1", "engine": record.rules.LAKE,
+                          "tags": "dashboard,daily"})
+        self.assertEqual({k: rows["w1"][k] for k in ("served_from", "table_id", "engine", "tags")},
+                         {"served_from": "none", "table_id": "", "engine": "warehouse", "tags": ""})
+
+    def test_served_from_is_a_set_and_never_writes_the_retired_name(self):
+        self.assertEqual(record.served('["none", "database", "none"]'), "none,database")
+        self.assertEqual(record.served(["storage", "none", "extract"]), "extract,none")
+        self.assertEqual(record.served("database,none"), "database,none")
+        self.assertEqual(record.served(None), "")
 
     def test_dry_walk_to_predict_and_pr(self):
         self.R("begin", "--task", "improve-latency", "--target", TARGET, "--origin", "hosted")
