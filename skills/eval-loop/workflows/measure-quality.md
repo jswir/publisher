@@ -45,7 +45,14 @@ its conductor must never have seen a key (the blind rule in `concepts.md`).
 7. **Rebuild the history app:** "Rebuild the app" in `build-history-app.md`,
    in its own pull request. Never merge it.
 
-**Reply:** first, this run's page in the history app. Then the
+**Reply:** first, this run's page in the history app. Then what search
+found, before any pass rate: run `retrieval_points -> in_run` with
+`+ { where: workflow_run_id = '<W>' }` when you rebuild the app, take run b,
+and say it as the app does: "Search found everything the answer needed for
+`found` of `checked` questions. Of those, `found_right` were answered
+right." Then how many of the rest were wrong (`missed_wrong`, a gap the
+model owner can fix) and how many could not be checked (`not_checkable`).
+These are counts only. Then the
 recently-asked headline of this check (its row of `recently_asked ->
 by_check`, run when you rebuild the app; `concepts.md`, "Recently asked"),
 or, with no asks in its window, say the number is the test split. Then

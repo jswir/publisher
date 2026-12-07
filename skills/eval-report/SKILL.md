@@ -144,6 +144,7 @@ it becomes a good one.
 
 ## The result
 
+<what search found: the "search found" line the run printed, as written>
 **N of M decided (P%).**   <-- or: **No pass rate.** See "Eval failures" below.
 
 | qid | question | verdict |
@@ -194,6 +195,27 @@ Malloy the answerer wrote that would not run, and whether it recovered.
 
 ## What to do next
 ```
+
+### Retrieval leads the result
+
+If search returns the right data, the agent is most of the way to a right
+answer. So "The result" opens with what search found, before the pass rate,
+in the sentence the run prints on its `search found` line (and stores in
+`run.json` as `retrievalSplit`, from `score_retrieval.split_line`): "Search
+found everything the answer needed for 41 of 50 cases. Of those, 37 were
+answered right." Copy it; do not reword it. It splits the scored answers
+four ways, and each group has its own owner:
+
+| Search found everything the key names? | Answer | What it means |
+|---|---|---|
+| yes | right | nothing to fix |
+| yes | wrong | the answerer's construction or reading: the last part of the work |
+| no | right anyway | luck, or the key names more than the answer needs |
+| no | wrong | a retrieval or model documentation gap, the part the model owner can fix |
+
+A case whose key names no entity is "not checkable" and is counted apart,
+never as found. Name the counts and the groups; never print a key's value,
+or which entities a key names, in the report (the blind rule).
 
 ### "What to do next" is a checklist, and most of it is derived
 
