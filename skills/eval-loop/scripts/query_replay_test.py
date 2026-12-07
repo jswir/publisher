@@ -13,6 +13,7 @@ import tempfile
 import threading
 import unittest
 import unittest.mock
+import urllib.error
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -535,6 +536,7 @@ class Replay(unittest.TestCase):
         # The stub has no status route, so the release is unknown, not guessed.
         self.assertIn("publisherVersion", meta)
         self.assertIsNone(meta["publisherVersion"])
+        self.assertEqual(meta["publisherVersionOf"], "local")
         self.assertEqual(StubPublisher.bodies[-1]["versionId"], "1.0.0")
         rows = [json.loads(x) for x in (d / "results.jsonl").read_text().splitlines()]
         self.assertEqual([r["qid"] for r in rows], ["q1", "q2"])
@@ -922,6 +924,42 @@ class SameAnswersOnAGrowingLog(unittest.TestCase):
         new = [{**old[0], "rows_sha": "2", "rows": b}]
         c = qr.compare(old, new, 0.2)
         self.assertEqual((c["rows_changed"], c["within_float_tolerance"], c["blocked"]), ([], ["q"], False))
+
+class AnsweringVersion(unittest.TestCase):
+    """Which release ran the queries: the host's behind a proxy, never the local one."""
+
+    def served(self, answers):
+        def get_json(base, path, timeout=30):
+            key = f"{base.rstrip('/')}/{path}"
+            if key not in answers:
+                raise urllib.error.URLError("no route")
+            return answers[key]
+        return unittest.mock.patch.object(qr.publisher_rest, "get_json", side_effect=get_json)
+
+    LOCAL = "http://127.0.0.1:4000"
+    PROXY = [{"name": "wh", "type": "publisher",
+              "publisherConnection": {"connectionUri":
+                                      "https://org.example.com/api/v0/environments/prod/connections/wh"}}]
+
+    def test_behind_a_proxy_the_host_s_release_is_recorded_and_labelled(self):
+        with self.served({f"{self.LOCAL}/api/v0/status": {"version": "0.18.1"},
+                          f"{self.LOCAL}/api/v0/environments/e/connections": self.PROXY,
+                          "https://org.example.com/api/v0/status": {"version": "0.18.11"}}):
+            got = qr.answering_version(self.LOCAL, "e", "p")
+        self.assertEqual(got, {"version": "0.18.11", "of": "host", "local": "0.18.1"})
+
+    def test_a_host_that_does_not_say_is_unknown_not_the_local_release(self):
+        with self.served({f"{self.LOCAL}/api/v0/status": {"version": "0.18.1"},
+                          f"{self.LOCAL}/api/v0/environments/e/packages/p/connections": self.PROXY}):
+            got = qr.answering_version(self.LOCAL, "e", "p")
+        self.assertEqual(got, {"version": None, "of": "host", "local": "0.18.1"})
+
+    def test_with_no_proxy_the_local_release_ran_them(self):
+        with self.served({f"{self.LOCAL}/api/v0/status": {"version": "0.18.1"},
+                          f"{self.LOCAL}/api/v0/environments/e/connections": [{"type": "duckdb"}]}):
+            got = qr.answering_version(self.LOCAL, "e", "p")
+        self.assertEqual(got, {"version": "0.18.1", "of": "local", "local": "0.18.1"})
+
 
 if __name__ == "__main__":
     unittest.main()

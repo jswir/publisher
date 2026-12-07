@@ -60,8 +60,8 @@
                "size": 1870
             },
             "scripts/ledger.py": {
-               "digest": "sha256:918f1410b1c3e99d6267acd12e9bb3ded75d59f068968710533bfc3fc376d6c0",
-               "size": 31594
+               "digest": "sha256:b4b4890a3567b9142ec179cb9008b6d36973dc19f3fe05b531eaf6c87ba143ac",
+               "size": 31802
             },
             "scripts/mcp_payload.py": {
                "digest": "sha256:354d1fe8a8863c6983625359f2b9cd0dfcb90c7f45502bc41758645b1f839df3",
@@ -479,8 +479,8 @@
                "size": 9710
             },
             "scripts/query_replay.py": {
-               "digest": "sha256:b1ecb2ae3a602542b8e125ae5e8197db6bba30ee17a101e31c47dfc79961e0e1",
-               "size": 67761
+               "digest": "sha256:dbf7feac8142dead166091677292580ce54ce3ddc9028bdb73d2179d4e469ea1",
+               "size": 69820
             },
             "scripts/reconcile_jobs.py": {
                "digest": "sha256:40cde7181fcff62168ac28d68adb24460640bcbc30faf716eada55890de1a31c",

@@ -87,6 +87,7 @@ import pathlib
 import posixpath
 import re
 import statistics
+import urllib.parse
 import sys
 from typing import Any, Callable
 
@@ -326,6 +327,38 @@ def canon_coarse(v: Any) -> Any:
     if isinstance(v, list):
         return [canon_coarse(x) for x in v]
     return v
+
+
+# --------------------------------------------------------------------------- server
+
+def answering_version(base: str, environment: str, package: str) -> dict[str, Any]:
+    """The release of the server that ran the queries, and which server it
+    is (`of`): the local Publisher, or, when the package reaches its
+    warehouse through a proxy (a `publisher` connection), the host behind
+    it. The host's release is read from its own `GET /api/v0/status`, at
+    the origin of the connection's `connectionUri`. When the host does not
+    say, the version is None (unknown), never the local one, which is kept
+    apart as `local`."""
+    local = publisher_rest.server_version(base)
+    hosts: list[str] = []
+    env = f"api/v0/environments/{urllib.parse.quote(environment)}"
+    for path in (f"{env}/connections", f"{env}/packages/{urllib.parse.quote(package)}/connections"):
+        try:
+            got = publisher_rest.get_json(base, path)
+        except Exception:                                   # noqa: BLE001 - a route a server lacks
+            continue
+        for c in got if isinstance(got, list) else []:
+            if isinstance(c, dict) and c.get("type") == "publisher":
+                uri = str((c.get("publisherConnection") or {}).get("connectionUri") or "")
+                origin = uri.split("/api/", 1)[0] if "/api/" in uri else ""
+                if origin and origin not in hosts:
+                    hosts.append(origin)
+    if not hosts:
+        return {"version": local, "of": "local", "local": local}
+    if len(hosts) == 1:
+        return {"version": publisher_rest.server_version(hosts[0]), "of": "host", "local": local}
+    # Several hosts: no one release ran every query.
+    return {"version": None, "of": "host", "local": local}
 
 
 # --------------------------------------------------------------------------- path
@@ -1137,6 +1170,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         # should be at least.
         summary["compare"]["sameVersion"] = bool(
             version and (was.get("package"), was.get("packageVersion")) == (a.package, version))
+    answered = answering_version(a.publisher, a.environment, a.package)
     pins: dict[str, Any] = {
         "runId": a.out.name, "label": a.label, "target": "local", "answererModel": None,
         "phase": PHASE, "started": started, "status": status,
@@ -1152,9 +1186,12 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         if a.queries and pathlib.Path(a.queries).is_file() else None,
         "environment": a.environment, "package": a.package, "modelPath": default_model,
         "asOf": getattr(a, "as_of", None), "publisher": a.publisher,
-        # The release that answered: a null byte count from an older server
-        # (or a host behind a proxy running one) is traced to it here.
-        "publisherVersion": publisher_rest.server_version(a.publisher), "repeats": a.repeats, "cold": getattr(a, "cold", False) is True, "budgetMs": a.budget_ms,
+        # The release that ran the queries: a null byte count from an older
+        # server is traced to it here. Behind a proxy that is the host's
+        # release (None when the host does not say), never the local one;
+        # `publisherVersionOf` says which server it is.
+        "publisherVersion": answered["version"], "publisherVersionOf": answered["of"],
+        "localPublisherVersion": answered["local"], "repeats": a.repeats, "cold": getattr(a, "cold", False) is True, "budgetMs": a.budget_ms,
         "latencyBand": a.band, "materialization": mat,
         "materializationMode": summary["materialization_mode"],
         "harnessVersion": ledger.skills_git_sha(),
