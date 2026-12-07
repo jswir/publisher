@@ -103,6 +103,12 @@ if __name__ == "__main__":
 class RedactShortFigures(unittest.TestCase):
     """A blind reader sees no key value, a short rate or small count included."""
 
+    def test_a_kept_word_is_never_rewritten_but_the_same_text_elsewhere_is(self):
+        key = [{"tool": "lookup_rows"}, {"tool": "route"}]
+        text = "The component lookup_rows/route failed; the answer named lookup_rows, then route."
+        self.assertEqual(gl.redact(text, [(key, "")], keep=("lookup_rows/route",)),
+                         "The component lookup_rows/route failed; the answer named [golden], then [golden].")
+
     def test_a_rate_written_as_a_percent_is_redacted(self):
         out = gl.redact("The correct failure rate is 4.2%, or 0.042.", [(0.0423, "")])
         self.assertEqual(out, "The correct failure rate is [golden], or [golden].")

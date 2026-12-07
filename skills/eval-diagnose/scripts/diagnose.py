@@ -223,8 +223,14 @@ def golden_case(case: dict[str, Any], set_dir: pathlib.Path | None) -> tuple[Any
 def redacted(obj: Any, cases: list[dict[str, Any]], set_dir: pathlib.Path | None) -> Any:
     """What this script writes for a reader who must not see goldens (the
     conductor of an improve loop): every golden value of `cases` replaced. The
-    transcripts under artifacts/ keep everything, and are not for that reader."""
-    return golden_leak.redact_obj(obj, [golden_case(c, set_dir) for c in cases])
+    transcripts under artifacts/ keep everything, and are not for that reader.
+    Publisher's tool names and the component values are never rewritten: a
+    key may hold a tool name as a value, and `get_context/model` read as
+    `[golden]/model`. A key whose value is a tool name is the cost: that
+    name stays visible."""
+    from run_baseline import PUBLISHER_MCP_TOOLS
+    return golden_leak.redact_obj(obj, [golden_case(c, set_dir) for c in cases],
+                                  keep=(*PUBLISHER_MCP_TOOLS, *COMPONENTS))
 
 
 # Thin on purpose. The skill says how to diagnose; this says what to look at and

@@ -797,6 +797,17 @@ class GoldenValuesAreRedacted(unittest.TestCase):
         self.assertEqual(got["owner"], "model")
         self.assertEqual(set(got), set(diag))  # keys are kept
 
+    def test_tool_names_and_components_are_not_rewritten(self):
+        # A key that holds tool names as values, as a key over agent logs can.
+        cases = [{"qid": "q3", "golden": {"kind": "rows", "value": [
+            {"tool": "get_context", "calls": 4120}, {"tool": "model", "calls": 880}]}}]
+        diag = {"component": "get_context/model",
+                "diagnosis": "The answerer called get_context twice, then execute_query; it said 4,120."}
+        got = diagnose.redacted(diag, cases, None)
+        self.assertEqual(got["component"], "get_context/model")
+        self.assertEqual(got["diagnosis"],
+                         "The answerer called get_context twice, then execute_query; it said [golden].")
+
     def test_only_the_named_cases_are_used(self):
         self.assertIn("98,213", diagnose.redacted("98,213", self.CASES[:1], None))
 

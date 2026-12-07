@@ -34,14 +34,15 @@ the acceptance check until it is made.
 must not see goldens (the conductor of an improve loop reading a diagnosis): every
 figure that states a case's answer, by the rules above, and every exact value
 of its key, numbers of two or more digits and texts of three or more
-characters, becomes `[golden]`.
+characters, becomes `[golden]`. A word the caller names in `keep` (diagnose
+names Publisher's tool names and its component values) is left whole.
 """
 from __future__ import annotations
 
 import pathlib
 import re
 import sys
-from typing import Any
+from typing import Any, Iterable
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent
                        / "eval-answer" / "scripts"))
@@ -181,12 +182,32 @@ def _short_figures(text: str, values: list[float]) -> list[tuple[int, int]]:
     return out
 
 
-def redact(text: str, cases: list[tuple[Any, str]], mark: str = MARK) -> str:
+def _hold(text: str, keep: Iterable[str]) -> tuple[str, list[str]]:
+    """`text` with each word of `keep` swapped for a placeholder that no
+    figure or key value can match, and the words in order, for `_restore`."""
+    held: list[str] = []
+    for w in sorted({w for w in keep if w}, key=len, reverse=True):
+        def swap(m: re.Match) -> str:
+            held.append(m.group(0))
+            return "\ue000" + chr(0xE100 + len(held) - 1) + "\ue000"
+        text = re.sub(rf"(?<![\w]){re.escape(w)}(?![\w])", swap, text)
+    return text, held
+
+
+def _restore(text: str, held: list[str]) -> str:
+    return re.sub("\ue000(.)\ue000", lambda m: held[ord(m.group(1)) - 0xE100], text)
+
+
+def redact(text: str, cases: list[tuple[Any, str]], mark: str = MARK,
+           keep: Iterable[str] = ()) -> str:
     """`text` with every golden value of `cases` replaced by `mark`. Each case
     is (its key, `accepted_text(golden)`). Stricter than `check`: a short rate
-    or a small count that states a key value is replaced too."""
+    or a small count that states a key value is replaced too. A word of
+    `keep` (a tool name, a diagnosis component) is never rewritten, nor any
+    part of it, even when a key holds the same text."""
     if not text or not cases:
         return text
+    text, held = _hold(text, keep)
     wanted = [targets(key, acc) for key, acc in cases]
     spans = [(f.start, f.end) for f in quoted_figures(text)
              if any(leaks(f, v, r) for v, r in wanted)]
@@ -200,15 +221,17 @@ def redact(text: str, cases: list[tuple[Any, str]], mark: str = MARK) -> str:
     for f in forms:
         # Not inside a longer word or number: 2023 in PFW_2023 or 12023 stays.
         text = re.sub(rf"(?<![\w.,]){re.escape(f)}(?![\w]|[.,]\d)", mark, text, flags=re.I)
-    return text
+    return _restore(text, held)
 
 
-def redact_obj(obj: Any, cases: list[tuple[Any, str]], mark: str = MARK) -> Any:
+def redact_obj(obj: Any, cases: list[tuple[Any, str]], mark: str = MARK,
+               keep: Iterable[str] = ()) -> Any:
     """`redact` over every string in a JSON value, keys left alone."""
+    keep = tuple(keep)
     if isinstance(obj, str):
-        return redact(obj, cases, mark)
+        return redact(obj, cases, mark, keep)
     if isinstance(obj, dict):
-        return {k: redact_obj(v, cases, mark) for k, v in obj.items()}
+        return {k: redact_obj(v, cases, mark, keep) for k, v in obj.items()}
     if isinstance(obj, list):
-        return [redact_obj(v, cases, mark) for v in obj]
+        return [redact_obj(v, cases, mark, keep) for v in obj]
     return obj
