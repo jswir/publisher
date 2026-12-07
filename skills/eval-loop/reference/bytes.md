@@ -38,8 +38,12 @@ reads no data and is free.
 
 `simulate --check <sim> --against <replay> --reconcile-jobs` also compares the bytes the replay's calls reported with BigQuery's own job log. It is optional and read-only.
 
-1. Each timed call in a replay keeps its `queryCorrelationId`. Publisher labels each BigQuery job it runs with that id as `query_id`.
-2. The check reads `region-<region>.INFORMATION_SCHEMA.JOBS` for those labels (`--bq-region`, default `us`), and adds up each query's jobs.
-3. It reports how many calls matched a job, and the reported bytes against what the log says was processed and billed, as a percentage difference. Billed bytes include BigQuery's minimum a query.
+1. It reads `region-<region>.INFORMATION_SCHEMA.JOBS` (`--bq-region`, default `us`) for the replay's jobs.
+2. It ties each job to the call that ran it, and says how (`matched_by`):
+   - `query_id`: Publisher labels each BigQuery job with the call's `queryCorrelationId` as `query_id`, and the replay keeps each call's id.
+   - `tables_and_time`, for a query none of whose calls matched by label. Through a proxy, the host labels each job itself, with its own `query_id`, and drops ours. Then a job is tied to a call when it read exactly the tables in the query's compiled SQL (its `referenced_tables`) and started during the call. The replay keeps each call's start and end (`call_log`) and each source count's (`source_rows_calls` in the summary). A replay from before those were kept has only the run's window: a query is then matched only when exactly one job a call read its tables, taken in order, the warm-up first.
+3. It reports how many calls matched each way, and the reported bytes against what the log says was processed and billed, as a percentage difference. Billed bytes include BigQuery's minimum a query.
 
-A call no job matched is counted as unmatched, never as 0 bytes. Reading the job log is a real query, billed at its minimum. Without direct BigQuery access (the `bq` command, a `bigquery` connection, a project), it skips and says why. Through a proxy, `--bq-project` reads the job log from that project directly.
+Nothing is guessed. A job two replayed queries could have run stays unmatched, and so do those queries, with the reason. A query whose tables are unknown (its compile was refused) is unmatched, and a job during one of its calls is not given to a neighbour. Every job in the window that matched no call is listed, with why. A call no job matched is counted as unmatched, never as 0 bytes, and with no query compared the totals are unknown, not 0.
+
+Reading the job log is a real query, billed at its minimum. Without direct BigQuery access (the `bq` command, a `bigquery` connection, a project), it skips and says why. Through a proxy, `--bq-project` reads the job log from that project directly.

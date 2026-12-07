@@ -87,6 +87,7 @@ import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts
 
 import argparse
 import csv
+import datetime
 import json
 import math
 import pathlib
@@ -2652,7 +2653,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--reconcile-jobs", action="store_true",
                     help="with --check: compare the bytes the replay's calls reported with "
                          "BigQuery's job log (INFORMATION_SCHEMA.JOBS, matched on the query_id "
-                         "label). Read-only, and billed as one small query. Needs direct BigQuery "
+                         "label, else on the tables each job read and when). Read-only, and billed "
+                         "as one small query. Needs direct BigQuery "
                          "access: through a proxy it skips and says why, unless --bq-project names a project to "
                          "read the log from directly")
     ap.add_argument("--bq-region", default="us",
@@ -2694,10 +2696,21 @@ def main(argv: list[str] | None = None) -> int:
                     (meta.get("materialization") or {}).get("builds"), a.option)
         if a.reconcile_jobs:
             # Optional, read-only: the bytes the calls reported beside what
-            # BigQuery's job log says they processed and billed.
+            # BigQuery's job log says they processed and billed. Every query
+            # that ran is passed, so each job can be tied to its call; the
+            # summary has when the source counts ran. A replay that kept no
+            # call times ended by the time its results were written.
+            replay_dir = runs / a.against
+            try:
+                summary = json.loads((replay_dir / "summary.json").read_text())
+            except (OSError, ValueError):
+                summary = {}
+            results = replay_dir / "results.jsonl"
+            ended = datetime.datetime.fromtimestamp(results.stat().st_mtime, datetime.timezone.utc).isoformat()
             got["jobs_reconcile"] = reconcile_jobs.run(
                 cfg.model_publisher(), cfg.get("model", "environment"), cfg.get("model", "package"),
-                read_replay(runs / a.against), a.bq_region, a.bq_project, meta.get("started"))
+                ledger.read_jsonl(results), a.bq_region, a.bq_project, meta.get("started"),
+                counts=summary.get("source_rows_calls"), ended=ended)
         out = sims / a.check / f"check-{a.against}.json"
         out.write_text(json.dumps(got, indent=1))
         for line in reconcile_jobs.lines(got.get("jobs_reconcile")):
