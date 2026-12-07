@@ -3439,7 +3439,17 @@ class SchemaTest(unittest.TestCase):
         """The views the app runs whole, or (`filtered`) only filtered to one
         run, measurement, answer, question, candidate or query."""
         app = (HERE.parent / "templates" / "history-package" / "public" / "app.js").read_text()
-        return set(re.findall(r"one\('(\w+)', '(\w+)'," if filtered else r"'run: (\w+) -> (\w+)'", app))
+        if filtered:
+            return set(re.findall(r"one\('(\w+)', '(\w+)',", app))
+        return {(m[0] or m[2], m[1] or m[3]) for m in re.findall(r"'run: (\w+) -> (\w+)'|all\('(\w+)', '(\w+)'\)", app)}
+
+    def test_every_app_query_is_scoped_to_one_target_but_the_picker(self):
+        """The model holds every target's history: a query the app sends
+        whole would show another target's rows."""
+        app = (HERE.parent / "templates" / "history-package" / "public" / "app.js").read_text()
+        self.assertEqual(set(re.findall(r"'run: (\w+) -> (\w+)'", app)), {("targets", "picker")})
+        self.assertIn("const all = (source, view) => `run: ${source} -> ${view} ${scope()}`", app)
+        self.assertIn("const one = (source, view, field, id) => `run: ${source} -> ${view} ${scope(", app)
 
     def test_the_app_views_exist(self):
         model = history_model.build({t: [] for t in record.SCHEMA}, "duckdb")

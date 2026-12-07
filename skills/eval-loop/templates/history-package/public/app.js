@@ -1,5 +1,6 @@
-// The optimize history app, on the data app kit (malloy-html-data-apps). Written into <target>-opt/public/ by
-// eval-loop/scripts/history_model.py; fix it in the template, never in a copy.
+// The optimize history app, on the data app kit (malloy-html-data-apps). Written into the history package's public/
+// (one package per environment, holding every target's history) by eval-loop/scripts/history_model.py; fix it in the
+// template, never in a copy. It shows one target at a time: ?target=<package> in the address.
 //
 // Who opens it: the modeler who asked for an optimize run, when it ends and when they review its pull request.
 // What it answers: what ran, what improved, what the questions and answers are, what the latency is, and why a pull
@@ -42,30 +43,39 @@ import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, count, by
   groupTries, tryWords, wasCut, withoutMoney } from './words.js'
 
 const MODEL = 'history.malloy'
-const one = (source, view, field, id) => `run: ${source} -> ${view} + { where: ${field} = ${S.lit(id)} }`
+// The target this page shows: ?target=<package> in the address, kept as links move between pages (they change only
+// the part after #). The model holds every target's history, so every query is scoped to it. With no target named,
+// start() asks the model which targets there are and opens the most recently run one.
+const TARGET = new URLSearchParams(location.search).get('target') || document.documentElement.dataset.target || ''
+const scope = (more) => `+ { where: ${[`target = ${S.lit(TARGET)}`, more].filter(Boolean).join(', ')} }`
+const all = (source, view) => `run: ${source} -> ${view} ${scope()}`
+const one = (source, view, field, id) => `run: ${source} -> ${view} ${scope(`${field} = ${S.lit(id)}`)}`
+/** The address of this page for another target, at its Overview. */
+const targetHref = (t) => { const q = new URLSearchParams(location.search); q.set('target', t); return `?${q}#/` }
 // Every query the app runs. An id reaches a query only through S.lit, which escapes it.
 const Q = {
-  names: 'run: names -> every',
-  quality: 'run: quality_points -> trend',
-  stability: 'run: question_stability -> totals',
-  recent: 'run: recently_asked -> by_check',
-  windows: 'run: log_samples -> by_window',
-  latency: 'run: measurements -> latency_trend',
-  work: 'run: workflows -> work_by_kind',
-  attention: 'run: attention -> needs_person',
-  runs: 'run: workflows -> run_row',
-  candidates: 'run: candidates -> candidate_row',
-  questions: 'run: questions -> by_question',
-  options: 'run: options -> by_option',
-  setEvents: 'run: set_events -> by_day',
-  setMeasured: 'run: set_measured -> by_run',
-  story: 'run: candidate_evidence -> story',
-  trafficSources: 'run: timings -> traffic_by_source',
-  trafficQueries: 'run: timings -> traffic_by_query',
-  needTotals: 'run: needs -> totals',
-  needSources: 'run: needs -> by_source',
-  needEntities: 'run: needs -> by_entity',
-  mostAsked: 'run: questions -> most_asked',
+  targets: 'run: targets -> picker',
+  names: all('names', 'every'),
+  quality: all('quality_points', 'trend'),
+  stability: all('question_stability', 'totals'),
+  recent: all('recently_asked', 'by_check'),
+  windows: all('log_samples', 'by_window'),
+  latency: all('measurements', 'latency_trend'),
+  work: all('workflows', 'work_by_kind'),
+  attention: all('attention', 'needs_person'),
+  runs: all('workflows', 'run_row'),
+  candidates: all('candidates', 'candidate_row'),
+  questions: all('questions', 'by_question'),
+  options: all('options', 'by_option'),
+  setEvents: all('set_events', 'by_day'),
+  setMeasured: all('set_measured', 'by_run'),
+  story: all('candidate_evidence', 'story'),
+  trafficSources: all('timings', 'traffic_by_source'),
+  trafficQueries: all('timings', 'traffic_by_query'),
+  needTotals: all('needs', 'totals'),
+  needSources: all('needs', 'by_source'),
+  needEntities: all('needs', 'by_entity'),
+  mostAsked: all('questions', 'most_asked'),
   // One run, a part at a time: one query joining every table of a run at once took half a minute on a large run.
   run: (id) => [one('workflows', 'run_row', 'workflow_run_id', id), one('measurements', 'in_run', 'workflow_run_id', id), one('checks', 'in_run', 'workflow_run_id', id), one('check_splits', 'in_run', 'workflow_run_id', id),
     one('log_samples', 'in_run', 'workflow_run_id', id), one('flips', 'in_run', 'workflow_run_id', id)],
@@ -74,7 +84,7 @@ const Q = {
   splits: (id) => one('measurement_splits', 'by_split', 'run_id', id),
   answers: (id) => one('answers', 'by_question', 'run_id', id),
   timings: (id) => one('timings', 'by_query', 'run_id', id),
-  latestTimings: 'run: timings -> latest_replay',
+  latestTimings: all('timings', 'latest_replay'),
   candidateRuns: (id) => one('candidate_runs', 'of_candidate', 'candidate_id', id),
   optionRows: (id) => one('option_rows', 'for_row', 'query_id', id),
   option: (key) => one('options', 'by_option', '`key`', key),
@@ -330,8 +340,21 @@ function qualityWords(H) {
   if (H.from === 'few') return [b('Too few questions for a rate'), `: ${of(p.passed, p.scored)} answers right over both tries of the latest valid check, on ${plural(H.n, 'question')}.`]
   return 'Quality: no valid check yet.'
 }
+/** Which target the app shows, and a choice of the others: every target with history or on the list. */
+function targetPicker() {
+  const el = h('p', { class: 'built' }, 'Target: ', b(TARGET || 'none yet'))
+  kitQuery(Q.targets).then((rows) => {
+    const others = (rows || []).map((r) => r.target).filter((t) => t && t !== TARGET)
+    if (!others.length) return
+    const pick = h('select', { 'aria-label': 'Show another target' }, h('option', { value: '' }, 'Show another target…'),
+      ...others.map((t) => h('option', { value: t }, t)))
+    pick.addEventListener('change', () => { if (pick.value) location.assign(targetHref(pick.value)) })
+    el.append(' · ', pick)
+  }, () => {})
+  return el
+}
 function overview() {
-  return [builtAfter(), blocks(
+  return [targetPicker(), builtAfter(), blocks(
     block({
       kicker: 'What people use', span: 12, period: false, allowEmpty: true, reserve: 120, queries: () => [Q.trafficSources, Q.windows, Q.needTotals],
       what: USE_WHAT,
@@ -1397,12 +1420,23 @@ const glossaryPage = () => [pageHead('Glossary', 'Every word this app uses, in o
 const ENTITIES = { run: ['workflow_run_id', 'Run', runName], measurement: ['run_id', 'Measurement', measurementName], answer: ['answer_key', 'Answer', answerName], question: ['qid', 'Question', questionText],
   candidate: ['candidate_id', 'Candidate', candidateName], query: ['query_id', 'Query', (id) => `Query ${id}`], option: ['option_key', 'Option', (id) => `Option ${optionName(id)}`] }
 // The app starts at once: nothing is asked of the model before the first page is drawn. The names every page uses
-// are one query, sent beside the page's first ones. The target's name is in index.html (<html data-target>), which
-// history_model.py writes.
+// are one query, sent beside the page's first ones. With no target in the address, one query first asks which
+// targets there are, and the page opens on the most recently run one.
 function start() {
+  if (!TARGET) {
+    Publisher.query(MODEL, Q.targets).then((rows) => {
+      const first = (rows || []).map((r) => r.target).find(Boolean)
+      if (first) location.replace(targetHref(first) + location.hash.replace(/^#\/?/, ''))
+      else draw()
+    }, draw)
+    return
+  }
+  draw()
+}
+function draw() {
   const page = (id, title, render, more = {}) => ({ id, title, render, period: false, filters: false, ...more })
   dataApp({
-    title: 'Optimize history', sub: document.documentElement.dataset.target || '', theme: 'terminal', model: MODEL, source: 'workflows', date: null, recordNoun: 'runs', metrics: {},
+    title: 'Optimize history', sub: TARGET, theme: 'terminal', model: MODEL, source: 'workflows', date: null, recordNoun: 'runs', metrics: {},
     filters: Object.entries(ENTITIES).map(([key, [field, label]]) => ({ key, field, label, hidden: true, values: [] })),
     entities: Object.fromEntries(Object.entries(ENTITIES).map(([key, [field, label, name]]) => [key, { field, label, name }])),
     defaults: { period: 'all', compare: 'none' },

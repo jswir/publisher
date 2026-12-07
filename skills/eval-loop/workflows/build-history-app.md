@@ -91,6 +91,9 @@ run begins.
    is wrong or missing something, say so; the template is fixed in
    `eval-loop`, not in the copy.
 4. Reload the copy and run every view the app runs on its own:
+   `targets -> picker` (every target, for the app's picker; the only view
+   the app runs whole), then each of these with
+   `+ { where: target = '<target>' }`, as the app runs them:
    `names -> every` (what the app calls each run, measurement, question and
    candidate, in one answer), `quality_points -> trend`, `question_stability -> totals`,
    `measurements -> latency_trend`, `workflows -> work_by_kind`,
