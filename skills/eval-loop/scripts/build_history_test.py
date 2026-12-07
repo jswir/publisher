@@ -181,6 +181,25 @@ class DrillDown(History):
         p = read(data / "option_queries.csv")
         self.assertEqual([(r["qid"], r["count"], r["table_name"]) for r in p], [("q1", "3", "t")])
 
+    def test_a_latency_objective_keeps_its_options_without_seconds_a_day(self):
+        """`latency` is the default objective: its options and forecasts are
+        kept, and its p95 is never shown as seconds a day."""
+        sim = self.root / "w" / "simulations" / "s2"
+        sim.mkdir(parents=True)
+        (sim / "options.json").write_text(json.dumps({
+            "label": "s2", "tier": "estimate", "objective": {"objective": "latency"},
+            "options": [{"option": "baseline", "objective_after": 900, "tables": [], "feasible": True},
+                        {"option": "fastest", "objective_after": 50, "feasible": True,
+                         "tables": [{"kind": "rollup", "source": "o", "grain": ["g"]}]}],
+            "predictions": [{"option": "fastest", "qid": "q1", "source": "o", "count": 3,
+                             "before_ms": 900, "predicted_ms": 50, "table": "t"}]}))
+        build_history.build(self.cfg)
+        data = self.cfg.optimization_dir() / "data"
+        o = {r["option"]: r for r in read(data / "options.csv")}
+        self.assertEqual(sorted(o), ["baseline", "fastest"])
+        self.assertEqual((o["fastest"]["seconds_per_day"], o["fastest"]["baseline_seconds"]), ("", ""))
+        self.assertEqual([(r["qid"], r["source"]) for r in read(data / "option_queries.csv")], [("q1", "o")])
+
 
 if __name__ == "__main__":
     unittest.main()

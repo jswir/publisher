@@ -290,13 +290,15 @@ def option_rows(workdir: pathlib.Path) -> tuple[list[dict[str, Any]], list[dict[
             sim = json.loads(f.read_text())
         except (OSError, ValueError):
             continue
-        if (sim.get("objective") or {}).get("objective") not in (None, "weighted_ms"):
-            continue   # seconds a day are only defined for the weighted-time objective
+        # The objective's number is seconds a day only under the weighted-time
+        # objective; under `latency` or `p95_ms` it is a p95, so the seconds
+        # columns stay empty there. The options and forecasts are kept either way.
+        weighted = (sim.get("objective") or {}).get("objective") in (None, "weighted_ms")
         label = sim.get("label") or f.parent.name
         made = datetime.datetime.fromtimestamp(f.stat().st_mtime, datetime.timezone.utc).isoformat(timespec="seconds")
         base = next((o for o in sim.get("options") or [] if o.get("option") == "baseline"), {})
         for o in sim.get("options") or []:
-            sec = lambda v: None if v is None else round(v / 1000, 2)
+            sec = lambda v: None if v is None or not weighted else round(v / 1000, 2)
             opts.append({"simulation": label, "made_at": made, "option": o["option"],
                          "setpoints": ", ".join(o.get("also") or []) or None,
                          "how_found": o.get("how_found"), "kind": o.get("kind"),
