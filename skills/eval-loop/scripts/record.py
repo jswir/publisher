@@ -769,8 +769,19 @@ def candidate_id(wf: str, n: int) -> str:
     return f"{wf}_c{n}"
 
 
-def workflow_id(target: str, at: datetime.datetime) -> str:
-    return slug(target)[:16].strip("_") + "_" + at.strftime("%y%m%d%H%M")
+# A workflow run's id: the second it began (UTC) and six random hex digits,
+# `261204070312_3fa9c1`. It names no target (`target` is a column on every
+# row), so two targets, or two runs in one second, never share an id; an id
+# that named the target and the minute did, and the keyed tables kept one run.
+WORKFLOW_ID = re.compile(r"(\d{12})_[0-9a-f]{6}")
+
+
+def random_hex() -> str:
+    return os.urandom(3).hex()
+
+
+def workflow_id(at: datetime.datetime) -> str:
+    return at.strftime("%y%m%d%H%M%S") + "_" + random_hex()
 
 
 # ---------------------------------------------------------------- state
@@ -900,13 +911,13 @@ def command_step(a, st: State, words: list[str], run_id: str = "",
 
 
 def run_started(wf: str) -> str:
-    """When workflow run `wf` started, from its id (UTC, to the minute), as a
+    """When workflow run `wf` started, from its id (UTC, to the second), as a
     Malloy timestamp literal takes it: the start of this run's own asks in
     the logs (`sample-logs`)."""
-    m = re.search(r"_(\d{10})$", wf)
+    m = WORKFLOW_ID.fullmatch(wf)
     if not m:
         return ""
-    return datetime.datetime.strptime(m[1], "%y%m%d%H%M").strftime("%Y-%m-%d %H:%M:00")
+    return datetime.datetime.strptime(m[1], "%y%m%d%H%M%S").strftime("%Y-%m-%d %H:%M:%S")
 
 
 # The tasks that edit the target's files and reload them to measure the edit.
@@ -994,10 +1005,7 @@ def cmd_begin(a) -> int:
         return 0
     if not a.target:
         raise Refused("no workflow run to continue.", "R begin --task <task> --target <target>")
-    wf = workflow_id(a.target, utcnow())
-    if wf == st.get("workflow"):
-        raise Refused(f"workflow run {wf} was started this minute; a new one would reuse its id.",
-                      "wait a minute, or continue it: R begin --task <task> (no --target)")
+    wf = workflow_id(utcnow())
     known = {**st.get("known", {}), **{c["id"]: {"baseline": c.get("baseline"), "target": st.get("target"),
                                                "last": c.get("last"), "kind": c.get("kind")}
                                        for c in st.get("candidates", {}).values()}}
@@ -1037,7 +1045,7 @@ def resume(a) -> int:
                       "R begin --resume <W> --tables <file>")
     names = sorted({l.strip() for l in a.tables.read_text().splitlines() if l.strip()})
     target = a.target or set_target(a.set_dir)
-    if not target or not wf.startswith(slug(target)[:16].strip("_") + "_"):
+    if not target:
         raise Refused(f"cannot tell the target of {wf} from {a.set_dir}/eval.toml.",
                       "pass --target <target>")
     st = State()

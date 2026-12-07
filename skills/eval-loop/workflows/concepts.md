@@ -52,6 +52,8 @@ Two things about a target can be optimized:
 - **question**: one thing a person might ask the model. Storage calls it a
   `case`; both words mean the same thing.
 - **workflow run**: one request, start to finish, across turns and machines.
+  Its id is the second it began (UTC) and six random characters
+  (`261204070312_3fa9c1`); `R` makes it.
   `R begin` opens it. It can hold several workflows, one after another
   (`sample-logs`, then `measure-quality`, then `improve-quality`).
 - **step**: one thing a workflow run did, in order: a workflow starting

@@ -1233,9 +1233,9 @@ class RoleTest(Base):
         roles = {r["check_n"]: r["role"] for r in self.rows("opt_check__")}
         self.assertEqual(roles, {"1": "baseline", "2": "candidate", "3": "confirm"})
         self.assertIn("confirmed", {r["event"] for r in self.rows("opt_candidate_event__")})
-        # A second workflow run in the same minute would reuse the id: refused.
-        self.assertIn("this minute", self.refused("begin", "--task", "measure-quality", "--target", TARGET,
-                                                  "--new"))
+        # A second workflow run in the same second gets an id of its own.
+        self.R("begin", "--task", "measure-quality", "--target", TARGET, "--new")
+        self.assertNotEqual(self.state()["workflow"], wf)
 
     def test_plain_measure_has_no_role(self):
         self.R("begin", "--task", "measure-quality", "--target", TARGET)
@@ -1691,7 +1691,7 @@ class StepStatusTest(Base):
     def test_begin_names_when_this_runs_own_asks_start(self):
         record.utcnow = lambda: datetime.datetime(2026, 12, 2, 19, 5, 30, tzinfo=datetime.timezone.utc)
         self.R("begin", "--task", "sample-logs", "--target", TARGET)
-        self.assertIn("own asks in the logs are those since @2026-12-02 19:05:00 (UTC)", self.err)
+        self.assertIn("own asks in the logs are those since @2026-12-02 19:05:30 (UTC)", self.err)
 
 
 class ResumeTest(Base):
@@ -2391,7 +2391,7 @@ def mock_result(rc: int):
 
 class NamesTest(unittest.TestCase):
     def test_every_name_fits_for_the_longest_target(self):
-        wf = record.workflow_id(TARGET, datetime.datetime(2026, 12, 31, 23, 59))
+        wf = record.workflow_id(datetime.datetime(2026, 12, 31, 23, 59, 59))
         cid = record.candidate_id(wf, 3)
         labels = [record.quality_label(wf, 12, "b", "half-a"), record.latency_label(wf, 99)]
         names = [record.table_name("workflow", wf)]
@@ -2795,33 +2795,16 @@ class HistoryModelTest(unittest.TestCase):
         r = run(f"select n from ({src['attention']}) where what = 'stopped'")
         self.assertEqual(r.stdout.strip(), "1", r.stderr)
 
-    def test_a_model_reads_only_its_targets_batches(self):
-        """One database holds every target's batches, and each table read is
-        a round trip: a model that read them all asked for three times the
-        tables it used. A batch is named after its workflow run, whose id
-        starts with its target."""
-        wf = record.workflow_id("f1_racing", datetime.datetime(2026, 12, 3, 5, 42))
-        other = record.workflow_id("feederwatch", datetime.datetime(2026, 12, 3, 4, 27))
-        mine = [record.table_name("step", record.step_batch(wf, 3, "started", "improve-quality", True)),
-                record.table_name("answer", record.quality_label(wf, 1, "a", None)),
-                record.table_name("timing", record.latency_label(wf, 1)), "opt.case", "opt_case__f1_racing_seed"]
-        theirs = [record.table_name("answer", record.quality_label(other, 1, "a", None)),
-                  record.table_name("step", f"{other}_l003_s12_iq")]
-        for t in mine:
-            self.assertTrue(history_model.of_target(t, "f1_racing"), t)
-        for t in theirs:
-            self.assertFalse(history_model.of_target(t, "f1_racing"), t)
-            self.assertTrue(history_model.of_target(t, "feederwatch"), t)
-            self.assertTrue(history_model.of_target(t, None), t)   # no target: every batch
-        d = pathlib.Path(tempfile.mkdtemp())
-        (d / "tables.txt").write_text("\n".join(mine + theirs) + "\n")
-        with contextlib.redirect_stdout(io.StringIO()):
-            history_model.main(["--tables", str(d / "tables.txt"), "--database", "store", "--target", "f1_racing",
-                                "--out", str(d / "history.malloy")])
-        model = (d / "history.malloy").read_text()
-        self.assertIn(mine[1], model)
-        for t in theirs:
-            self.assertNotIn(t, model)
+    def test_two_runs_begun_in_one_second_get_two_ids(self):
+        """An id of the target's first 16 characters and the minute gave two
+        targets sharing those characters, or two runs in one minute, one id,
+        and the keyed tables kept one run."""
+        at = datetime.datetime(2026, 12, 3, 5, 42, 7)
+        a, b = record.workflow_id(at), record.workflow_id(at)
+        self.assertNotEqual(a, b)
+        for wf in (a, b):
+            self.assertRegex(wf, r"^261203054207_[0-9a-f]{6}$")
+            self.assertEqual(record.run_started(wf), "2026-12-03 05:42:07")
 
     def test_every_source_runs_and_reads_each_stored_table_once(self):
         """Each source is one statement whose parts are named once and read

@@ -32,9 +32,7 @@ union of every batch and keyed table of that table, cast once, with one row
 per key: the highest `revision` where the table has one, then the batch read
 last.
 Every row carries its target, so `--target` keeps one target's rows in every
-source: the app is built for one target. It also reads only that target's
-batches: a batch is named after the workflow run that wrote it, and a run's
-id starts with its target (`of_target`).
+source: the app is built for one target.
 
 No view the app runs carries a dollar figure. What a run took is in time,
 turns and tokens; what a replay or a build costs the warehouse is in time and
@@ -94,7 +92,7 @@ sys.dont_write_bytecode = True  # a package draft refuses binary files such as _
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from record import (EVENTS, OUTCOMES, UNDECIDED_LABEL, KEYED_SCHEMA, KIND_LABEL, KINDS, KINDS_NO_COLUMN, PREFIX,  # noqa: E402
                     FALLBACK_LABEL, FLIP_LABEL, REASON_LABEL, SCHEMA, SELECTION_LABEL, STATUS_LABEL, STEP_REASON_LABEL, TASK_LABEL,
-                    TEST_LABEL, WILSON_Z, workflow_id)
+                    TEST_LABEL, WILSON_Z)
 
 SAFE = re.compile(r"^[a-z_][a-z0-9_]{0,62}(\.[a-z_][a-z0-9_]{0,62})?$")
 SAFE_TARGET = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
@@ -1996,26 +1994,6 @@ def next_version(publisher_json: pathlib.Path, published: str | None = None, new
 READ_TABLE = re.compile(rf"\bfrom ((?:{PREFIX}[a-z0-9_]+__[a-z0-9_]+)|{KEYED_SCHEMA}\.[a-z_]+)\b")
 
 
-STAMP = re.compile(r"_\d{10}(?:_|$)")  # the minute a workflow run began, which ends its id (record.workflow_id)
-
-
-def of_target(table: str, target: str | None) -> bool:
-    """Whether a batch table can hold a row of `target`. A batch is named
-    after the workflow run that wrote it, and a run's id is its target's
-    name and the minute it began, so a batch stamped with another target's
-    run holds none of this target's rows and the model need not read it.
-    One database holds every target's batches, and each table read is a
-    round trip to storage: a model that read them all asked for three times
-    the tables it used. A batch with no run in its name is always read."""
-    if not target or "__" not in table:
-        return True
-    batch = table.split("__", 1)[1]
-    if not STAMP.search(batch):
-        return True
-    mine = re.escape(workflow_id(target, datetime.datetime(2000, 1, 1))[:-10])
-    return re.search(rf"(?:^|_){mine}\d{{10}}(?:_|$)", batch) is not None
-
-
 def dropped_tables(old_model: str, batches: dict[str, list[str]]) -> list[str]:
     """Tables the model being replaced read that the new one would not. A
     stored table is never deleted, so a missing one means the listing was
@@ -2160,7 +2138,6 @@ def main(argv: list[str]) -> int:
                          f"pull would read none.\nFix: list the keyed tables in the `{KEYED_SCHEMA}` schema "
                          f"(`{KEYED_SCHEMA}.case`, `{KEYED_SCHEMA}.golden`, ...) with the rest, and run this again.")
     # Checked against every table listed; then only this target's batches are read.
-    batches = {t: [b for b in v if of_target(b, a.target)] for t, v in batches.items()}
     published = a.published_version
     if a.package and a.publisher and not published:
         if not a.environment:
