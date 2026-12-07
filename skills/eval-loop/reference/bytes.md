@@ -16,7 +16,10 @@ reads no data and is free.
 - Each number keeps where it came from (`bytes_basis` on each prediction and
   build): `reported` when the query ran, `dry_run`, a table's size, or a
   guess for a build. A reported number always wins; a dry run fills only an
-  unknown one.
+  unknown one. A prediction's bytes are 0 only when that is known: `lake`
+  (a table in the lake answers it, so it scans no warehouse bytes) or
+  `fails` (the option leaves it with no answer, so it never runs). An
+  unknown is null with basis `unknown`.
 - A build's bytes, best first: a real build's (a check measured it), the dry
   run of its own query, the server's `buildCost` fact, `source_bytes`, the
   largest query on the source. A dry run of the build's query reads only the

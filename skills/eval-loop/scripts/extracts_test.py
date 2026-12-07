@@ -93,6 +93,8 @@ class InTheSimulation(Model):
         self.assertEqual((by["a"]["covered"], by["a"]["ran_on"], by["a"]["fails"]), (True, sim.LAKE, False))
         # It fails; it is never run live.
         self.assertEqual((by["b"]["covered"], by["b"]["fails"]), (False, True))
+        # Neither reads the warehouse, and each 0 says why.
+        self.assertEqual([(by[q]["bytes"], by[q]["bytes_basis"]) for q in "ab"], [(0, "lake"), (0, "fails")])
         self.assertEqual((opt["queries_failing"], opt["queries_served_live"]), (1, 0))
         self.assertEqual(opt["live_bytes_per_day"], 0)
         self.assertIn("would fail, never run live", str(opt["why_not"]))

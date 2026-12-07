@@ -1259,9 +1259,12 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         # What one live run scans: what it reported, else its dry run.
         read_bytes, bytes_basis = dry_run_bytes.live_bytes(r)
         bytes_basis = bytes_basis or "unknown"
+        # Every 0 below is known, so its basis says why: an unknown is None
+        # with basis `unknown`, never 0.
         if where == LAKE:
             lake_read_ms += new * count
-            read_bytes, bytes_basis = 0, None
+            # Read in the lake: it scans no warehouse bytes.
+            read_bytes, bytes_basis = 0, "lake"
         elif hit and not already:
             # A warehouse table's read scans at most the table: its size when
             # known, else unknown (never 0, which is a cache hit).
@@ -1272,7 +1275,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
             live.append({"count": count, "ms": new, "bytes": read_bytes, "cache": 0.0})
         elif fail:
             # It errors: it scans nothing and runs nowhere.
-            read_bytes, bytes_basis, where = 0, None, None
+            read_bytes, bytes_basis, where = 0, "fails", None
         else:
             live.append({"count": count, "ms": ms, "bytes": read_bytes, "cache": cache})
         before.append((was, count))

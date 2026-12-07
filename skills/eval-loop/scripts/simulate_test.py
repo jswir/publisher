@@ -1366,6 +1366,10 @@ class LocalRunBugs(unittest.TestCase):
         opt, preds = sim.score([q, p], [copy], lake, "o")
         on = {x["qid"]: x["ran_on"] for x in preds}
         self.assertEqual(on, {"q": "lake", "p": "warehouse"})
+        # A lake read scans no warehouse bytes: a known 0, and its basis says
+        # so. Only an unknown is null, with basis "unknown".
+        self.assertEqual({x["qid"]: (x["bytes"], x["bytes_basis"]) for x in preds},
+                         {"q": (0, "lake"), "p": (None, "unknown")})
         # p's two live runs, and one build a day; q's ten lake reads are not counted.
         self.assertEqual(opt["build_ms_per_day"], 4000.0)
         self.assertEqual(opt["warehouse_ms_per_day"], 500 * 2 + 4000.0)
