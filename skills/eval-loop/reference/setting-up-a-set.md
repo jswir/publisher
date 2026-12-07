@@ -131,7 +131,10 @@ notes its absence and moves on.
 On a hosted target, the truth model goes into the environment's history
 package (`optimization`, `workflows/concepts.md`) as `truth/<target>/`, one
 folder per quality target, and the target goes on the target list (`R target
---add <target> --environment <env>`). The truth model stays outside the
+--add <target> --environment <env>`). A set stored when each target had its
+own `<target>-opt` package still names that package: `pull_set.py` reads
+`truthPackage` `<target>-opt` and `truthModel` `truth/<file>` as
+`optimization` and `truth/<target>/<file>`. The truth model stays outside the
 answerer's workspace; verify with `--truth-mcp-url`
 (`reference/replaying-a-logged-session.md`, "Number keys against a hosted truth
 package").

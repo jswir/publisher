@@ -256,6 +256,26 @@ def halves(qids: list[str]) -> dict[str, dict[str, list[str]]]:
     return {"half-a": {"qids": order[0::2]}, "half-b": {"qids": order[1::2]}}
 
 
+# The package that holds every target's history and truth model, one per
+# environment. Named here, not imported, to keep this module free of the
+# eval-answer path; check_contamination.HISTORY_PACKAGE is the same name.
+HISTORY_PACKAGE = "optimization"
+
+
+def moved_truth(target: str, set_json: dict) -> dict:
+    """A set stored when each target had its own history package names
+    `<target>-opt` as its truthPackage, with the truth model under `truth/`.
+    That folder now lives in the one history package as `truth/<target>/`, so
+    read the old names as the new ones. Any other truthPackage is kept."""
+    if set_json.get("truthPackage") != f"{target}-opt":
+        return set_json
+    model = set_json.get("truthModel") or "truth.malloy"
+    rest = model[len("truth/"):] if model.startswith("truth/") else model
+    if not rest.startswith(f"{target}/"):
+        rest = f"{target}/{rest}"
+    return {**set_json, "truthPackage": HISTORY_PACKAGE, "truthModel": f"truth/{rest}"}
+
+
 def write_set(target: str, rows: dict[str, list[dict]], set_dir: pathlib.Path) -> dict[str, int]:
     """Write the selected cases of `target` as a set directory, and the others
     to NOT_SELECTED with no golden: `sample_logs.py` reads them so a retired
@@ -298,7 +318,7 @@ def write_set(target: str, rows: dict[str, list[dict]], set_dir: pathlib.Path) -
                 (gold / f"{c['qid']}.json").write_text(json.dumps(rec, indent=1, ensure_ascii=False) + "\n")
     (set_dir / "cases.jsonl").write_text("".join(json.dumps(c, ensure_ascii=False) + "\n" for c in out))
     (set_dir / NOT_SELECTED).write_text("".join(json.dumps(c, ensure_ascii=False) + "\n" for c in rest))
-    (set_dir / "set.json").write_text(json.dumps(loads(next(iter(meta.values()))["set_json"]), indent=2,
-                                                 ensure_ascii=False) + "\n")
+    set_json = moved_truth(target, loads(next(iter(meta.values()))["set_json"]))
+    (set_dir / "set.json").write_text(json.dumps(set_json, indent=2, ensure_ascii=False) + "\n")
     (set_dir / "slices.json").write_text(json.dumps(halves([c["qid"] for c in out]), indent=1) + "\n")
     return counts
