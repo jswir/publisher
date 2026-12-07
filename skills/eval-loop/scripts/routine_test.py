@@ -106,6 +106,15 @@ class Kinds(unittest.TestCase):
         self.assertEqual((code, ran), (1, ["check", "verify"]))
         self.assertIn("stopped at verify", r["reason"])
 
+    def test_a_failed_package_keeps_the_diagnosis_cost(self):
+        def diagnosed():
+            meta = json.loads((self.run_dir / "run.json").read_text())
+            (self.run_dir / "run.json").write_text(json.dumps({**meta, "diagnoseCostUsd": 1.8}))
+        code, ran, r, _ = self.go("quality", {"package": 1},
+                                  {"run": lambda: self.answer_run(self.run_dir), "diagnose": diagnosed})
+        self.assertEqual((code, ran[-1]), (1, "package"))
+        self.assertEqual(r["number"]["costUsd"]["diagnose"], 1.8)
+
     def test_a_run_that_did_not_finish_has_no_number_and_is_not_diagnosed(self):
         code, ran, r, _ = self.go("quality", on={"run": lambda: self.answer_run(
             self.run_dir, "incomplete", truncated=["b"])})

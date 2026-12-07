@@ -360,6 +360,9 @@ class Routine:
         for name, *args in later + self.pages(("history", "history", *self.s)):
             code = self.do(name, *args)
             if code != 0:
+                # The steps before it ran and were paid for: read the number
+                # again, so a diagnosis before a failed package keeps its cost.
+                self.result["number"] = quality_number(self.run_dir, self.cfg.set_dir)
                 return STEP_FAILED, f"stopped at {name} (exit {code}); nothing after it ran"
         self.result["number"] = quality_number(self.run_dir, self.cfg.set_dir)      # with the diagnosis cost
         self.share()
