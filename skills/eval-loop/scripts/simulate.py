@@ -436,19 +436,21 @@ def predicted_refusals(tables: list[dict[str, Any]], obj: dict[str, Any]) -> Non
 
     - upstream_table_unusable: a stored copy of an extension of a `storage=`
       source cannot be built over its parent's table, so it is refused (the
-      table is marked refused and serves nothing);
+      table is marked refused and serves nothing). The parent is any source
+      up the extends chain. A parent this option stores in the lake refuses
+      it too; score() applies that one per option (stored_upstream);
     - cross_connection_join: a query that joins from a stored source to one
       that is not stored runs live; the table still serves its other
       queries."""
     declared = (obj.get("declared") or {}).get("materialized") or {}
-    extends, joins = obj.get("extends") or {}, obj.get("joins") or {}
+    joins = obj.get("joins") or {}
     stored = set(declared) | {t["source"] for t in tables if t.get("kind") == "materialized"}
     for t in tables:
         if t.get("kind") != "materialized":
             continue
         notes = []
-        parent = extends.get(t["source"])
-        if parent and declared.get(parent):
+        parent = stored_upstream(t["source"], [], obj)
+        if parent:
             notes.append(("upstream_table_unusable",
                           f"{t['source']} extends {parent}, a storage= source, and a build over its "
                           f"parent's table is refused"))
@@ -460,6 +462,25 @@ def predicted_refusals(tables: list[dict[str, Any]], obj: dict[str, Any]) -> Non
                           f"{'it is' if len(live_joins) == 1 else 'they are'} not stored"))
         if notes:
             t["predicted_refusals"] = [{"code": c, "why": w} for c, w in notes]
+
+
+def stored_upstream(source: str, tables: list[dict[str, Any]], obj: dict[str, Any]) -> str | None:
+    """The first source up `source`'s extends chain whose table is in a
+    storage destination: the model declares its `storage=`, or `tables` (one
+    option's) stores it in the lake. None when no ancestor is. A stored copy
+    of `source` cannot be built over that table (upstream_table_unusable)."""
+    declared = (obj.get("declared") or {}).get("materialized") or {}
+    extends = obj.get("extends") or {}
+    in_storage = ({s for s, dest in declared.items() if dest}
+                  | {t["source"] for t in tables
+                     if t.get("kind") == "materialized" and table_location(t, obj) == LAKE})
+    parent, seen = extends.get(source), {source}
+    while parent and parent not in seen:
+        if parent in in_storage:
+            return parent
+        seen.add(parent)
+        parent = extends.get(parent)
+    return None
 
 
 def model_joins(repo: pathlib.Path | None) -> dict[str, set[str]]:
@@ -1004,6 +1025,11 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     extracted = {t["source"]: t for t in serving if t["kind"] == extracts.KIND}
     refused_rollups = [t for t in serving if t["kind"] == "rollup" and t["source"] in extracted]
     serving = [t for t in serving if t not in refused_rollups]
+    # A stored copy of a source whose parent (up the extends chain) this
+    # option stores in the lake is refused: upstream_table_unusable.
+    over_stored = [(t, p_) for t in serving if t["kind"] == "materialized"
+                   for p_ in [stored_upstream(t["source"], serving, obj)] if p_]
+    serving = [t for t in serving if t not in [t_ for t_, _ in over_stored]]
     model = obj.get("extract_model") or {"fields": {}, "joins": {}, "keys": {}}
     failing: list[str] = []
     stored = {t["source"] for t in serving if t["kind"] == "materialized"}
@@ -1189,6 +1215,9 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
         why_not.append(f"{len(over)} quer{'y' if len(over) == 1 else 'ies'} still over "
                        f"max_query_ms: {', '.join(over[:5])}")
     why_not += stored_join_conflicts(serving, obj)
+    why_not += [f"a stored copy of {t['source']} is refused while this option stores {p_}, which "
+                f"{t['source']} extends, in a storage destination (upstream_table_unusable)"
+                for t, p_ in over_stored]
     why_not += [f"a rollup on {t['source']} is refused while {t['source']} is extracted "
                 f"(rollup-not-built, extract_reader_stored; provisional)" for t in refused_rollups]
     if failing:

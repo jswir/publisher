@@ -1322,3 +1322,30 @@ class LocalRunBugs(unittest.TestCase):
         # p's two live runs, and one build a day; q's ten lake reads are not counted.
         self.assertEqual(opt["build_ms_per_day"], 4000.0)
         self.assertEqual(opt["warehouse_ms_per_day"], 500 * 2 + 4000.0)
+
+    def test_a_copy_over_a_parent_stored_in_the_same_option_is_refused(self):
+        lake = {**OBJ, "table_storage": "credible", "max_staleness_hours": 24.0,
+                "extends": {"turn_activity": "agent_turns"}, "declared": {"materialized": {}}}
+        copies = [{"kind": "materialized", "source": s, "name": f"copy of {s}", "grain": [],
+                   "measures": [], "tier": "hand", "rows": 1000} for s in ("agent_turns", "turn_activity")]
+        q = row("q", ["day"], ["turns"], 3000, source="turn_activity")
+        opt, preds = sim.score([q], copies, lake, "o")
+        self.assertEqual(preds[0]["predicted_ms"], 3000)
+        self.assertFalse(preds[0]["covered"])
+        self.assertIn("a stored copy of turn_activity is refused while this option stores agent_turns",
+                      opt["why_not"])
+        # Alone, the copy of turn_activity is not refused.
+        _, preds = sim.score([q], copies[1:], lake, "o")
+        self.assertTrue(preds[0]["covered"])
+        self.assertLess(preds[0]["predicted_ms"], 3000)
+        # In the warehouse (no storage destination) neither is refused.
+        _, preds = sim.score([q], copies, {**lake, "table_storage": "warehouse"}, "o")
+        self.assertTrue(preds[0]["covered"])
+
+    def test_a_declared_storage_parent_refuses_a_copy_two_extends_down(self):
+        obj = {"declared": {"materialized": {"base": "lake"}},
+               "extends": {"mid": "base", "leaf": "mid"}, "joins": {}}
+        tables = [{"kind": "materialized", "source": "leaf", "name": "copy of leaf"}]
+        sim.predicted_refusals(tables, obj)
+        self.assertEqual(tables[0]["verdict"], "refused")
+        self.assertIn("leaf extends base, a storage= source", tables[0]["verdict_message"])
