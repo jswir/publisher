@@ -756,8 +756,8 @@
                "size": 6973
             },
             "scripts/review_transcripts.py": {
-               "digest": "sha256:01055c3e36924664b7563538c921c6f20bca3b12869942326be330aad05bc102",
-               "size": 21002
+               "digest": "sha256:d568f079ab7565ad3301c1423b37a4cbabfc11a405190d87e32152b395846a61",
+               "size": 21423
             },
             "scripts/transcript_facts.py": {
                "digest": "sha256:20b5fcaed9102ef4cc1d71c78b91fdb1cb70aebf33ff386bb5d79b57e8f80b1a",

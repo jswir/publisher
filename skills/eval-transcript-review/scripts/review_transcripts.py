@@ -14,7 +14,8 @@ agent per transcript, and writes:
 
   <out>/facts.jsonl     one line per transcript: its path, id and facts
   <out>/reviews.jsonl   one line per reviewed transcript: every check's result
-  <out>/summary.json    pass rates per check, failures by check and owner
+  <out>/summary.json    pass rates per check, failures by check and owner, and
+                        what the reviewers cost (`costUsd`)
   <out>/summary.md      the same, for a person: worst examples per group
 
 No answer key is read. A review asks how the agent behaved, not whether its
@@ -59,6 +60,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(SKILLS / "eval-loop" / "scripts"))
 sys.path.insert(0, str(SKILLS / "eval-answer" / "scripts"))
 import transcript_facts  # noqa: E402
+from agent_harness import AgentResult  # noqa: E402
 
 DEFAULT_RUBRIC = HERE.parent / "rubric.md"
 RESULTS = ("pass", "fail", "na")
@@ -230,7 +232,8 @@ def parse_review(text: str, ids: list[str]) -> dict[str, Any] | None:
     return {"checks": checks, "summary": clip(obj.get("summary"), 400)}
 
 
-Reviewer = Callable[[str, pathlib.Path], str]
+# The reviewer agent's result: its text, and its cost, which the run records.
+Reviewer = Callable[[str, pathlib.Path], AgentResult]
 
 
 def spawn_reviewer(a: argparse.Namespace) -> Reviewer:
@@ -240,13 +243,12 @@ def spawn_reviewer(a: argparse.Namespace) -> Reviewer:
         tools += [f"mcp__{a.mcp_server}__get_context", f"mcp__{a.mcp_server}__execute_query"]
     blocked = (*agent_harness.NO_EDITS, *agent_harness.NO_SHELL, "Grep", "Glob")
 
-    def review(prompt: str, workdir: pathlib.Path) -> str:
-        r = agent_harness.spawn_agent(
+    def review(prompt: str, workdir: pathlib.Path) -> AgentResult:
+        return agent_harness.spawn_agent(
             prompt, skills=["eval-transcript-review"],
             skills_root=agent_harness.skills_roots(), model=a.model,
             mcp_url=a.mcp_url, mcp_server=a.mcp_server, tools=tools, blocked=blocked,
             add_dirs=[workdir], turns=a.turns, timeout=a.timeout)
-        return r.text or ""
     return review
 
 
@@ -258,11 +260,12 @@ def review_one(path: pathlib.Path, *, question: str, rubric: str, ids: list[str]
     try:
         copy = work / "transcript.jsonl"
         shutil.copyfile(path, copy)
-        text = reviewer(build_prompt(copy, question, facts, rubric, events, can_query), work)
+        r = reviewer(build_prompt(copy, question, facts, rubric, events, can_query), work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    parsed = parse_review(text, ids)
-    row = {"transcript": str(path), "id": transcript_id(path), "queried": can_query}
+    parsed = parse_review(r.text or "", ids)
+    row = {"transcript": str(path), "id": transcript_id(path), "queried": can_query,
+           "cost_usd": r.cost_usd}
     if parsed is None:
         return {**row, "error": "the reviewer returned no review", "checks": [], "summary": ""}
     return {**row, **parsed}
@@ -289,6 +292,8 @@ def summarize(reviews: list[dict[str, Any]], ids: list[str]) -> dict[str, Any]:
                          "examples": [{k: x[k] for k in ("id", "transcript", "confidence", "reason", "evidence")}
                                       for x in rows[:3]]})
     return {"reviewed": len(reviews), "errors": sum(1 for r in reviews if r.get("error")),
+            # Every reviewer was paid, a review that did not parse included.
+            "costUsd": round(sum(r.get("cost_usd") or 0 for r in reviews), 4),
             "queried": sum(1 for r in reviews if r.get("queried")),
             "per_check": per_check, "failures": failures}
 
@@ -447,6 +452,7 @@ def main(argv: list[str], reviewer: Reviewer | None = None) -> int:
             for e in ledger_issues(s):
                 f.write(json.dumps(e) + "\n")
     print((a.out / "summary.md").read_text())
+    print(f"cost ${s['costUsd']:.2f}")
     return 0
 
 

@@ -7,6 +7,7 @@ import unittest
 from contextlib import redirect_stdout, redirect_stderr
 
 import review_transcripts as rt
+from agent_harness import AgentResult
 import transcript_facts_test as fixtures
 
 IDS = rt.check_ids(rt.DEFAULT_RUBRIC.read_text())
@@ -25,14 +26,15 @@ def write_run(root: pathlib.Path, qids: list[str]) -> pathlib.Path:
 def fake_reviewer(verdicts: dict[str, str]):
     calls = []
 
-    def review(prompt: str, workdir: pathlib.Path) -> str:
+    def review(prompt: str, workdir: pathlib.Path) -> AgentResult:
         calls.append(prompt)
         assert (workdir / "transcript.jsonl").is_file()
         checks = [{"id": i, "result": verdicts.get(i, "pass"), "owner": "agent-skill",
                    "confidence": 8, "reason": f"{i} reason",
                    "evidence": [{"call": "#2", "quote": "aggregate"}]} for i in IDS]
         checks.append({"id": "made_up", "result": "fail"})
-        return "Thinking...\n" + json.dumps({"checks": checks, "summary": "fine"})
+        return AgentResult(text="Thinking...\n" + json.dumps({"checks": checks, "summary": "fine"}),
+                           cost_usd=0.25)
     review.calls = calls
     return review
 
@@ -96,6 +98,9 @@ class RunnerTest(unittest.TestCase):
             self.assertEqual(s["failures"][0]["check"], "faithful")
             self.assertEqual(s["failures"][0]["count"], 2)
             self.assertEqual(s["facts"]["transcripts"], 3)
+            # Two reviewers at $0.25 each, recorded per review and in total.
+            self.assertEqual([r["cost_usd"] for r in reviews], [0.25, 0.25])
+            self.assertEqual(s["costUsd"], 0.5)
             self.assertIn("faithful, owner agent-skill: 2", (out / "summary.md").read_text())
             issues = [json.loads(x) for x in ledger.read_text().splitlines()]
             self.assertEqual(len(issues), 1)
