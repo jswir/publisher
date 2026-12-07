@@ -209,7 +209,8 @@ STEP_REASON_LABEL = {"logs_unreadable": "the logs could not be read",
                      "check_invalid": "the check came out invalid",
                      "nothing_to_do": "there was nothing to do",
                      "blocked": "it was blocked and needs a person",
-                     "needs_person": "incomplete: a question needs a person"}
+                     "needs_person": "incomplete: a question needs a person",
+                     "key_read": "an agent of the run read an answer key"}
 STEP_REASON = re.compile(r"exit \d+|[a-z][a-z0-9_]{1,39}")
 REJECT_REASONS = ("no_table_serves", "worse_than_predicted", "constraint", "other")
 # accept.py's rule names, as enums. A rejection stores these and nothing else.
@@ -1457,14 +1458,24 @@ def cmd_end(a) -> int:
                       f"warehouse_down; put the sentence in your reply")
     held = sorted(st.get("held") or [])
     reason = a.reason or ("needs_person" if held else "")
-    write_step(a, st, step["seq"], "ended", step["task"], status=a.status, reason=reason)
+    # Audited before the step is written, so a key read is recorded on the
+    # step itself: a run with no candidate has no candidate event to carry it,
+    # and the audit file alone let `R end` exit 0 on a void run.
+    strong = key_audit_gate(a, st)
+    status = "stopped" if strong else a.status
+    reason = "key_read" if strong else reason
+    write_step(a, st, step["seq"], "ended", step["task"], status=status, reason=reason)
     st["step"] = None
     st.save()
     if held:
         print(f"# Incomplete: needs a person: {', '.join(held)}. The repair agent could not settle "
               f"{'it' if len(held) == 1 else 'them'}. A person decides each (the review-set workflow), or "
               f"lets an agent decide (R repair --qid <qid> --decide).", file=sys.stderr)
-    key_audit_gate(a, st)
+    if strong:
+        raise Refused("an agent of this run read an answer key, so the run is void. The step is "
+                      "ended as stopped, key_read.",
+                      f"see {a.out / 'audit' / (st.wf + '.json')}; start the workflow again in a new "
+                      f"run, and keep every agent but the scripts' own away from keys")
     return 0
 
 

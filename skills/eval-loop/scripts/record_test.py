@@ -565,9 +565,23 @@ class KeyAuditTest(Base):
         self.assertIn("conductor read the set's cases.jsonl", ev["reason"])
         self.assertIn("toolu_9", ev["reason"])
         self.assertTrue((self.out / "audit" / f"{wf}.json").is_file())
-        # R end audits again and writes no second event.
-        self.R("end", "--transcript", t)
+        # R end audits again, refuses too, and writes no second event.
+        self.refused("end", "--transcript", t)
         self.assertEqual(len([r for r in self.rows("opt_candidate_event__") if r["event"] == "key_read"]), 1)
+
+    def test_end_refuses_and_records_a_key_read_with_no_candidate(self):
+        # A measure-quality run opens no candidate, so the candidate event
+        # cannot carry it: the step does, and R end exits non-zero.
+        self.baseline(task="measure-quality")
+        wf = self.state()["workflow"]
+        later = (record.utcnow() + datetime.timedelta(minutes=1)).isoformat()
+        t = self.transcript(self.read_of(str(self.set / "cases.jsonl"), later))
+        self.assertIn("read an answer key", self.refused("end", "--transcript", t))
+        [ended] = [r for r in self.rows("opt_step__") if r["event"] == "ended" and r["command"] != "True"
+                   and r["seq"] == "1"]
+        self.assertEqual((ended["status"], ended["reason"]), ("stopped", "key_read"))
+        self.assertTrue((self.out / "audit" / f"{wf}.json").is_file())
+        self.assertIsNone(self.state().get("step"))
 
     def test_a_read_before_the_run_and_no_transcript_change_nothing(self):
         self.baseline()

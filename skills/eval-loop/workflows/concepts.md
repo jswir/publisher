@@ -171,7 +171,8 @@ transcript since the run began (`scripts/key_audit.py`). A tool call that
 reads a place a key lives, or a key's text in anything you received (a tool
 result, a message from a person or another agent), voids every candidate of
 the run: `R decide` refuses, and the app shows the candidate as void, naming
-the agent and the call. Your own `R` and `eval.py` commands are not counted.
+the agent and the call. `R end` refuses too and ends the step as stopped,
+`key_read`, whether or not the run has a candidate. Your own `R` and `eval.py` commands are not counted.
 `../reference/recording.md`, "The key audit", says what it catches and what
 it cannot.
 

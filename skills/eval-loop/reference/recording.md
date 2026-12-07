@@ -145,7 +145,9 @@ that cannot be finished is dropped with `R check --abandon`.
 **The key audit.** `R end` and `R decide` run `scripts/key_audit.py` over the
 transcripts of the run since it began, and write what it found to
 `<out>/audit/<workflow>.json`. A strong hit writes a `key_read` event for each
-candidate of the run, which voids it; `R decide` then refuses.
+candidate of the run, which voids it; `R decide` then refuses. `R end` refuses
+too (exit 1) and ends the step as stopped with reason `key_read`, so a run
+with no candidate, such as a measurement, still records the key read.
 
 - **Which transcripts.** `--transcript <file or folder>` (repeatable), else
   `$R_TRANSCRIPT` (paths split by `:`), else the running Claude Code session's
