@@ -54,6 +54,7 @@ all of them for every run is how a skill stops being read.
 | the user asks to optimize the model: the objective, what to measure, the options, and going back a step | `reference/optimization-loop.md` |
 | timing queries, simulating a table before building it, or speeding queries up with a rollup, a materialization or an extract | `reference/query-performance.md` |
 | what a day costs, where each table is priced, extracts, bytes | `reference/cost-model.md` |
+| what a stored latency number means: its unit, who writes it, what null means | `reference/latency-data.md` |
 | measuring production: ingesting logs, judging a sample of real turns, or checking a prediction after a change shipped | `reference/optimization-loop.md` § The optimization package |
 | running an optimize workflow (measure or improve quality or latency, review a set) | `workflows/concepts.md` and `reference/recording.md`, then the workflow's file |
 | optimizing on a laptop with a local Publisher, with no host | `reference/optimizing-locally.md` |

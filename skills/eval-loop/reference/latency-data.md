@@ -1,0 +1,151 @@
+# Latency data: what each number is, and where it is stored
+
+Every number the cost model and the history app use, with its unit, the step
+that writes it, and what a missing value means. `scripts/costmodel.py`, the
+history model (`scripts/history_model.py`) and the demo data generator cite
+this page.
+
+## One definition
+
+`SCHEMA` in `scripts/record.py` is the only declaration of these tables, their
+columns, types, keys and allowed values. `R` writes the rows, locally and on a
+host, and the history model reads them. Nothing else declares a column of
+them.
+
+One exception remains. The local optimization package
+(`scripts/optimization_package.py`) still declares its own tables: the
+production tables `ingest_logs.py` and `judge_sample.py` append to, and the
+views `build_history.py` rebuilds from run folders (`timings`, `options`,
+`option_queries` and others). Those views repeat facts this page defines.
+Only its `price_card` columns come from `SCHEMA`. Folding the rest in is open
+work.
+
+## Null is unknown, never zero
+
+A value nobody reported is stored as null. Zero is a measurement: a query that
+read 0 bytes was answered by a result cache. A sum over some unknown values is
+null, or is reported with a count of how many were unknown. It is never the
+sum of the known ones presented as the whole.
+
+## Per query: `timing`
+
+One row per replayed query, per replay (`R measure` on a latency task, from
+`query_replay.py`'s `results.jsonl`). Key: `run_id`, `query_id`.
+
+| Column | Unit | Null means |
+|---|---|---|
+| `median_ms`, `min_ms`, `max_ms` | ms, the server's execution time over the timed repeats (the warm-up call is not timed). The round trip stands in on a server too old to report execution time | every call failed (`error` says why) |
+| `bytes` | bytes the warehouse scanned for the last timed call. 0: a result cache answered | the server did not report bytes (a host older than 0.18.12 behind a proxy, DuckDB) |
+| `times_run` | runs of this query in the workload's window | the workload gave no count. Readers count it once |
+| `served_from` | the tiers that answered the timed repeats, sorted and comma-joined (below) | never null on a query that ran |
+| `table_id` | the table the path report names for the last timed call | no table answered, or the server sent no path report |
+| `engine` | where it ran: `warehouse` (live, or a table in the warehouse) or `credible` (the lake) | what answered is unknown |
+| `tags` | the case's tags, comma-joined | the case has none |
+| `stable` | the repeats returned the same rows | |
+| `error` | the first call's error, cut to 1,000 characters | the query ran |
+
+`served_from` values, and how the app labels them:
+
+| Value | Label |
+|---|---|
+| `none` | Live: no table answered |
+| `database` | A table in the warehouse |
+| `extract` | A table in Credible's lake |
+| `live_fallback` | A table was chosen and the query fell back to the warehouse |
+| two or more, as `database,none` | Mixed: the repeats were answered differently, so the time is not one tier's |
+
+`storage` is the retired name for `extract` (api-doc.yaml, `servedFrom`). It is
+read as `extract` and never written.
+
+## Per build: `build`
+
+One row per table built. Key: `build_id`. One table holds three kinds of row,
+told apart by `recorded_from`:
+
+- `replay`: a table the package had built when a replay ran (`R measure` on a
+  latency task, from the newest materialization's manifest).
+- `production`: a build the host logged. No writer yet.
+- `forecast`: a build a simulated option predicts. No writer yet; an option's
+  totals are on `option` (below).
+
+| Column | Unit | Null means |
+|---|---|---|
+| `run_id`, `candidate_id`, `simulation_id`, `option` | ids of the replay, candidate or simulation it came from | not from one |
+| `source`, `kind`, `grain` | the source, its table kind (`persist`, `materialize`, `rollup`, `view`, `query`, `extract`), and a rollup's grain, comma-joined | |
+| `table_id` | the materialized table's id | not reported |
+| `physical_table` | the table's name in its database (`physicalTableName`) | not reported |
+| `storage_destination` | where it is stored | the source's own warehouse |
+| `started_at`, `ended_at` | timestamps of the build | not reported |
+| `build_ms` | ms to build this one table | not reported. The host reports one start and end per build, for all tables and search indexing together, and no per-table time |
+| `rows` | rows in the built table | not reported |
+| `scanned_bytes` | bytes the build read from the warehouse | not reported (DuckDB, a reused table) |
+| `stored_bytes` | bytes the table takes in storage | not reported. No host reports it today |
+| `status` | `built`, `failed`, `building` or `unknown` | |
+| `error` | why it failed, cut to 1,000 characters | it did not fail |
+| `refresh` | its refresh schedule, or `none` | not known |
+| `serving_state` | `serves`, `awaiting_build`, `live`, or `expired` (a `freshness.window` with no schedule stops serving after one window) | not known |
+| `data_as_of` | the time its data is as of, as the server wrote it | not reported |
+
+A missing build time is null with status `unknown`, never 0 and never
+`built`. Two tables of one source are two rows: nothing is keyed by source.
+Per-table build time, build bytes and stored size are a request to Publisher
+and the host. Until they report them, these columns stay null: estimate them
+in the forecast, never here.
+
+## Per source: `source_size`
+
+How large a source or one of its tables is, each time it was measured. Key:
+`target`, `source`, `kind`, `grain`, `measured_at`. Readers take the newest
+row per source, kind and grain.
+
+| Column | Unit | Null means |
+|---|---|---|
+| `kind` | `source` (the source's own rows) or a table kind (`rollup`, `materialize`, ...) | |
+| `grain` | a rollup's grain, comma-joined; `all` for every row | |
+| `measured_at` | when it was measured, or when the value was recorded | |
+| `rows` | rows | the count failed (`error` says why) |
+| `bytes` | bytes | not measured |
+| `method` | `replay_count` (a replay's `count()` per source), `simulate_count` (`simulate --count-rows`), `eval_toml` (`[performance] source_bytes`) | |
+
+Writers: `R measure` on a latency task, from the replay's `source_rows`;
+`R options`, from the simulation's `row-counts.json` and the set's
+`source_bytes`.
+
+## Per price: `price_card`
+
+The set's `[performance]` card, as it was when a workflow run priced an
+option (`R options`). Key: `workflow_run_id`. Readers take the newest card per
+target (`at`). `cost.malloy` in the history package prices from it.
+
+| Column | Unit | Null means |
+|---|---|---|
+| `warehouse_billing` | `bytes`, `time`, `uptime` or `fixed` (reference/cost-model.md) | nothing is priced |
+| `usd_per_tib_scanned`, `usd_per_tb_scanned` | USD per 2^40 or per 10^12 bytes scanned | not set: bytes are not priced |
+| `min_bytes_per_query` | bytes; BigQuery bills at least 10 MiB | not set: 10 MiB |
+| `usd_per_compute_hour` | USD per hour the warehouse runs (`time`, `uptime`) | not set: time is not priced |
+| `auto_suspend_seconds`, `min_resume_seconds`, `active_hours_per_day` | s, s, h: the `uptime` inputs | not set: the simulator's defaults (600 s, 60 s, 10 h) |
+| `usd_per_gb_month` | USD per 10^9 bytes stored in the warehouse a month | not set: storage is not priced |
+| `credible_usd_per_compute_hour`, `credible_usd_per_gb_month` | USD per hour Credible reads or writes a table it stores, per 10^9 bytes it stores a month | not set: unknown, never $0 |
+| `credible_free_compute_hours_per_month`, `credible_free_storage_gb` | the organization's monthly free allowance | none |
+| `table_read_ms`, `stored_scan_rows_per_second`, `stored_distinct_rows_per_second`, `build_factor` | ms; rows a second; a ratio: the read and build speeds a check measured | not measured: `costmodel.py`'s defaults |
+| `max_query_ms`, `max_staleness_hours` | ms; hours: the limits options are judged against | no limit |
+
+A cost per query on a warehouse billed by `uptime` is null by design: one
+query has no cost of its own (`costmodel.warehouse_usd` prices the day).
+
+## Per forecast: `option` and `option_query`
+
+`R options` copies a simulation's `options.csv` and `predictions.csv`. Key:
+`simulation_id`, `option` (and `query_id` per query).
+
+- `option`: per option, latency before and after in ms (`p50_*`, `p95_*`),
+  `slow_share_*` (a fraction of runs over `slow_query_ms`), one refresh of all
+  its tables (`build_ms`, `build_bytes`), `refreshes_per_day`, the day's build
+  time and budget (`build_ms_per_day`, `max_build_ms_per_day`), the
+  warehouse's day (`warehouse_bytes_per_day`, `warehouse_ms_per_day`),
+  `stored_bytes`, and the day's dollars (`usd_per_day` and its three parts).
+  A dollar column is null when a price it needs is not set.
+- `option_query`: per option and replayed query, `before_ms` and
+  `predicted_ms` (ms for one run), `covered` (a table of the option answers
+  it), `stored_table`, `why_not`, and `bytes` the warehouse reads for it with
+  the option (0 when a table answers).
