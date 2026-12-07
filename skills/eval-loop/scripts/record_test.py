@@ -324,6 +324,7 @@ class ImproveQualityTest(Base):
         self.R("measure"), self.R("measure"), self.R("check")
         (ck,) = self.rows("opt_check__")
         self.assertEqual((ck["verdict"], ck["failed_test"], ck["flips"]), ("VALID", "", "2"))
+        self.assertIn("# unstable (the two runs disagree): q1, q2", self.err)
         low, high = record.wilson(2, 10)
         self.assertAlmostEqual(float(ck["flip_low"]), low, places=9)
         self.assertAlmostEqual(float(ck["flip_high"]), high, places=9)

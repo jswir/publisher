@@ -37,8 +37,15 @@ of up to 3 candidates and what became of each. Candidates are screened on
       on that the model does not define. **Choose what to fix:** clusters
       whose owner is `model` or `package-skill`, and `UNDEFINED-TERM` issues
       (define the term: a dimension, a filter, or a doc that names the
-      default, so the question has one reading), the largest first, not a repeat of a rejected candidate unless you can say
-      what is different. Diagnose's owner decides, not the flip's class: a
+      default, so the question has one reading). Take unstable questions
+      first: one the base check's two runs disagree on (`R check` lists
+      them; the history's `question_stability` source has them over every
+      run). Make each one stable before trying a stable failure: usually it
+      has two readings, and the fix is a doc that picks the default, or a
+      dimension that makes one reading the obvious query. The keep rule
+      counts it as fixed once it passes 5 tries in a row with the candidate.
+      Then the stable failures, the largest cluster first. Never repeat a
+      rejected candidate unless you can say what is different. Diagnose's owner decides, not the flip's class: a
       flip classed `answerer_slip` is still the model's to fix when diagnose
       finds that a doc line would have prevented the wrong query (for
       example, a source doc that never says the source misses some rows).

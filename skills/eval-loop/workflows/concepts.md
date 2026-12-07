@@ -226,6 +226,10 @@ always fail, 2 unstable"); the `question_stability` source has them per
 question. One run makes every question stable, so the count of unstable
 questions means something only after two or more runs of one model.
 
+Stability is a goal: `improve-quality` makes unstable questions stable before
+it tries a stable failure, and a candidate that turns one into a stable pass
+counts as a fix.
+
 A baseline check (two runs of one model, nothing changed) is the set's
 **measured noise**: how many questions changed verdict between the runs. The
 `set_noise` source keeps every one, per set version.

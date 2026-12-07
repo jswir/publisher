@@ -2520,6 +2520,8 @@ def cmd_check(a) -> int:
     if flip_range:
         print(f"# flips: {len(changed)} of {len(compared)}, {flip_range[0]:.0%} to {flip_range[1]:.0%}; "
               f"reported, not a test", file=sys.stderr)
+    if changed:
+        print(f"# unstable (the two runs disagree): {', '.join(sorted(changed))}", file=sys.stderr)
     for side in ("a", "b"):
         if p[side]:
             print(f"# run {side} ({', '.join(r['label'] for r in p[side])}), passed of scored and the "
