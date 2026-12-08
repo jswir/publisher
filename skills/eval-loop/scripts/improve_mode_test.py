@@ -167,22 +167,39 @@ class Mode(unittest.TestCase):
             {"qid": "kept", "split": "test", "tags": ["rank"]})))
         self.assertEqual(im.candidate_cases(self.cfg.set_dir, ["fix"]), ["fix", "far"])
 
-    def test_a_table_is_refused_where_table_storage_forbids_it(self):
-        lake_text = '#(materialize) storage="lake"\nsource: s is t\n'
-        lake = rules.check_annotations("", lake_text)["added"]
+    def test_a_table_is_refused_where_serving_forbids_it(self):
+        ex = rules.check_annotations("", '#(extract) into="credible.s"\nsource: s is t -> { select: a }\n')["added"]
         wh = rules.check_annotations("", 'source: s is t extend {\n  #(rollup) grain=["a"]\n'
                                          '  measure: n is count()\n}\n')["added"]
-        self.assertIn("in a storage destination", im.storage_breach(lake, "warehouse"))
-        self.assertIsNone(im.storage_breach(wh, "warehouse"))
-        self.assertIn("in the warehouse", im.storage_breach(wh, "credible"))
-        self.assertIsNone(im.storage_breach(lake, "credible"))
-        self.assertIsNone(im.storage_breach(lake + wh, "either"))
+        mat = rules.check_annotations("", "#(materialize)\nsource: s is t\n")["added"]
+        self.assertIn("builds an extract in the lake", im.storage_breach(ex, "warehouse"))
+        self.assertIsNone(im.storage_breach(wh + mat, "warehouse"))
+        self.assertIn("the only form is #(extract)", im.storage_breach(wh, "credible"))
+        self.assertIn("the only form is #(extract)", im.storage_breach(mat, "credible"))
+        self.assertIsNone(im.storage_breach(ex, "credible"))
+        self.assertIsNone(im.storage_breach(ex + wh + mat, "either"))
         # A table the model already declared is not the edit's.
-        kept = rules.check_annotations(lake_text, lake_text)["added"]
-        self.assertIsNone(im.storage_breach(kept, "warehouse"))
-        # storage= written onto a table the model already declared is.
-        moved = rules.check_annotations("#(materialize)\nsource: s is t\n", lake_text)["added"]
-        self.assertIn("in a storage destination", im.storage_breach(moved, "warehouse"))
+        kept = rules.check_annotations("#(materialize)\nsource: s is t\n", "#(materialize)\nsource: s is t\n")
+        self.assertIsNone(im.storage_breach(kept["added"], "credible"))
+
+    def test_storage_is_refused_in_every_mode(self):
+        lake_text = '#(materialize) storage="lake"\nsource: s is t\n'
+        for before in ("", "#(materialize)\nsource: s is t\n"):
+            # Added, or written onto a table the model already declared.
+            got = rules.check_annotations(before, lake_text)
+            self.assertEqual(len(got["refused"]), 1)
+            self.assertIn("`storage=` on source `s`: it is retired", got["refused"][0])
+        # On another tag line of the same definition, and on a rollup.
+        split = rules.check_annotations("", '#(materialize)\n# storage="lake"\nsource: s is t\n')
+        self.assertIn("`storage=`", " ".join(split["refused"]))
+        roll = rules.check_annotations("", 'source: s is t extend {\n  #(rollup) grain=["a"] storage="lake"\n'
+                                           '  measure: n is count()\n}\n')
+        self.assertIn("`storage=` on measure `n`", " ".join(roll["refused"]))
+        # The refusal comes before the serving rule, so no mode lets it through.
+        self.assertTrue(rules.check_annotations("", lake_text)["refused"])
+        # One the model already had is reported, never refused.
+        kept = rules.check_annotations(lake_text, lake_text)
+        self.assertEqual((kept["refused"], len(kept["legacy"])), ([], 1))
 
     def test_after_k_edits_in_a_row_not_accepted_it_stops_and_says_so(self):
         self.issue([{"id": f"night:c{i}", "qids": ["fix"], "owner": "model"} for i in range(5)])

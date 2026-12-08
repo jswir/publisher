@@ -44,8 +44,8 @@
                "size": 9253
             },
             "scripts/config.py": {
-               "digest": "sha256:ab93e2ea2b0dd6e7fabc933efc52beb530f8bc7976afa1bf1fc5ff3710eace4b",
-               "size": 30273
+               "digest": "sha256:aecb7b01508033fc0fe3eecee2691ae06232c5e2fef92737477c147e025e2d10",
+               "size": 30362
             },
             "scripts/golden_rows.py": {
                "digest": "sha256:a8841e76fdb71600f88d6533f59db1d2f48428435b8b6c7e5d1c43fe16fd37d7",
@@ -186,8 +186,8 @@
                "size": 10565
             },
             "scripts/improve.py": {
-               "digest": "sha256:857ee995e0dd1206b0bc257ea54f37c79cff26a9f4596cfa74d060734ea51e22",
-               "size": 51116
+               "digest": "sha256:6903719b66664b6fcbf192bc84abfce7807147c20a3541b9444209b3bfb02f9f",
+               "size": 51292
             }
          },
          "bodies": {
@@ -451,8 +451,8 @@
                "size": 8870
             },
             "scripts/improve_mode.py": {
-               "digest": "sha256:8b69657dfe701c17233271d0ffad027b6d1548e7f51042bb9db1588d989fe352",
-               "size": 36021
+               "digest": "sha256:20fbdd77f311edc4d9fa67345c4a2a164ee314b36639e06259ae8740f8f200b2",
+               "size": 35962
             },
             "scripts/ingest_logs.py": {
                "digest": "sha256:d34551b10a18c162a95e6dbbbec1c04d5a569407e2703a9b15a5db873e55872c",
@@ -523,8 +523,8 @@
                "size": 29851
             },
             "scripts/rules.py": {
-               "digest": "sha256:fc7a15e426018d87a2168bd62b6c1e73eb45c82dd23a79c9f4b3b4c9eb47c8c3",
-               "size": 14403
+               "digest": "sha256:349956c761ec243dc6a81a9fd3fbf4db46f0dfefc2aa5787ea86a423ee504f7d",
+               "size": 15079
             },
             "scripts/run_baseline.py": {
                "digest": "sha256:c366fd2b3c59c7d2972cb084a07faf8ec14601b3f71a20057e9bd94b95a35d05",

@@ -82,7 +82,7 @@ class UnknownIsNotLive(unittest.TestCase):
 
 
 class TableAnnotations(unittest.TestCase):
-    MODEL = ("#(materialize) storage=\"lake\"\n"
+    MODEL = ("#(materialize)\n"
              "source: usage is bq.table('u') extend {\n"
              "  #(rollup) grain=[\"d\"]\n  measure: total is cost.sum()\n"
              "  view:\n    #@ persist\n    by_d is { group_by: d }\n}\n"

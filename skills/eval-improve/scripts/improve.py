@@ -158,21 +158,23 @@ make none and say why in `disagreement`.
 """
 
 
-# `[performance] table_storage`: where a stored table may live. Some owners
-# require every table in their own warehouse; others allow none there. Improve
-# mode refuses an edit that breaks it. Which table to propose in each mode is
+# `[performance] serving` (`table_storage`, its older name): where a stored
+# table may live. Some owners require every table in their own warehouse;
+# others allow none there. Improve mode refuses an edit that breaks it, and
+# refuses `storage=` in every mode. Which table to propose in each mode is
 # the rule in eval-loop's reference/latency-concepts.md; this only names it.
+NEVER = ("Never `storage=` (retired: a host refuses a version that adds it), never `#@ persist` on a "
+         "source, and never `#@ preaggregate`.\n")
 STORAGE_RULE = {
     "warehouse": "\nWHERE A TABLE MAY LIVE\n\nOnly in the source's own warehouse. Write `#(rollup)`, "
                  "`#(materialize)`, or `#@ persist` on a view or named query, picked by the rule in "
-                 "eval-loop's `reference/latency-concepts.md`. Never `#(extract)`, never `storage=`, "
-                 "never `#@ persist` on a source, and never `#@ preaggregate`.\n",
-    "credible": "\nWHERE A TABLE MAY LIVE\n\nNever in the source's own warehouse. The form for this "
-                "is `#(extract)`, picked by the rule in eval-loop's `reference/latency-concepts.md`. "
-                "Until extracts are released, write no `#(extract)`: the host takes only the old form, "
-                "`#(materialize)` or `#(rollup)` with `storage=`, and every table annotation you "
-                "write carries `storage=` until then. Never `#@ persist` on a source, and never `#@ preaggregate`.\n",
-    "either": "",
+                 "eval-loop's `reference/latency-concepts.md`. Never `#(extract)`. " + NEVER,
+    "credible": "\nWHERE A TABLE MAY LIVE\n\nNever in the source's own warehouse. The only form is "
+                "`#(extract)`, picked by the rule in eval-loop's `reference/latency-concepts.md` and "
+                "written as `malloy-materialization`'s `reference/extract.md` says. Never `#(materialize)`, "
+                "`#(rollup)` or `#@ persist`: each builds in the warehouse. " + NEVER,
+    "either": "\nWHERE A TABLE MAY LIVE\n\nIn the source's own warehouse or as an `#(extract)`, picked "
+              "by the rule in eval-loop's `reference/latency-concepts.md`. " + NEVER,
 }
 
 

@@ -161,9 +161,10 @@ SCHEMA: dict[str, dict[str, Any]] = {
                     # conductor asks once and records it here. Read by no script.
                     "replay_approved": bool,
                     # Where a materialized table may live: "warehouse" (the
-                    # source's own, the default), "credible" (a storage
-                    # destination, `storage=`), or "either". Improve mode
-                    # refuses an edit that puts one anywhere else.
+                    # source's own), "credible" (an `#(extract)` in the
+                    # managed lake), or "either". `serving` is the newer key,
+                    # "credible" by default. Improve mode refuses an edit that
+                    # puts one anywhere else, and `storage=` everywhere.
                     "table_storage": str,
                     # The targets a person sets (eval-loop's domains.py):
                     # how old each domain's data may be, and how slow its

@@ -130,28 +130,25 @@ def stopped_because(code: int, result: dict[str, Any], edited: bool) -> str | No
     return None
 
 
-# The annotations whose `storage=` decides where their table lives. An
-# `#(extract)` is not one of them: it joins this check when extracts are
-# released.
-STORED_TAGS = ("#@ persist", "#@ preaggregate", "#(materialize)", "#(rollup)")
+# The annotations that build a table in the source's own warehouse, and the
+# one that builds it in the lake. `storage=` on any of them is refused in
+# every mode by rules.annotation_refusal, before this check.
+WAREHOUSE_TAGS = ("#@ persist", "#@ preaggregate", "#(materialize)", "#(rollup)")
+LAKE_TAG = "#(extract)"
 
 
 def storage_breach(added: list[dict[str, Any]], allowed: str) -> str | None:
-    """Why an edit puts a table where `[performance] table_storage` forbids,
-    or None. `added` is rules.check_annotations' `added`. A table annotation
-    with `storage=` lives in a storage destination, the old form kept until
-    extracts are released; one without it lives in the source's own
-    warehouse."""
+    """Why an edit puts a table where `[performance] serving`
+    (`table_storage`) forbids, or None. `added` is rules.check_annotations'
+    `added`. `credible` allows only `#(extract)`; `warehouse` allows every
+    form but `#(extract)`; `either` allows both."""
     for a in added:
-        if a["tag"] not in STORED_TAGS:
-            continue
-        stored = "storage=" in a["tags"].replace(" ", "")
-        if allowed == "warehouse" and stored:
-            return (f"the edit builds a table in a storage destination ({a['text']}), and "
-                    f"table_storage is \"warehouse\": tables stay in the source's own warehouse")
-        if allowed == "credible" and not stored:
-            return (f"the edit builds a table in the warehouse ({a['text']}), and table_storage "
-                    f"is \"credible\": no table is built in the warehouse")
+        if allowed == "warehouse" and a["tag"] == LAKE_TAG:
+            return (f"the edit builds an extract in the lake ({a['text']}), and serving is "
+                    f"\"warehouse\": tables stay in the source's own warehouse")
+        if allowed == "credible" and a["tag"] in WAREHOUSE_TAGS:
+            return (f"the edit builds a table in the warehouse ({a['text']}), and serving is "
+                    f"\"credible\": no table is built there, so the only form is #(extract)")
     return None
 
 

@@ -285,8 +285,17 @@ def table_annotations(text: str) -> list[dict[str, Any]]:
 
 
 def annotation_refusal(a: dict[str, Any]) -> str | None:
-    """Why an edit may not add this table annotation, or None."""
+    """Why an edit may not add this table annotation, or None. Refused in
+    every `[performance] serving` mode: `#@ persist` on a source,
+    `#@ preaggregate`, and `storage=` on any table annotation (retired:
+    Publisher rewrites it into an extract, and a host refuses a version that
+    adds it)."""
     on = f"{a['on']} `{a['name']}`" if a.get("name") else "a definition"
+    if re.search(r"\bstorage\s*=", a.get("tags") or a["text"]):
+        return (f"`storage=` on {on}: it is retired, so a host refuses a version that adds it. "
+                f"Fix: drop `storage=` to build the table in the source's own warehouse, or write "
+                f"`#(extract) into=\"<managed connection>.<name>\"` on a source written as a query "
+                f"(skill:malloy-materialization, reference/extract.md).")
     if a["tag"] == "#@ persist" and a.get("on") == "source":
         return (f"`#@ persist` on {on}: it belongs on a view or a named query. "
                 f"Fix: `#(materialize)` on the source.")
