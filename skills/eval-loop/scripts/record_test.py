@@ -154,7 +154,7 @@ class FakeEval:
                                                         5: "inconclusive"}.get(self.accept_rc),
                                            "evidence": {"baselineFailures": 2, "baselineAttempts": 2,
                                                         "candidateFailures": 0, "candidateAttempts": 2,
-                                                        "p": 0.167},
+                                                        "rise": 0.5},
                                            "questions": [{"qid": "q1", "split": "dev", "role": "target",
                                                           "baseFailures": 2, "baseAttempts": 2,
                                                           "candidateFailures": 0, "candidateAttempts": 2},
@@ -220,9 +220,13 @@ class Base(unittest.TestCase):
         self.fake = FakeEval(self.work)
         self._call, self._utcnow = record.call, record.utcnow
         record.call = self.fake
+        # The judge check before a candidate has its own test (JudgeCheckTest).
+        self._jcr = record.judge_check_refusal
+        record.judge_check_refusal = lambda a, st: None
 
     def tearDown(self):
         record.call, record.utcnow = self._call, self._utcnow
+        record.judge_check_refusal = self._jcr
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def R(self, *argv):
@@ -259,6 +263,22 @@ class Base(unittest.TestCase):
         self.R("measure")
         self.R("measure")
         return self.R("check")
+
+    def judged(self, unstable=0, sampled=10):
+        """A judge check of the set version, as R judge-check stores it, so a
+        quality candidate may start."""
+        record.write(self.out, "judge_check", f"jc{len(list(self.out.glob('*judge_check*')))}", [{
+            "workflow_run_id": "w", "target": TARGET, "run_id": "r", "set_sha": self.set_sha(),
+            "at": record.now(), "judge_model": "sonnet", "repeat": 3, "sampled": sampled, "sure": sampled,
+            "sure_changed": 0, "changed": unstable, "unstable": unstable}])
+
+    def set_sha(self):
+        st = self.state()
+        ck = st["checks"][str(st["baseline_check"])]
+        try:
+            return json.loads((self.work / "runs" / ck["a"][0] / "run.json").read_text()).get("datasetSha") or ""
+        except (OSError, ValueError):
+            return ""
 
 
 class StorageAnsweredTest(unittest.TestCase):
@@ -2761,7 +2781,7 @@ def two_target_rows(d: pathlib.Path) -> None:
                                        "role": "target" if q == "q1" else "held", "base_failed": 2 if ok else 0,
                                        "base_attempts": 2, "candidate_failed": 0 if ok else 2, "candidate_attempts": 2}
                                       for q in ("q1", "q2")])
-        w("decision", "d", [{**base, "candidate_id": cid, "round": 1, "at": later, "rule": "fisher_one_sided",
+        w("decision", "d", [{**base, "candidate_id": cid, "round": 1, "at": later, "rule": "pass_rate_rises",
                              "result": "kept" if ok else "rejected"}])
         lat = f"{wf}_latency"
         w("measurement", "m_lat", [{**base, "run_id": lat, "kind": "latency", "role": "", "started_at": later}])
@@ -3301,7 +3321,7 @@ class DecisionTest(Base):
         ds = sorted(self.rows("opt_decision__"), key=lambda r: r["round"])
         self.assertEqual([(d["round"], d["result"]) for d in ds], [("0", "more_runs"), ("1", "kept")])
         self.assertEqual((ds[1]["statistic"], ds[1]["rule"], ds[1]["failed_rules"]),
-                         ("0.167", "fisher_one_sided", "no_regression"))
+                         ("0.5", "pass_rate_rises", "no_regression"))
         roles = {(q["round"], q["qid"]): q["role"] for q in self.rows("opt_decision_question__")}
         self.assertEqual(roles[("1", "q3")], "regression")
         if not shutil.which("duckdb"):
@@ -3310,10 +3330,10 @@ class DecisionTest(Base):
                  for t in record.SCHEMA}
         body = history_model.sources(parts, TARGET)["candidate_evidence"]
         r = subprocess.run(["duckdb", "-list", "-noheader", "-c",
-                            f"select qid, \"round\", is_target, regression, decision_p, change from ({body}) order by qid"],
+                            f"select qid, \"round\", is_target, regression, decision_statistic, change from ({body}) order by qid"],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.splitlines(), ["q1|1|true|false|0.167|fixed", "q3|1|false|true|0.167|regressed"])
+        self.assertEqual(r.stdout.splitlines(), ["q1|1|true|false|0.5|fixed", "q3|1|false|true|0.5|regressed"])
 
 
 class OverrideTest(Base):
@@ -4178,6 +4198,17 @@ class JudgeCheckTest(Base):
                                        "sureChanged": 1, "changed": 2, "unstable": 1}))
             return 0, ""
         return self.fake(words, env_file, capture)
+
+    def test_a_quality_candidate_waits_for_the_judge_check(self):
+        record.judge_check_refusal = self._jcr
+        self.baseline()
+        self.assertIn("no judge check", self.refused("candidate", "--targets", "q1", "--title", "t"))
+        self.judged(unstable=2, sampled=10)       # 20% mixed: the rubrics first
+        self.assertIn("mixed verdicts on 2 of 10 answers",
+                      self.refused("candidate", "--targets", "q1", "--title", "t"))
+        self.judged(unstable=1, sampled=10)       # after the rubric fix, judged again
+        rc, _ = self.R("candidate", "--targets", "q1", "--title", "t")
+        self.assertEqual(rc, 0, self.err)
 
     def test_once_per_set_version(self):
         self.checked = []

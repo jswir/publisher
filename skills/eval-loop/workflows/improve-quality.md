@@ -20,7 +20,10 @@ of up to 3 candidates and what became of each. Candidates are screened on
    report the test that failed. Flips do not stop you: they are often what
    the loop is for. A doubted key does not stop you either: start the
    repair agent for it (`../reference/repair-agent.md`) and carry on; the keep rule
-   holds that question aside until it is repaired.
+   holds that question aside until it is repaired. Then `R judge-check`: it
+   judges every answer of run b 3 times. `R candidate` refuses while more
+   than 10% of the answers got mixed verdicts; it names them. Fix those
+   rubrics first, then `R judge-check --again`.
 2. **Loop** until 3 candidates are tried, or diagnose finds no cluster whose
    owner is `model` or `package-skill`:
    1. **Diagnose.** Read the rejected candidates for this target (the
@@ -47,8 +50,19 @@ of up to 3 candidates and what became of each. Candidates are screened on
       and a right answer gives each, labelled, and asks which was meant. The
       question itself is never reworded. Start the repair agent only when
       the key or rubric may be wrong, such as a rubric that accepts one
-      version only (`concepts.md`, "When something is stuck"). The keep rule
-      counts it as fixed once it passes 5 tries in a row with the candidate.
+      version only (`concepts.md`, "When something is stuck").
+      For each target, say why it fails before you change anything, from
+      its answers and verdicts, and fix that cause. Rerunning only measures
+      it again.
+      - **The judge is inconsistent**: the same answer got different
+        verdicts. Fix the rubric.
+      - **The answerer flips between readings**: some tries take one
+        reading, some another. Make the model state the default, or say
+        what each version counts.
+      - **An ambiguous question meets a rigid rubric**: the answer gave each
+        reading, labelled, and the rubric accepts one. Widen the rubric to
+        accept the labelled reading.
+      - **Consistently wrong**: every try fails the same way. Fix the model.
       An unstable question whose diagnosed owner is `agent-skill` is not
       yours to fix: the answering agent's shared skill is at fault, which no
       model edit and no repair settles. Do not target it, and do not start
@@ -62,9 +76,9 @@ of up to 3 candidates and what became of each. Candidates are screened on
       Name the dev questions the candidate targets, one or more, never a
       question held for repair: `R candidate` refuses one the judge doubted
       in the baseline check. With fewer
-      than 3, `focus` falls back to `all` (`few_targets`). With one target,
-      two runs on each side cannot pass the keep rule (p = 1/6), so expect
-      `R decide` to answer **more runs needed** and rerun that question.
+      than 3, `focus` falls back to `all` (`few_targets`). Each target needs
+      3 tries on each side, 5 with a single target, and a check gives 2, so
+      expect `R decide` to answer **more runs needed** and rerun the targets.
    2. **Open the candidate:** `R candidate --targets <qids> --title "..."
       --what "..."`.
    3. **Edit,** in an editable copy of the target, starting from the base:

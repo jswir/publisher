@@ -119,10 +119,8 @@ A case whose verdict differs between those two runs is **unstable**. Both
 runs are the baseline side, and the check counts failures out of attempts on
 each side (acceptance-check.md has the rule).
 
-- An unstable failure is set apart from the targets: its baseline rate is
-  unknown, so it counts as fixed only once it passed every one of at least 5
-  candidate tries. Until then the check asks for reruns on the candidate
-  rather than rejecting the edit.
+- An unstable failure stays a target: the pass rate pools it with the
+  others, and it needs 3 tries on each side like any target.
 - A case that passed in every baseline run and fails once on the candidate is
   rerun, not counted. Failing twice, it is a regression.
 

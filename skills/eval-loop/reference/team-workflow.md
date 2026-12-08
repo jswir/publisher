@@ -51,8 +51,8 @@ $E experiment stop tip-fix --set <set>
 3. **Watch it pass, twice.** Two runs with fresh answerers, because one pass
    can be luck.
 4. **Accept.** `eval.py accept` checks the rules (acceptance-check.md): no
-   case that passed in every baseline run fails twice now, the targets never
-   fail on the candidate and a Fisher test shows the change, holdout cases
+   case that passed in every baseline run fails twice now, the targets pass
+   more often on the candidate (3 tries a side, 5 for one target), holdout cases
    were answered, nothing but the model changed. It prints a commit message
    naming the runs. Exit 4 means more runs are needed: rerun the cases it
    names and check again with every run named. Exit 5, after `--final`, is

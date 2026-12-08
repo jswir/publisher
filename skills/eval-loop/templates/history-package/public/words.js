@@ -197,31 +197,6 @@ export function answerKey(key) {
 }
 
 /**
- * The chance of seeing a split at least this lopsided if the edit did nothing: the one-sided Fisher exact test the
- * keep rule runs (accept.py) on the targets' failures out of attempts, on the base against on the candidate.
- */
-export function fisher(baseFailed, baseAttempts, candFailed, candAttempts) {
-  const n = baseAttempts + candAttempts
-  const fails = baseFailed + candFailed
-  if (!baseAttempts || !candAttempts) return null
-  const choose = (a, b) => { let r = 1; for (let i = 1; i <= b; i++) r = (r * (a - b + i)) / i; return b < 0 || b > a ? 0 : r }
-  let p = 0
-  for (let k = baseFailed; k <= Math.min(fails, baseAttempts); k++) p += (choose(baseAttempts, k) * choose(candAttempts, fails - k)) / choose(n, fails)
-  return Math.min(1, p)
-}
-/**
- * How sure the keep rule is that a candidate fails its targets less often, from the one-sided p it decided on:
- * 1 - p, as a percentage cut down (never rounded up past the bar). "99.9%", "95%", "83%"; "more than 99.9%" below p 0.001.
- */
-export function surePct(p) {
-  if (p === null || p === undefined) return null
-  if (p < 0.001) return 'more than 99.9%'
-  const s = Math.floor((1 - p) * 1000 + 1e-9) / 10
-  return `${s >= 99 ? s.toFixed(1) : Math.floor(s + 1e-9)}%`
-}
-/** "We are 99.9% sure it fails them less often. The keep rule needs 95%." `n` targets name it or them. */
-export const sureLine = (p, n = 2) => (p == null ? '' : `We are ${surePct(p)} sure it fails ${n === 1 ? 'it' : 'them'} less often. The keep rule needs 95%.`)
-/**
  * The question by question comparison of a candidate with the model it started from, from the keep rule's evidence
  * (`change`: fixed, same, unstable or regressed). "Same 15 questions on both. 3 fixed, 9 unchanged, 3 unstable
  * (q8, q9, q10), 0 regressed."
@@ -243,8 +218,6 @@ export function stabilityLine(t) {
   const held = t.held_count ? `, ${t.held_count} held` : ''
   return `${t.question_count} question${t.question_count === 1 ? '' : 's'}: ${t.stable_pass_count} always pass, ${t.stable_fail_count} always fail, ${t.unstable_count} unstable${held}`
 }
-/** "p = 0.013", or "p < 0.001". */
-export const pValue = (p) => (p === null || p === undefined ? '' : p < 0.001 ? 'p < 0.001' : `p = ${p.toFixed(p < 0.1 ? 3 : 2)}`)
 /** A stored error as one line a person reads: the message inside an HTTP error's JSON, else its first line. */
 export function errorText(error) {
   if (!error) return ''
@@ -464,8 +437,8 @@ export function runOutcome(w) {
 /**
  * One sentence for a rejected candidate. `c` carries the stored reason codes (`rejected_because`, comma-joined) and
  * their words from the model (`rejected_because_words`, '; '-joined, in the same order); `st` is its evidence:
- * `targets` { n, bf, ba, cf, ca, p } (failures out of tries before and with it, pooled over the targets, and the
- * one-sided p the keep rule decided on, said as how sure it is: sureLine) and `regressions` (questions that always passed before and failed with it).
+ * `targets` { n, bf, ba, cf, ca } (failures out of tries before and with it, pooled over the targets) and
+ * `regressions` (questions that always passed before and failed with it).
  * A code with stored evidence is said from the evidence; any other takes the model's words.
  */
 export function rejectedWhy(c, st, regressed = (r) => r.question || r.qid) {
@@ -479,12 +452,11 @@ export function rejectedWhy(c, st, regressed = (r) => r.question || r.qid) {
     if (code === 'no_regression' && st?.regressions?.length) return `${plural(st.regressions.length, 'question')} that passed every try before failed with it: ${st.regressions.map(regressed).join('; ')}`
     if (code === 'targets_fixed' && t && t.ca) {
       const its = t.n === 1 ? 'its target' : `its ${t.n} targets`
-      const tries = `${t.bf} of ${t.ba} tries failed before and ${t.cf} of ${t.ca} with it${t.p == null ? '' : `; we are ${surePct(t.p)} sure it fails ${t.n === 1 ? 'it' : 'them'} less often, and the keep rule needs 95%`}`
-      const reruns = t.ca > 2 * t.n || t.ba > 2 * t.n ? 'the reruns' : 'its two tries'
-      // Every try failed with it: a p-value says nothing a person needs here.
+      const tries = `${t.bf} of ${t.ba} tries failed before and ${t.cf} of ${t.ca} with it`
+      // Every try failed with it: nothing more a person needs here.
       if (t.cf === t.ca) return `${its} failed every try with it${t.bf === t.ba ? ', as it did before' : ''} (${t.bf} of ${t.ba} tries failed before, and ${t.cf} of ${t.ca} with it)`
-      if (t.cf > 0 && (t.p == null || t.p > 0.05)) return `${reruns} showed no real change on ${its} (${tries})`
-      if (t.cf > 0) return `${its} failed less often with it but still failed, and the keep rule needs a target never to fail (${tries})`
+      // The keep rule needs the targets to pass more often with it than before.
+      if (t.cf / t.ca >= t.bf / t.ba) return `${its} passed no more often with it than before (${tries})`
     }
     return words[i] || code.replace(/_/g, ' ')
   })

@@ -1,7 +1,7 @@
 // node --test words.test.mjs : the app's number formats and words. Not copied into a package.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, fisher, pValue, surePct, sureLine, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, SEARCH_GROUPS, SEARCH_WORDS } from './words.js'
+import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, SEARCH_GROUPS, SEARCH_WORDS } from './words.js'
 
 test('times are UTC and never a raw timestamp', () => {
   assert.equal(when('2026-12-02T19:08:58.000Z'), 'Dec 2, 19:08')
@@ -75,16 +75,7 @@ test('a quality candidate shows the whole set for each try', () => {
   assert.equal(delta(-2), '−2')
   assert.equal(delta(0), 'no change')
 })
-test('the targets test is the keep rule’s one-sided Fisher exact test', () => {
-  assert.equal(pValue(fisher(5, 8, 0, 8)), 'p = 0.013')
-  assert.equal(fisher(0, 8, 0, 8), 1)
-  // How sure, said as the keep rule reads it: 95% is p 0.05 exactly, and a value just short of the bar never rounds up to it.
-  assert.equal(sureLine(0.001), 'We are 99.9% sure it fails them less often. The keep rule needs 95%.')
-  assert.equal(sureLine(0.05, 1), 'We are 95% sure it fails it less often. The keep rule needs 95%.')
-  assert.equal(surePct(0.0501), '94%')
-  assert.equal(surePct(0.167), '83%')
-  assert.equal(surePct(0.0004), 'more than 99.9%')
-  assert.equal(sureLine(null), '')
+test('a candidate’s questions are said by how they changed', () => {
   const ch = (qid, change) => ({ qid, change })
   assert.equal(changeLine([ch('q1', 'fixed'), ch('q2', 'same'), ch('q8', 'unstable'), ch('q9', 'unstable')]),
     'Same 4 questions on both. 1 fixed, 1 unchanged, 2 unstable (q8, q9), 0 regressed.')
@@ -94,8 +85,6 @@ test('the targets test is the keep rule’s one-sided Fisher exact test', () => 
   assert.equal(stabilityLine({ question_count: 3, stable_pass_count: 1, stable_fail_count: 0, unstable_count: 1, held_count: 1 }),
     '3 questions: 1 always pass, 0 always fail, 1 unstable, 1 held')
   assert.equal(stabilityLine({ question_count: 0 }), '')
-  assert.equal(fisher(0, 0, 0, 8), null)
-  assert.equal(pValue(fisher(10, 10, 0, 10)), 'p < 0.001')
 })
 test('an error is one readable line', () => {
   assert.equal(errorText('HTTP 400: {"code":400,"message":"line 1:6 Reference to undefined object \'top_species\'"}'), "line 1:6 Reference to undefined object 'top_species'")
@@ -209,13 +198,11 @@ test('what a run found is one plain sentence', () => {
   assert.equal(stoppedEarly({ kinds: kinds(['improve_quality', 'lost']), checks_total: 1, candidates: [] }), false)   // it measured first
 })
 test('why a candidate was rejected is said from the keep rule’s evidence', () => {
-  const c = { rejected_because: 'targets_fixed', rejected_because_words: 'a target still failed on the candidate' }
-  // Failed 1 of 8 before and 1 of 8 with it: the reruns showed nothing, which is not "a target still failed".
-  const p = fisher(1, 8, 1, 8)
-  assert.equal(rejectedWhy(c, { targets: { n: 1, bf: 1, ba: 8, cf: 1, ca: 8, p }, regressions: [] }), 'Rejected: the reruns showed no real change on its target (1 of 8 tries failed before and 1 of 8 with it; we are 23% sure it fails it less often, and the keep rule needs 95%).')
-  assert.equal(rejectedWhy(c, { targets: { n: 1, bf: 1, ba: 2, cf: 2, ca: 2, p: 1 }, regressions: [] }), 'Rejected: its target failed every try with it (1 of 2 tries failed before, and 2 of 2 with it).')
-  assert.equal(rejectedWhy(c, { targets: { n: 1, bf: 2, ba: 2, cf: 2, ca: 2, p: 1 }, regressions: [] }), 'Rejected: its target failed every try with it, as it did before (2 of 2 tries failed before, and 2 of 2 with it).')
-  assert.match(rejectedWhy(c, { targets: { n: 2, bf: 12, ba: 12, cf: 1, ca: 12, p: 0.0001 }, regressions: [] }), /its 2 targets failed less often with it but still failed/)
+  const c = { rejected_because: 'targets_fixed', rejected_because_words: 'its targets did not pass more often with it' }
+  // Failed 1 of 8 before and 1 of 8 with it: the keep rule needs the targets to pass more often.
+  assert.equal(rejectedWhy(c, { targets: { n: 1, bf: 1, ba: 8, cf: 1, ca: 8 }, regressions: [] }), 'Rejected: its target passed no more often with it than before (1 of 8 tries failed before and 1 of 8 with it).')
+  assert.equal(rejectedWhy(c, { targets: { n: 1, bf: 1, ba: 2, cf: 2, ca: 2 }, regressions: [] }), 'Rejected: its target failed every try with it (1 of 2 tries failed before, and 2 of 2 with it).')
+  assert.equal(rejectedWhy(c, { targets: { n: 1, bf: 2, ba: 2, cf: 2, ca: 2 }, regressions: [] }), 'Rejected: its target failed every try with it, as it did before (2 of 2 tries failed before, and 2 of 2 with it).')
   assert.equal(rejectedWhy({ rejected_because: 'no_regression', rejected_because_words: 'a question that passed on the base failed on the candidate' }, { targets: null, regressions: [{ qid: 'q1', question: 'How many?' }] }),
     'Rejected: 1 question that passed every try before failed with it: How many?.')
   // A reason with no stored evidence takes the model's words; two reasons are both said.

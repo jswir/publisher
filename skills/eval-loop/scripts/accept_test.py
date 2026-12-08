@@ -61,42 +61,49 @@ class Rules(unittest.TestCase):
         return [run(self.runs / f"c{i}", {**self.GOOD, **verdicts}) for i in range(1, n + 1)]
 
     def test_a_fix_with_enough_evidence_is_kept(self):
-        # 3 of 3 baseline attempts failed, 0 of 3 candidate attempts: p = 1/20.
-        r = self.check(*self.cands(), bases=self.more_bases())
+        # A single target needs 5 tries a side: 0 of 5 passed before, 5 of 5 with it.
+        r = self.check(*self.cands(5), bases=self.more_bases(4))
         self.assertTrue(r["accepted"], r["rules"])
-        self.assertEqual((r["decision"], r["targets"]), ("kept", ["fix"]))
-        self.assertEqual(r["evidence"], {"baselineFailures": 3, "baselineAttempts": 3, "candidateFailures": 0,
-                                         "candidateAttempts": 3, "p": 0.05})
+        self.assertEqual((r["decision"], r["targets"], r["targetsFixed"]), ("kept", ["fix"], ["fix"]))
+        self.assertEqual(r["evidence"], {"baselineFailures": 5, "baselineAttempts": 5, "candidateFailures": 0,
+                                         "candidateAttempts": 5, "rise": 1.0})
 
-    def test_too_little_evidence_asks_for_more_runs_on_both_models(self):
-        # 1 of 1 against 0 of 2: p = 1/3. Not a rejection: rerun the target.
+    def test_too_few_tries_asks_for_more_runs_on_the_side_short_of_them(self):
+        # 1 base try and 2 candidate tries of the only target: 5 a side are needed.
         r = self.check(*self.cands(2))
         self.assertIsNone(r["rules"]["targets fixed"]["ok"])
         self.assertEqual((r["decision"], r["rerun"]), ("more_runs", {"baseline": ["fix"], "candidate": ["fix"]}))
-        self.assertIn("p = 0.333", r["rules"]["targets fixed"]["detail"])
+        self.assertIn("needs 5 tries on each side", r["rules"]["targets fixed"]["detail"])
+        # Two targets need 3 a side.
+        cs = [run(self.runs / f"k{i}", self.GOOD) for i in range(3)]
+        r = self.check(*cs, bases=self.more_bases(2), targets=["fix", "keep"])
+        self.assertEqual(r["rerun"], {"baseline": [], "candidate": []})
 
-    def test_after_the_last_rerun_too_little_evidence_is_inconclusive(self):
+    def test_after_the_last_rerun_too_few_tries_is_inconclusive(self):
         r = self.check(*self.cands(2), final=True)
         self.assertEqual((r["decision"], r["accepted"], r["rerun"]["baseline"]), ("inconclusive", False, []))
 
-    def test_a_target_that_fails_once_on_the_candidate_is_not_fixed(self):
-        cs = self.cands(2) + [run(self.runs / "c3", {**self.GOOD, "fix": "no_match"})]
-        r = self.check(*cs, bases=self.more_bases())
-        self.assertFalse(r["rules"]["targets fixed"]["ok"])
-        self.assertIn("fix (1 of 3)", r["rules"]["targets fixed"]["detail"])
+    def test_a_target_that_passes_some_tries_is_kept_but_still_open(self):
+        cs = self.cands(4) + [run(self.runs / "c5", {**self.GOOD, "fix": "no_match"})]
+        r = self.check(*cs, bases=self.more_bases(4))
+        self.assertEqual((r["decision"], r["targetsFixed"], r["openTargets"]), ("kept", [], ["fix"]))
+        self.assertIn("still open (kept, not solved): fix (4 of 5)", r["rules"]["targets fixed"]["detail"])
+
+    def test_a_pass_rate_that_does_not_rise_is_rejected(self):
+        bases = self.more_bases(4)
+        for d in bases[:2]:
+            run(d.with_name(d.name + "p"), {**self.GOOD})
+        bases = bases[2:] + [d.with_name(d.name + "p") for d in bases[:2]]   # 2 of 5 passed before
+        cs = self.cands(2) + [run(self.runs / f"x{i}", {**self.GOOD, "fix": "no_match"}) for i in range(3)]
+        r = self.check(*cs, bases=bases)
         self.assertEqual(r["decision"], "rejected")
+        self.assertIn("did not rise; targets passed 2 of 5 before and 2 of 5 with it",
+                      r["rules"]["targets fixed"]["detail"])
 
     def test_a_near_match_target_is_not_a_pass(self):
-        r = self.check(*self.cands(2), run(self.runs / "c3", {**self.GOOD, "fix": "near_match"}),
-                       bases=self.more_bases())
-        self.assertFalse(r["rules"]["targets fixed"]["ok"])
-
-    def test_fisher_one_sided(self):
-        self.assertAlmostEqual(accept.fisher_one_sided(1, 2, 0, 2), 0.5)
-        self.assertAlmostEqual(accept.fisher_one_sided(3, 3, 0, 3), 0.05)
-        self.assertAlmostEqual(accept.fisher_one_sided(4, 8, 0, 8), 70 / 1820)
-        self.assertEqual(accept.fisher_one_sided(0, 5, 0, 5), 1.0)
-        self.assertEqual(accept.fisher_one_sided(0, 5, 2, 5), 1.0)
+        r = self.check(*self.cands(4), run(self.runs / "c5", {**self.GOOD, "fix": "near_match"}),
+                       bases=self.more_bases(4))
+        self.assertEqual((r["targetsFixed"], r["openTargets"]), ([], ["fix"]))
 
     def test_one_run_is_not_twice(self):
         r = self.check(run(self.runs / "a", {"fix": "match", "keep": "match", "held": "match"}))
@@ -117,28 +124,29 @@ class Rules(unittest.TestCase):
         r = self.check(*cands)
         self.assertEqual(r["decision"], "more_runs")
         self.assertIn("keep", r["rerun"]["baseline"])
-        r = self.check(*cands, bases=self.more_bases(1))
+        r = self.check(*cands, bases=self.more_bases(2))
         self.assertFalse(r["accepted"])
         self.assertEqual(r["decision"], "rejected")
         self.assertIn("keep (2 of 2 candidate attempts failed)", r["rules"]["no regression"]["detail"])
 
     def test_one_failure_is_rerun_on_the_candidate_not_a_regression(self):
+        # `keep` passed 3 of 3 before and 2 of 3 with it: rerun it on the candidate.
         cs = [run(self.runs / "c1", {**self.GOOD, "keep": "no_match"})] + \
             [run(self.runs / f"c{i}", self.GOOD) for i in (2, 3)]
         r = self.check(*cs, bases=self.more_bases())
         self.assertIsNone(r["rules"]["no regression"]["ok"])
-        # Rerun on both models: one failure cannot tell a regression from an unstable question.
-        self.assertEqual((r["decision"], r["rerun"]), ("more_runs", {"baseline": ["keep"], "candidate": ["keep"]}))
-        # With its reruns done (5 attempts, 1 failure) it is noise.
-        cs += [run(self.runs / f"r{i}", self.GOOD) for i in (1, 2)]
+        self.assertEqual((r["decision"], r["rerun"]),
+                         ("more_runs", {"baseline": ["fix"], "candidate": ["fix", "keep"]}))
+        # With its reruns done (6 attempts, 1 failure) it is noise.
+        cs += [run(self.runs / f"r{i}", self.GOOD) for i in (1, 2, 3)]
         r = self.check(*cs, bases=self.more_bases(4))
         self.assertTrue(r["rules"]["no regression"]["ok"])
-        self.assertEqual((r["decision"], r["noise"]), ("kept", ["keep (1 of 5)"]))
+        self.assertEqual((r["decision"], r["noise"]), ("kept", ["keep (1 of 6)"]))
         # A second failure in the reruns makes it one.
-        cs[-1] = run(self.runs / "r3", {**self.GOOD, "keep": "no_match"})
+        cs[-1] = run(self.runs / "r4", {**self.GOOD, "keep": "no_match"})
         r = self.check(*cs, bases=self.more_bases(4))
         self.assertEqual(r["decision"], "rejected")
-        self.assertIn("keep (2 of 5", r["rules"]["no regression"]["detail"])
+        self.assertIn("keep (2 of 6", r["rules"]["no regression"]["detail"])
 
     def test_a_question_that_fails_on_both_models_is_not_a_regression(self):
         cs = [run(self.runs / f"c{i}", {**self.GOOD, "keep": "no_match" if i < 3 else "match"}) for i in (1, 2, 3)]
@@ -152,7 +160,7 @@ class Rules(unittest.TestCase):
         self.assertIn("held (2 of 2", r["rules"]["no regression"]["detail"])
 
     def test_a_holdout_target_is_not_counted(self):
-        r = self.check(*self.cands(), bases=self.more_bases(), targets=["fix", "held"])
+        r = self.check(*self.cands(5), bases=self.more_bases(4), targets=["fix", "held"])
         self.assertEqual((r["targets"], r["notDevTargets"], r["decision"]), (["fix"], ["held"], "kept"))
 
     def test_no_holdout_case_answered_fails_both_splits(self):
@@ -191,8 +199,7 @@ class Rules(unittest.TestCase):
         # can change what a key means.
         hedged = {**self.GOOD, "held": "near_match"}
         r = self.check(run(self.runs / "a", hedged, doubtedGoldens=[{"qid": "held"}]),
-                       run(self.runs / "b", hedged), run(self.runs / "c", hedged),
-                       bases=self.more_bases())
+                       *[run(self.runs / n, hedged) for n in "bcde"], bases=self.more_bases(4))
         self.assertTrue(all(x["ok"] for x in r["rules"].values()), r["rules"])
         self.assertEqual((r["doubtedGoldens"], r["doubtedButMatched"]), (["held"], {}))
         self.assertEqual(r["decision"], "rejected")
@@ -202,9 +209,8 @@ class Rules(unittest.TestCase):
         # exactly, so the key is reachable and the miss counts as a miss.
         r = self.check(run(self.runs / "a", {**self.GOOD, "held": "no_match"},
                            doubtedGoldens=[{"qid": "held"}]),
-                       run(self.runs / "b", self.GOOD), run(self.runs / "c", self.GOOD),
-                       bases=self.more_bases(), final=True)
-        self.assertEqual((r["doubtedGoldens"], r["doubtedButMatched"]), ([], {"held": ["b", "c"]}))
+                       *[run(self.runs / n, self.GOOD) for n in "bcde"], bases=self.more_bases(4), final=True)
+        self.assertEqual((r["doubtedGoldens"], r["doubtedButMatched"]), ([], {"held": ["b", "c", "d", "e"]}))
         self.assertEqual(r["decision"], "kept", r["rules"])
 
     def test_a_doubt_the_baseline_also_raised_holds_only_that_question(self):
@@ -212,11 +218,11 @@ class Rules(unittest.TestCase):
         # it. `held` fails on every candidate run and is left out of every
         # rule; `fix` decides the candidate.
         bases = [run(self.runs / "base1", {**self.GOOD, "fix": "no_match", "held": "no_match"},
-                     doubtedGoldens=[{"qid": "held"}])] + self.more_bases()[1:]
+                     doubtedGoldens=[{"qid": "held"}])] + self.more_bases(4)[1:]
         miss = {**self.GOOD, "held": "no_match"}
         r = self.check(run(self.runs / "a", miss, doubtedGoldens=[{"qid": "held"}]),
                        run(self.runs / "b", miss, doubtedGoldens=[{"qid": "held"}]),
-                       run(self.runs / "c", miss), bases=bases, final=True)
+                       *[run(self.runs / n, miss) for n in "cde"], bases=bases, final=True)
         self.assertEqual((r["doubtedGoldens"], r["heldForRepair"]), ([], ["held"]))
         self.assertEqual(r["decision"], "kept", r["rules"])
 
@@ -291,9 +297,10 @@ class OneRunIsNotTwo(unittest.TestCase):
         self.assertEqual(json.loads(out.read_text())["rerun"], {"baseline": ["fix"], "candidate": ["fix"]})
         self.assertEqual(self.main("--run", "a", "--run", "b", "--aa", "none", "--no-record", "--final"), 5)
         bad = {"fix": "no_match", "keep": "match", "held": "match"}
-        run(self.runs / "b2", bad), run(self.runs / "b3", bad)
-        self.assertEqual(self.main("--baseline", "b2", "--baseline", "b3", "--run", "a", "--run", "b",
-                                   "--run", "c", "--no-record"), 0)
+        for n in ("b2", "b3", "b4", "b5", "d", "e"):
+            run(self.runs / n, bad if n.startswith("b") else good)
+        self.assertEqual(self.main(*[w for n in ("b2", "b3", "b4", "b5") for w in ("--baseline", n)],
+                                   *[w for n in "abcde" for w in ("--run", n)], "--no-record"), 0)
 
     def test_a_pooled_baseline_must_be_one_model(self):
         good = {"fix": "match", "keep": "match", "held": "match"}
@@ -366,36 +373,18 @@ class Noise(unittest.TestCase):
         r = self.check(self.cand("a"), self.cand("b"))
         self.assertEqual(r["unstable"], ["flaky", "wobble"])
 
-    def test_an_unstable_target_is_set_apart_from_the_test(self):
-        # `fix` failed both baseline runs; `flaky` and `wobble` passed one and
-        # failed the other, so they are out of the Fisher test and reported apart.
-        r = self.check(*[self.cand(n) for n in "abcde"])
-        self.assertEqual((r["targets"], r["unstableTargets"]), (["fix"], ["flaky", "wobble"]))
-        self.assertEqual(r["evidence"]["baselineFailures"], 2)
-        self.assertEqual(r["stabilisedTargets"], ["flaky", "wobble"])
-        self.assertEqual(r["decision"], "kept", r["rules"])
-        self.assertIn("set apart", r["rules"]["targets fixed"]["detail"])
-        roles = {q["qid"]: q["role"] for q in r["questions"]}
-        self.assertEqual((roles["flaky"], roles["fix"]), ("unstable", "target"))
-
-    def test_an_unstable_target_alone_is_kept_once_it_stabilised(self):
-        # 2 candidate passes of an unstable question show nothing: rerun it on
-        # the candidate until it has 5 tries. Passing all 5 stabilised it.
-        a, b = self.cand("a"), self.cand("b")
-        r = self.check(a, b, targets=["flaky"])
-        self.assertEqual((r["decision"], r["rerun"]), ("more_runs", {"baseline": [], "candidate": ["flaky"]}))
-        cands = [a, b] + [self.cand(f"rc{i}") for i in range(3)]
-        r = self.check(*cands, targets=["flaky"])
-        self.assertEqual((r["decision"], r["stabilisedTargets"], r["targetsFixed"]), ("kept", ["flaky"], ["flaky"]))
-
-    def test_an_unstable_target_that_still_fails_fixes_nothing(self):
-        r = self.check(self.cand("a"), self.cand("b", flaky="no_match"), targets=["flaky"])
-        self.assertEqual(r["decision"], "rejected")
-        self.assertIn("still unstable with it: flaky (1 of 2)", r["rules"]["targets fixed"]["detail"])
-        # Beside a stable target, it neither blocks nor helps the keep.
-        r = self.check(*[self.cand(f"k{n}", **({"flaky": "no_match"} if n == "b" else {})) for n in "abcde"],
-                       targets=["fix", "flaky"])
-        self.assertEqual(r["decision"], "kept", r["rules"])
+    def test_an_unstable_target_counts_in_the_pooled_rate(self):
+        # `fix` failed both baseline runs; `flaky` and `wobble` passed one of
+        # two. Three targets need 3 tries a side: rerun on the baseline.
+        r = self.check(*[self.cand(n) for n in "abc"])
+        self.assertEqual(r["targets"], ["fix", "flaky", "wobble"])
+        self.assertEqual(r["rerun"], {"baseline": ["fix", "flaky", "wobble"], "candidate": []})
+        self.aa2 = run(self.runs / "base3", {"fix": "no_match", "keep": "match", "held": "match",
+                                             "flaky": "match", "wobble": "match"}, modelGitSha="m0",
+                       maxTurns=30, started="2026-11-03")
+        r = accept.check(self.cfg, [self.base, self.aa, self.aa2], [self.cand(n) for n in "def"], None, None)
+        self.assertEqual((r["decision"], r["targetsFixed"]), ("kept", ["fix", "flaky", "wobble"]))
+        self.assertEqual(r["evidence"]["baselineFailures"], 5)
 
     def test_a_failure_on_a_case_the_baseline_did_not_always_pass_is_no_regression(self):
         r = self.check(self.cand("a", wobble="no_match"), self.cand("b", wobble="no_match"), targets=["fix"])
@@ -457,13 +446,13 @@ class TestSplitAndRecord(unittest.TestCase):
         self.assertEqual(r["testCasesLeftOut"], 1)
 
     def go(self, verdicts, *extra):
-        for name in ("a", "b", "c"):
+        for name in "abcde":
             run(self.runs / name, verdicts)
-        for name in ("base2", "base3"):
+        for name in ("base2", "base3", "base4", "base5"):
             run(self.runs / name, {"fix": "no_match", "keep": "match", "held": "match"})
-        code = accept.main(["--set", str(self.set), "--baseline", "base", "--baseline", "base2",
-                            "--baseline", "base3", "--run", "a", "--run", "b", "--run", "c",
-                            "--what", "doc net_sales", *extra])
+        code = accept.main(["--set", str(self.set), "--baseline", "base",
+                            *[w for n in ("base2", "base3", "base4", "base5") for w in ("--baseline", n)],
+                            *[w for n in "abcde" for w in ("--run", n)], "--what", "doc net_sales", *extra])
         rows = [json.loads(x) for x in (self.set / "attempts.jsonl").read_text().splitlines()] \
             if (self.set / "attempts.jsonl").exists() else []
         return code, rows
@@ -484,7 +473,7 @@ class TestSplitAndRecord(unittest.TestCase):
         code, rows = self.go({"fix": "match", "keep": "no_match", "held": "match"})
         self.assertEqual((code, rows[0]["outcome"]), (1, "rejected"))
         self.assertIn("no regression", rows[0]["failedRules"])
-        self.assertEqual(rows[0]["effect"]["regressions"], ["keep (3 of 3 candidate attempts failed)"])
+        self.assertEqual(rows[0]["effect"]["regressions"], ["keep (5 of 5 candidate attempts failed)"])
 
     def test_more_runs_needed_records_nothing_and_inconclusive_is_recorded(self):
         run(self.runs / "a", {"fix": "match", "keep": "match", "held": "match"})

@@ -12,35 +12,35 @@ run (`--run`, repeated) the other, and a case counts once per run that scored it
   twice          at least two different candidate runs of one model (the same
                  run named twice, the baseline named as a candidate, or
                  candidates whose model content differs, is refused)
-  targets fixed  the targets failed 0 times over every candidate attempt, AND a
-                 one-sided Fisher exact test on (baseline failures of attempts)
-                 against (candidate failures of attempts), pooled over the
-                 targets, gives p <= 0.05. Default targets: the cases a
-                 baseline run did not pass. Only dev cases (or cases with no
-                 split) can be targets. An UNSTABLE target (it passed some
-                 baseline tries and failed others) is set apart, out of the
-                 test: it counts as fixed once it passed every one of at least
-                 REGRESSION_ATTEMPTS candidate tries (stabilised), and the
-                 edit is kept on that alone when it has no other target
-  no regression  a case that passed in every baseline run and failed in a
-                 candidate run is a regression only when it failed 2 or more of
-                 its candidate attempts and the baseline, given as many tries,
-                 never failed it. Until then it is rerun on BOTH models; one
-                 that fails on the baseline too is unstable on both, never a
-                 regression. Failing once is noise once the case has had
-                 REGRESSION_ATTEMPTS candidate attempts
+  targets fixed  the targets' pass rate, pooled over every target and every
+                 run on each side, is higher on the candidate than on the
+                 baseline. Each target needs 3 tries on each side first (5
+                 when it is the edit's only target); until then the check
+                 asks for reruns. A target that passed every candidate try is
+                 solved; one that passed some (2 of 3) is still open: the
+                 edit is kept, the question is not solved. Default targets:
+                 the cases a baseline run did not pass. Only dev cases (or
+                 cases with no split) can be targets
+  no regression  a stable pass (it passed every one of 3 or more baseline
+                 tries) is a regression when it fails 2 or more of its
+                 candidate attempts: it passes at most 1 of 3. One that failed
+                 once (2 of 3) is rerun on the candidate until it has 6
+                 tries; failing once in those is noise. A case short of 3
+                 baseline tries is rerun on the baseline first; one that
+                 fails on the baseline too is unstable on both, never a
+                 regression
   both splits    the candidates answered holdout cases as well as dev, when the
                  set has holdout
   one change     the runs differ from the baseline only in the model: same
                  judge, judge prompt, answerer, turn cap and effort
   rows held      a query replay of the edit changed no stored answer (--replay)
 
-MORE RUNS NEEDED. When the targets never failed on the candidate but p > 0.05,
-or a case failed once and has not had its reruns, the check cannot say yet. It
-exits 4 and names what to rerun: the targets on both models, the once-failed
-cases on the candidate (`rerun` in the result). Rerun those cases, then check
-again with every run named. With `--final` nothing is pending: undecided
-targets make the edit INCONCLUSIVE (exit 5), which is not a rejection, and a
+MORE RUNS NEEDED. When a target has fewer tries than it needs on a side, or a
+case that passed before failed with the candidate and has not had its reruns,
+the check cannot say yet. It exits 4 and names what to rerun on each model
+(`rerun` in the result). Rerun those cases, then check again with every run
+named. With `--final` nothing is pending: a pass rate that rose on too few
+tries makes the edit INCONCLUSIVE (exit 5), which is not a rejection, and a
 case that failed once stays noise.
 
 A case whose question or key changed since the baseline is SET ASIDE: it is
@@ -70,7 +70,6 @@ import sys as _sys; _sys.dont_write_bytecode = True  # the agent computer mounts
 import argparse
 import datetime
 import json
-import math
 import pathlib
 import sys
 from typing import Any
@@ -207,31 +206,10 @@ def unstable_cases(B: dict[str, dict[str, Any]], A2: dict[str, dict[str, Any]]) 
 
 
 # The keep rule's numbers (reference/acceptance-check.md states them).
-P_MAX = 0.05               # a one-sided Fisher exact test must reach this
-REGRESSION_FAILS = 2       # candidate failures that make a regression
-REGRESSION_ATTEMPTS = 5    # a case that failed once is rerun until it has this many candidate attempts
-
-
-def fisher_one_sided(fail_b: int, n_b: int, fail_c: int, n_c: int) -> float:
-    """P(the baseline holds >= fail_b of the failures | the margins), under
-    the null that baseline and candidate fail at the same rate: a one-sided
-    Fisher exact test that the candidate fails less often. 1.0 with no
-    failures or no attempts on a side: there is nothing to show."""
-    total, fails = n_b + n_c, fail_b + fail_c
-    if not n_b or not n_c or not fails:
-        return 1.0
-    denom = math.comb(total, fails)
-    return sum(math.comb(n_b, k) * math.comb(n_c, fails - k)
-               for k in range(fail_b, min(n_b, fails) + 1)) / denom
-
-
-def sure_pct(p: float) -> str:
-    """1 - p as a percentage, cut down so a value short of the bar never reads
-    as reaching it: how the keep rule's evidence is said to a person."""
-    if p < 0.001:
-        return "more than 99.9%"
-    v = math.floor((1 - p) * 1000 + 1e-9) / 10
-    return f"{v:.1f}%" if v >= 99 else f"{math.floor(v + 1e-9)}%"
+MIN_ATTEMPTS = 3              # tries of each target on each side before the rate is read
+MIN_ATTEMPTS_ONE_TARGET = 5   # the same, when the edit has a single target
+REGRESSION_FAILS = 2          # candidate failures that make a regression
+REGRESSION_ATTEMPTS = 6       # a case that failed once is rerun until it has this many candidate attempts
 
 
 def tally(runs: dict[str, dict[str, dict[str, Any]]], q: str) -> tuple[int, int]:
@@ -289,50 +267,34 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     held_targets = sorted(q for q in targets if q in held)
     targets = [q for q in dict.fromkeys(targets)
                if q not in set_aside and q not in not_dev and q not in held]
-    # An unstable target passed some baseline tries and failed others, so its
-    # baseline rate is unknown and a few candidate passes show nothing. It is
-    # set apart from the test: stabilised once it passed every one of at least
-    # REGRESSION_ATTEMPTS candidate tries, pending (rerun on the candidate)
-    # while it has passed every try so far, and still unstable once it failed.
-    unstable_targets = [q for q in targets if 0 < tally(Bs, q)[0] < tally(Bs, q)[1]]
-    targets = [q for q in targets if q not in unstable_targets]
-    stabilised = [q for q in unstable_targets if not tally(runs, q)[0] and tally(runs, q)[1] >= REGRESSION_ATTEMPTS]
-    pending = [q for q in unstable_targets if not tally(runs, q)[0] and q not in stabilised]
-    still_unstable = [f"{q} ({tally(runs, q)[0]} of {tally(runs, q)[1]})" for q in unstable_targets
-                      if tally(runs, q)[0]]
-    unstable_words = "; ".join(w for w in (
-        f"stabilised: {', '.join(stabilised)}" if stabilised else "",
-        f"unstable on the baseline, rerun on the candidate until {REGRESSION_ATTEMPTS} tries: {', '.join(pending)}"
-        if pending and not final else "",
-        f"still unstable with it: {', '.join(still_unstable)}" if still_unstable else "") if w)
     rules: dict[str, dict[str, Any]] = {}
     rules["twice"] = {"ok": len(candidates) >= 2,
                       "detail": f"{len(candidates)} candidate run(s)"}
 
-    # Targets: pooled over every target and every run on each side.
-    fb = nb = fc = nc = 0
-    unfixed = []
-    for q in targets:
-        f, n = tally(Bs, q)
-        fb, nb = fb + f, nb + n
-        f, n = tally(runs, q)
-        fc, nc = fc + f, nc + n
-        if f:
-            unfixed.append(f"{q} ({f} of {n})")
-    p = fisher_one_sided(fb, nb, fc, nc)
-    evidence = (f"baseline failed {fb} of {nb}, candidate {fc} of {nc}"
-                + (f", p = {p:.3f}: {sure_pct(p)} sure it fails them less often; the rule needs 95%"
-                   if nb and nc else ""))
+    # Targets: their pass rate, pooled over every target and every run on
+    # each side, must rise. Each target needs MIN_ATTEMPTS tries on each side
+    # first (MIN_ATTEMPTS_ONE_TARGET when it is the only one): until then the
+    # check asks for reruns of the ones short of it.
+    need = MIN_ATTEMPTS_ONE_TARGET if len(targets) == 1 else MIN_ATTEMPTS
+    short_base = [q for q in targets if tally(Bs, q)[1] < need]
+    short_cand = [q for q in targets if tally(runs, q)[1] < need]
+    fb = sum(tally(Bs, q)[0] for q in targets)
+    nb = sum(tally(Bs, q)[1] for q in targets)
+    fc = sum(tally(runs, q)[0] for q in targets)
+    nc = sum(tally(runs, q)[1] for q in targets)
+    rate_b = (nb - fb) / nb if nb else None
+    rate_c = (nc - fc) / nc if nc else None
+    rises = rate_b is not None and rate_c is not None and rate_c > rate_b
+    solved = [q for q in targets if tally(runs, q)[1] and not tally(runs, q)[0]]
+    still_open = [f"{q} ({tally(runs, q)[1] - tally(runs, q)[0]} of {tally(runs, q)[1]})" for q in targets
+                  if 0 < tally(runs, q)[0] < tally(runs, q)[1]]
+    evidence = (f"targets passed {nb - fb} of {nb} before and {nc - fc} of {nc} with it" if nb and nc else
+                f"targets passed {nb - fb} of {nb} before" if nb else "no baseline try of a target")
+    outcome = (f"; solved: {', '.join(solved) or 'none'}"
+               + (f"; still open (kept, not solved): {', '.join(still_open)}" if still_open else ""))
     rerun_base: list[str] = []
     rerun_cand: list[str] = []
-    if not targets and stabilised and (final or not pending):
-        ok, detail = True, f"no stable target; {unstable_words}"
-    elif not targets and pending and not final:
-        ok, detail = None, f"more runs needed: {unstable_words}"
-        rerun_cand = list(pending)
-    elif not targets and unstable_targets:
-        ok, detail = False, f"every target is unstable on the baseline and none stabilised: {unstable_words}"
-    elif not targets:
+    if not targets:
         ok, detail = False, ("every target is set aside, held for repair or not a dev case: its "
                              "question or key changed, the judge doubts its key, or it is on holdout or test"
                              if set_aside_targets or not_dev or held_targets else
@@ -340,29 +302,29 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
                              "Name them with --targets")
     elif not nc:
         ok, detail = False, "no candidate run answered a target"
-    elif fc:
-        ok, detail = False, f"targets failed on the candidate: {', '.join(unfixed)}; {evidence}"
-    elif p <= P_MAX:
-        ok, detail = True, f"{len(targets)} target(s) never failed on the candidate; {evidence}"
-    elif not fb:
+    elif (short_base or short_cand) and not final:
+        ok, detail = None, (f"more runs needed: each target needs {need} tries on each side; {evidence}")
+        rerun_base, rerun_cand = list(short_base), list(short_cand)
+    elif not rises and nb and not fb:
         ok, detail = False, f"the baseline never failed the targets, so passing shows nothing; {evidence}"
-    elif final:
-        ok, detail = None, f"inconclusive: {evidence} > {P_MAX}, after the reruns allowed"
+    elif not rises:
+        ok, detail = False, f"the targets' pass rate did not rise; {evidence}"
+    elif short_base or short_cand:
+        ok, detail = None, (f"inconclusive: the pass rate rose, but each target needs {need} tries on each "
+                            f"side and the reruns allowed are done; {evidence}{outcome}")
     else:
-        ok, detail = None, f"more runs needed: {evidence} > {P_MAX}"
-        rerun_base, rerun_cand = list(targets), list(targets)
-    if ok is None and not final:
-        rerun_cand += [q for q in pending if q not in rerun_cand]
-    if targets and unstable_words:
-        detail += f" (set apart, {unstable_words})"
+        ok, detail = True, f"the targets' pass rate rose; {evidence}{outcome}"
     rules["targets fixed"] = {"ok": ok, "detail": detail}
 
-    # Regressions: a case that passed in every baseline run, failing on the
-    # candidate twice. Once is noise until it has had its reruns.
+    # Regressions: a stable pass (it passed MIN_ATTEMPTS or more baseline
+    # tries, every one) that fails 2 or more candidate tries, so it passes at
+    # most 1 of 3. Failing once (2 of 3) is rerun on the candidate until it
+    # has REGRESSION_ATTEMPTS tries; failing once in those is noise.
     regressions, noise, suspects, suspect_base, unstable_both = [], [], [], [], []
+    suspect_cand: list[str] = []
     regressed: set[str] = set()
     for q in answered:
-        if q in targets or q in unstable_targets or q in set_aside or q in held:
+        if q in targets or q in set_aside or q in held:
             continue
         seen = [v[q]["passed"] for v in Bs.values() if q in v and v[q].get("verdict") is not None]
         f = sum(1 for C in runs.values() if q in C and C[q]["passed"] is False)
@@ -373,17 +335,17 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
                 unstable_both.append(f"{q} (passed {sum(x is True for x in seen)} of {len(seen)} before, "
                                      f"{n - f} of {n} with it)")
             continue
-        # A regression fails 2 or more candidate tries while the base, given
-        # as many tries, never failed. Until both sides have had them, it is
-        # rerun on both: one failure cannot tell a regression from a question
-        # that is unstable on both models.
-        if f >= REGRESSION_FAILS and (len(seen) >= n or final):
+        stable = len(seen) >= MIN_ATTEMPTS
+        if f >= REGRESSION_FAILS and (stable or final):
             regressions.append(f"{q} ({f} of {n} candidate attempts failed)")
             regressed.add(q)
         elif f and not final and (f >= REGRESSION_FAILS or n < REGRESSION_ATTEMPTS):
+            # Not yet known to be a stable pass, or failed once: more tries.
             suspects.append(q)
-            if len(seen) < max(n, REGRESSION_ATTEMPTS if f == 1 else n):
+            if not stable:
                 suspect_base.append(q)
+            if f < REGRESSION_FAILS:
+                suspect_cand.append(q)
         elif f == 1:
             noise.append(f"{q} (1 of {n})")
     if regressions:
@@ -391,8 +353,8 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
     elif suspects:
         rules["no regression"] = {"ok": None, "detail": "more runs needed: failed with the candidate, which "
                                   "cannot yet tell a regression from a question unstable on both models; "
-                                  f"rerun on both: {', '.join(suspects)}"}
-        rerun_cand += [q for q in suspects if q not in rerun_cand]
+                                  f"rerun: {', '.join(suspects)}"}
+        rerun_cand += [q for q in suspect_cand if q not in rerun_cand]
         rerun_base += [q for q in suspect_base if q not in rerun_base]
     else:
         rules["no regression"] = {"ok": True, "detail": "none" + (
@@ -427,21 +389,21 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
         decision = "inconclusive" if final else "more_runs"
     else:
         decision = "kept"
-    fixed = [q for q in targets if tally(runs, q)[1] and not tally(runs, q)[0]] + stabilised
+    fixed = solved
     # Each question the rules read, with its role and its tallies on each
     # side: what record.py stores as decision_question, so the app shows the
     # evidence this check decided on instead of working it out again.
     def role(q: str) -> str:
         return ("held" if q in held else "set_aside" if q in set_aside else "target" if q in targets
-                else "unstable" if q in unstable_targets else "regression" if q in regressed else "other")
+                else "regression" if q in regressed else "other")
     questions = [{"qid": q, "split": split.get(q) or "", "role": role(q),
                   "baseFailures": tally(Bs, q)[0], "baseAttempts": tally(Bs, q)[1],
                   "candidateFailures": tally(runs, q)[0], "candidateAttempts": tally(runs, q)[1]}
-                 for q in dict.fromkeys([*targets, *unstable_targets, *answered])]
+                 for q in dict.fromkeys([*targets, *answered])]
     return {"baseline": bases[0].name, "baselines": [b.name for b in bases],
             "candidates": [c.name for c in candidates],
             "aa": aa.name if aa else None, "unstable": sorted(unstable),
-            "unstableTargets": unstable_targets, "stabilisedTargets": stabilised, "namedTargets": named,
+            "openTargets": [q.split(" (")[0] for q in still_open], "namedTargets": named,
             "noise": noise, "regressions": regressions, "unstableOnBoth": unstable_both,
             "targetsFixed": fixed, "testCasesLeftOut": len(held_out),
             "replay": replay.name if replay else None, "targets": targets,
@@ -450,7 +412,8 @@ def check(cfg: config.Config, baseline: pathlib.Path | list[pathlib.Path], candi
             "doubtedGoldens": doubted, "heldForRepair": held, "heldTargets": held_targets,
             "doubtedButMatched": {q: m for q, m in matched.items() if m},
             "evidence": {"baselineFailures": fb, "baselineAttempts": nb, "candidateFailures": fc,
-                         "candidateAttempts": nc, "p": round(p, 6)},
+                         "candidateAttempts": nc,
+                         "rise": round(rate_c - rate_b, 6) if nb and nc else None},
             "rerun": {"baseline": rerun_base, "candidate": rerun_cand},
             "rules": rules, "decision": decision, "questions": questions,
             "accepted": decision == "kept"}

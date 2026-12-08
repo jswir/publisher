@@ -885,7 +885,7 @@ LOG_SAMPLES = """select ls.*, coalesce(c.questions, 0) as stored_questions_asked
 # For each candidate and question: the keep rule's evidence as its latest
 # round stored it (record.py's decision_question), never worked out again
 # here: failures out of attempts on the base and on the candidate, and the
-# question's role. `decision_p` and `decision_result` are that round's.
+# question's role. `decision_statistic` (the rise in the targets' pass rate) and `decision_result` are that round's.
 # The failed answer and its judge's reason come from the candidate's runs.
 CANDIDATE_EVIDENCE = """select d.*, d.candidate_id || '|' || d.qid as evidence_key, c.question,
       d.role = 'target' as is_target, d.role = 'regression' as regression,
@@ -901,7 +901,7 @@ CANDIDATE_EVIDENCE = """select d.*, d.candidate_id || '|' || d.qid as evidence_k
            when (d.base_failed > 0 and d.base_failed < d.base_attempts)
                 or (d.candidate_failed > 0 and d.candidate_failed < d.candidate_attempts) then 'unstable'
            else 'same' end as change,
-      k.statistic as decision_p, k.result as decision_result,
+      k.statistic as decision_statistic, k.result as decision_result,
       f.failed_answer_key, f.failed_judge_reason
     from (select * from ({decision_question})
           qualify "round" = max("round") over (partition by candidate_id)) d
@@ -1819,7 +1819,7 @@ source: candidate_evidence is {db}.sql(\"\"\"{candidate_evidence}\"\"\") extend 
   view: by_question is {{
     where: is_target or regression or candidate_failed > 0
     select: qid, question, split, role, is_target, regression, base_failed, base_attempts, candidate_failed,
-      candidate_attempts, failed_answer_key, failed_judge_reason, decision_p
+      candidate_attempts, failed_answer_key, failed_judge_reason, decision_statistic
     order_by: is_target desc, regression desc, candidate_failed desc, qid
     limit: 2000
   }}
@@ -1828,7 +1828,7 @@ source: candidate_evidence is {db}.sql(\"\"\"{candidate_evidence}\"\"\") extend 
   view: story is {{
     where: is_target or regression
     select: candidate_id, qid, question, is_target, regression, base_failed, base_attempts, candidate_failed,
-      candidate_attempts, decision_p, decision_result
+      candidate_attempts, decision_statistic, decision_result
     order_by: candidate_id, qid
     limit: 5000
   }}

@@ -27,7 +27,7 @@ its conductor must never have seen a key (the blind rule in `concepts.md`).
    Fix line says what to do). If a check cannot be finished, `R check
    --abandon` drops it and the next `R measure` starts a new one.
 4. `R check`. It classifies the flips and tests validity. Then `R
-   judge-check`: once per set version it judges a sample of run b's answers
+   judge-check`: once per set version it judges every answer of run b
    three more times and stores how often a verdict the judge was sure of
    changed (`judge_check`); for a set version it has already checked, it says
    so and does nothing. Each run already judges an answer again when the

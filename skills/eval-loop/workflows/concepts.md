@@ -358,25 +358,29 @@ asked figures only by whether their ranges overlap.
 `R decide` applies it, by running `eval.py accept`; you never decide it
 yourself. The evidence is **pooled**: every run of the base (its check, and
 its reruns) is one side, every run of the candidate the other. For each side
-it counts failures out of attempts. A near_match is a failure for a target,
+it counts passes out of tries. A near_match is a failure for a target,
 which must pass outright.
+
+**Before the first candidate, check the judge.** `R judge-check` judges every
+baseline answer 3 times. Mixed verdicts on one answer are a rubric problem.
+While more than 10% of answers get them, `R candidate` refuses: fix those
+rubrics, then `R judge-check --again`.
 
 A candidate is **kept** only if:
 
 - both its check and the base's check are VALID;
-- the targets never failed on the candidate, over its attempts on every
-  target, AND a one-sided Fisher exact test on (base failures of attempts)
-  against (candidate failures of attempts) gives p <= 0.05, which is being at
-  least 95% sure it fails them less often. Say it that way, never as a p: "We
-  are 99.9% sure it fails them less often. The keep rule needs 95%." A target
-  that is unstable on the base (it passed some tries and failed others) is
-  set apart from that test, and counts as fixed once it passed every one of
-  at least 5 candidate tries;
-- there is no regression. A dev or holdout question that passed in every base
-  run is a regression only if it fails 2 or more of its candidate attempts
-  while the base, given as many tries, never failed it. One that fails on
-  both models is unstable, not a regression. This is what "the holdout does
-  not drop" means;
+- its targets pass more often with it: their pass rate, pooled over every
+  target and every try, is higher on the candidate than on the base. Each
+  target needs 3 tries on each side first, or 5 when the candidate has one
+  target; until then `R decide` asks for reruns. A target that passed every
+  try with it is **solved**. One that passed some (2 of 3) stays **open**:
+  the edit is kept, and the question is not marked solved;
+- there is no regression. A **stable pass** is a question that passed every
+  one of 3 or more base tries. It regresses when it fails 2 or more tries
+  with the candidate, so it passes 1 of 3 or fewer. One that fails 1 of 3
+  is rerun 3 more times on the candidate, and failing once in 6 is noise.
+  A question that fails on both models is unstable, not a regression. This
+  is what "the holdout does not drop" means;
 - nothing but the model changed (same judge, answerer, turn limit);
 - no golden the judge doubted is involved, unless a candidate run matched
   it. A base run's match does not clear it, since an edit can change what a
@@ -390,15 +394,17 @@ candidate's base was measured with (Selection, "Stacking", for a base
 screened on `focus`).
 
 When the evidence cannot decide yet, `R decide` answers **more runs needed**,
-and says what to rerun: the targets, when they never failed on the
-candidate but p > 0.05; a question that passed every base try and failed
-with the candidate, on both models, until each side has had as many tries. Each
-round reruns those questions 3 times on each model it names, with
-`R measure --rerun`. Then `R decide` again. After 2 rounds it decides on what
-is there: targets that never failed but still lack the evidence make the
-candidate **inconclusive**, and a question that failed once stays noise.
+and says what to rerun on each model: a target short of its tries, and a
+question that passed before and failed with the candidate. Each round reruns
+those questions 3 times on each model it names, with `R measure --rerun`.
+Then `R decide` again. After 2 rounds it decides on what is there: a pass
+rate that rose on too few tries makes the candidate **inconclusive**, and a
+question that failed once stays noise.
 
 Otherwise it is **rejected**, with the rules that failed.
+
+**Rerunning is measurement, never the fix.** Say why a target fails before
+changing anything, and fix that cause (`improve-quality.md`, step 2.1).
 
 ## Latency
 

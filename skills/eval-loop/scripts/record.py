@@ -225,7 +225,7 @@ ACCEPT_RULES = ("twice", "no_regression", "targets_fixed", "both_splits", "one_c
 # Why a candidate was not kept, in words: accept.py's rules and R reject's reasons.
 REASON_LABEL = {"twice": "fewer than two runs of the candidate",
                 "no_regression": "a question that passed on the base failed on the candidate",
-                "targets_fixed": "a target still failed on the candidate",
+                "targets_fixed": "its targets did not pass more often with it",
                 "both_splits": "the runs did not answer both dev and holdout questions",
                 "one_change": "something besides the model changed between the runs",
                 "rows_held": "the replay returned different rows",
@@ -313,7 +313,7 @@ ANSWER_OUTCOMES = ("pass", "fail", "near", "none")
 # (its question or key changed), or read only to look for regressions.
 DECISION_RESULTS = ("kept", "rejected", "more_runs", "inconclusive")
 DECISION_ROLES = ("target", "unstable", "regression", "held", "set_aside", "other")
-DECISION_RULE = "fisher_one_sided"
+DECISION_RULE = "pass_rate_rises"
 # The kinds of gap a diagnosis names: eval-diagnose's primary codes, as its
 # SKILL.md tables list them. A code not in the list is stored as OTHER.
 # PERSIST-NOT-BUILT and PERSIST-REFUSED are the old names of TABLE-NOT-BUILT
@@ -528,8 +528,8 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("version", "varchar", V), ("dry_run", "varchar", (*DRY_RUNS, ""))]),
     # Each time the keep rule read a quality candidate's runs (`R decide`):
     # its result (DECISION_RESULTS; `more_runs` asks for a rerun round), the
-    # statistic it decided on (`rule` names it: today a one-sided Fisher
-    # exact test's p-value over the targets), the pooled target tallies, and
+    # statistic it decided on (`rule` names it: today the rise in the
+    # targets' pooled pass rate), the pooled target tallies, and
     # the rules that failed. The app reads these, never working the rule out
     # again.
     "decision": (("candidate_id", "round"), [
@@ -3132,6 +3132,9 @@ def cmd_candidate(a) -> int:
             raise Refused("a quality candidate names the questions it targets.", "--targets q1,q2")
         if not st.get("baseline_check"):
             raise Refused("there is no VALID baseline check.", "R measure, R measure, R check on the published model")
+        why = judge_check_refusal(a, st)
+        if why:
+            raise Refused(*why)
     else:
         if not a.option:
             raise Refused("a latency candidate names the simulated option it writes.", "--option <option>")
@@ -3378,7 +3381,7 @@ def write_decision(a, st: State, cid: str, round_: int, result: pathlib.Path) ->
     batch = f"{cid}_d{round_}{resumed_tag(st)}"
     write(a.out, "decision", batch, [{
         **base_row(st), "candidate_id": cid, "round": round_, "at": now(), "rule": DECISION_RULE,
-        "result": r["decision"], "statistic": ev.get("p"),
+        "result": r["decision"], "statistic": ev.get("rise"),
         "failed_rules": ",".join(sorted(slug(k) for k, v in (r.get("rules") or {}).items()
                                         if isinstance(v, dict) and v.get("ok") is False)),
         "base_failed": ev.get("baselineFailures"), "base_attempts": ev.get("baselineAttempts"),
@@ -3920,15 +3923,16 @@ def cmd_redact(a) -> int:
 
 
 def cmd_judge_check(a) -> int:
-    """Judge a sample of one quality run's answers again (`check_judge.py
-    --from-run`), and store how often a verdict changed as a `judge_check` row.
-    Once per set version is enough: the rejudge rule re-checks unsure and
-    changed verdicts on every run, and this measures whether the judge's sure
-    verdicts can be trusted. The run is the last quality run this workflow run
-    measured, unless --run names another.
-
-    It writes counts only. The judge's reasons quote the key, so neither they
-    nor the verdicts' text reach the conductor or the table."""
+    """Judge every answer of one quality run again, 3 times each
+    (`check_judge.py --from-run`), and store how often a verdict changed as a
+    `judge_check` row. Once per set version, before the first quality
+    candidate: `R candidate` refuses without it, and while more than
+    JUDGE_MIXED_MAX of the answers got mixed verdicts, since a failure the
+    judge cannot agree on is the rubric's before it is the answerer's. After
+    fixing those rubrics, --again judges the same run under them. The run is
+    the last quality run this workflow run measured, unless --run names
+    another. It prints the questions with mixed verdicts; the table holds
+    counts only."""
     st = State.load(a.out)
     st.wf
     label = a.run or st.get("last_quality_run")
@@ -3947,7 +3951,8 @@ def cmd_judge_check(a) -> int:
         return 0
     report = run / "judge_check.json"
     rc, _ = call(["SCRIPT", "check_judge.py", "--set", str(a.set_dir), "--from-run", str(run),
-                  "--sample", str(a.sample), "--repeat", str(a.repeat), "--out", str(report)], a.env_file)
+                  "--sample", str(a.sample or EVERY_ANSWER), "--repeat", str(a.repeat), "--out", str(report)],
+                 a.env_file)
     if rc != 0 or not report.is_file():
         raise Refused(f"check_judge.py exited {rc} and wrote no report.", "read its output above, fix, run again")
     r = json.loads(report.read_text())
@@ -3959,7 +3964,50 @@ def cmd_judge_check(a) -> int:
     print(f"# judge check on {label}: {r.get('sureChanged')} of {r.get('sure')} sure verdicts changed, "
           f"{r.get('unstable')} of {r.get('sampled')} split across {r.get('repeat')} judgements.",
           file=sys.stderr)
+    mixed = sorted({x["qid"] for x in r.get("rows") or [] if not x.get("stable", True) and x.get("qid")})
+    if mixed:
+        print(f"# mixed verdicts: {', '.join(mixed)}. The judge disagrees with itself on these answers, "
+              f"so a failure there is the rubric's before it is the answerer's.", file=sys.stderr)
+    if judge_mixed_share(r) > JUDGE_MIXED_MAX:
+        print(f"# more than {JUDGE_MIXED_MAX:.0%} of answers got mixed verdicts: fix those rubrics "
+              f"(R repair --golden) before any candidate, then R judge-check --again.", file=sys.stderr)
     return 0
+
+
+# The judge check before a quality candidate (concepts.md, "The keep rule"):
+# every answer of a baseline run judged JUDGE_REPEAT times. More than
+# JUDGE_MIXED_MAX of them with mixed verdicts means rubrics to fix first.
+EVERY_ANSWER = 1_000_000
+JUDGE_MIXED_MAX = 0.10
+
+
+def judge_mixed_share(r: dict) -> float:
+    """The share of the answers a judge check judged that got mixed verdicts."""
+    n = int(r.get("sampled") or 0)
+    return int(r.get("unstable") or 0) / n if n else 0.0
+
+
+def judge_check_refusal(a, st: State) -> tuple[str, str] | None:
+    """Why no quality candidate may start yet, from the judge check of the
+    baseline's set version: none was run, or it found too many mixed
+    verdicts. None when it may."""
+    bck = st["checks"].get(str(st.get("baseline_check") or "")) or {}
+    try:
+        sha = json.loads((run_dir(a, (bck.get("a") or [""])[0]) / "run.json").read_text()).get("datasetSha")
+    except (OSError, ValueError):
+        sha = None
+    rows = [r for r in stored_rows(a, "judge_check")
+            if r.get("target") == st.get("target") and (r.get("set_sha") or "") == (sha or "")]
+    if not rows:
+        return ("this set version has no judge check: before blaming the answerer, judge every baseline "
+                "answer 3 times.", "R judge-check")
+    # The newest check: by time, then by the order the rows were stored.
+    last = max(enumerate(rows), key=lambda x: (str(x[1].get("at") or ""), x[0]))[1]
+    if judge_mixed_share(last) > JUDGE_MIXED_MAX:
+        return (f"the judge check gave mixed verdicts on {last.get('unstable')} of {last.get('sampled')} answers, "
+                f"more than {JUDGE_MIXED_MAX:.0%}: those are rubric problems, not the model's.",
+                "fix their rubrics (R repair --golden, reference/repair-agent.md), then R judge-check --again")
+    return None
 
 
 # The most keys `R repair` changes in one workflow run. A run that needs more
@@ -4756,9 +4804,9 @@ def parser() -> argparse.ArgumentParser:
                     help="JSON: the derivation record verify_goldens.py wrote; needed when the value or query changes")
     rp.add_argument("--reason", required=True, help="one paragraph: the doubt, what you found, what changed")
 
-    jc = P("judge-check", "judge a sample of a quality run's answers again; once per set version")
+    jc = P("judge-check", "judge a quality run's answers again; once per set version, before any candidate")
     jc.add_argument("--run", default=None, help="the run's label; default the last quality run measured")
-    jc.add_argument("--sample", type=int, default=10, help="how many answers to judge again")
+    jc.add_argument("--sample", type=int, default=0, help="how many answers to judge again; default every one")
     jc.add_argument("--repeat", type=int, default=3, help="how many times each")
     jc.add_argument("--again", action="store_true", help="even when this set version has a check")
 
