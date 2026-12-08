@@ -483,7 +483,11 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # call was answered the same way, the --as-of form the query ran in,
         # and the tables the router passed over, with why (JSON).
         ("served_tier", "varchar", V), ("served_mode", "varchar", V), ("measured_on", "varchar", V),
-        ("served_by_stable", "boolean", V), ("as_of_form", "varchar", V), ("skipped", "varchar", V)]),
+        ("served_by_stable", "boolean", V), ("as_of_form", "varchar", V), ("skipped", "varchar", V),
+        # An extract's answer: how old its data is (the path report's
+        # dataAsOf, the oldest extract it read). A refused query: the
+        # EXTRACT_* reason it failed with, never a time.
+        ("data_as_of", "varchar", V), ("error_reason", "varchar", V)]),
     # One call a replay sent for a query, in order (`seq` from 0): the
     # warm-up, each timed call, and `other` (a cache-buster or an --as-of
     # form that did not run). `ms` is the server's time, null for a replay
@@ -2381,7 +2385,8 @@ def timing_rows(base: dict, rid: str, run: pathlib.Path, meta: dict) -> tuple[li
             "tags": ",".join(r.get("tags") or []) or None,
             "served_tier": sb.get("tier"), "served_mode": sb.get("mode"), "measured_on": sb.get("measuredOn"),
             "served_by_stable": r.get("served_by_stable"), "as_of_form": r.get("as_of_form"),
-            "skipped": clip("timing", "skipped", json.dumps(r["skipped"]) if r.get("skipped") else None)})
+            "skipped": clip("timing", "skipped", json.dumps(r["skipped"]) if r.get("skipped") else None),
+            "data_as_of": sb.get("dataAsOf"), "error_reason": r.get("error_reason")})
         timed_ids = iter(r.get("correlation_ids") or [])
         for seq, c in enumerate(r.get("call_log") or []):
             if not isinstance(c, dict):

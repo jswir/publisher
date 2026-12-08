@@ -1256,10 +1256,21 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
     version = pin_version(a)
     vid = version["id"] if version else None
     mat = materialization_state(a.publisher, a.environment, a.package, vid)
-    if mat.get("persistSources") and not mat.get("bound"):
-        print(f"! {len(mat['persistSources'])} persisted source(s) and no bound table: every one "
+    ext = set(mat.get("extractSources") or [])
+    stored = [s for s in mat.get("persistSources") or [] if s not in ext]
+    if stored and not mat.get("bound"):
+        print(f"! {len(stored)} persisted source(s) and no bound table: every one "
               "computes live. Build first (malloy-pub materialize --wait) unless live is what "
               "you mean to measure.", flush=True)
+    # An extract never answers live: one not bound refuses its queries.
+    unbound = [x for x in mat.get("extracts") or [] if x.get("state") != "bound"]
+    if unbound:
+        print(f"! {len(unbound)} extract(s) not serving: "
+              + ", ".join(f"{x.get('source')} {x.get('state')}"
+                          + (f" (the server says: {x['problem']})" if x.get("problem") else "") for x in unbound)
+              + ". An extract never answers live, so each query on one fails (EXTRACT_AWAITING_BUILD "
+                "until it is built). Build first unless that refusal is what you mean to measure.",
+              flush=True)
     a.out.mkdir(parents=True, exist_ok=True)
     started = ledger.now()
     rows = []
@@ -1302,9 +1313,16 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
             was = {}
         # Two replays of one package version, nothing changed between them:
         # how far they moved is this environment's noise, which the band
-        # should be at least.
+        # should be at least. A watched package keeps its version across an
+        # edit, and a build changes what answers without an edit, so the
+        # served content and the built tables must match too.
+        sha = served_sha(a)
         summary["compare"]["sameVersion"] = bool(
-            version and (was.get("package"), was.get("packageVersion")) == (a.package, version))
+            version and (was.get("package"), was.get("packageVersion")) == (a.package, version)
+            and not (was.get("packageSha") and sha and was.get("packageSha") != sha)
+            and before == summary.get("build"))
+    else:
+        sha = served_sha(a)
     answered = answering_version(a.publisher, a.environment, a.package)
     pins: dict[str, Any] = {
         "runId": a.out.name, "label": a.label, "target": "local", "answererModel": None,
@@ -1313,7 +1331,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         # What the server says it served (a hash over every model file), so a
         # later run can tell the same model from another when no version
         # names it (an unversioned package has no contentHash).
-        "packageSha": served_sha(a),
+        "packageSha": sha,
         "setName": cfg.set_meta.get("name") or cfg.set_name,
         "datasetVersion": cfg.set_meta.get("datasetVersion"),
         "datasetSha": ledger.dataset_sha(a.set_dir),

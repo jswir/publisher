@@ -674,16 +674,29 @@ class Replay(unittest.TestCase):
         self.srv.server_close()
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def replay(self, label, *extra, mat=None):
+    def replay(self, label, *extra, mat=None, sha="s1"):
         out = io.StringIO()
         with unittest.mock.patch.object(qr, "package_version", return_value={"id": "1.0.0"}), \
                 unittest.mock.patch.object(qr, "materialization_state", return_value=mat or {}), \
                 unittest.mock.patch.object(qr.publisher_rest, "package_identity",
-                                           return_value={"sourceContentSha": "s1"}), \
+                                           return_value={"sourceContentSha": sha}), \
                 contextlib.redirect_stdout(out):
             code = qr.main(["--set", str(self.set), "--from", "base", "--label", label,
                             "--publisher", self.url, *extra])
         return code, out.getvalue(), self.root / "w" / "runs" / label
+
+    def test_an_unbuilt_extract_is_warned_as_refused_never_as_live(self):
+        _, out, _ = self.replay("perf-x", mat={"persistSources": ["orders"], "extractSources": ["orders"],
+                                               "extracts": [{"source": "orders", "state": "awaiting_build"}],
+                                               "bound": False})
+        self.assertNotIn("computes live", out)
+        self.assertIn("1 extract(s) not serving: orders awaiting_build", out)
+        # Once bound, nothing to say, whatever the package's binding fields.
+        _, out, _ = self.replay("perf-y", mat={"persistSources": ["orders"], "extractSources": ["orders"],
+                                               "extracts": [{"source": "orders", "state": "bound"}],
+                                               "bound": True})
+        self.assertNotIn("not serving", out)
+        self.assertNotIn("computes live", out)
 
     def test_a_replay_records_its_pins_rows_and_summary(self):
         code, out, d = self.replay("perf-1", mat={"persistSources": ["orders"], "bound": False})
@@ -735,6 +748,19 @@ class Replay(unittest.TestCase):
                 unittest.mock.patch.object(qr, "package_versions", return_value=[{"id": "0.2.1"}]):
             with self.assertRaises(SystemExit):
                 qr.pin_version(a)
+
+    def test_one_version_is_noise_only_when_its_content_and_builds_are_unchanged(self):
+        def same(**kw):
+            _, _, d = self.replay("perf-2", "--from", "perf-1", "--baseline", "perf-1", **kw)
+            got = json.loads((d / "summary.json").read_text())["compare"]["sameVersion"]
+            shutil.rmtree(d)
+            return got
+        self.replay("perf-1")
+        self.assertTrue(same())
+        # A watched package keeps its version across an edit.
+        self.assertFalse(same(sha="s2"))
+        # A build changes what answers with no edit.
+        self.assertFalse(same(mat={"builds": [{"source": "orders", "origin": "extract", "buildMs": 9434}]}))
 
     def test_a_second_replay_with_changed_rows_is_blocked(self):
         self.replay("perf-1")

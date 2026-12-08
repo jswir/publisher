@@ -249,7 +249,9 @@ def materialization_state(base: str, environment: str, package: str,
 
     `persistSources` with `bound` false is the state to warn about: the model
     declares persisted tables, and queries still compute live, because no build
-    ran since the last load or reload.
+    ran since the last load or reload. `extractSources` are the extracts among
+    them: an extract is never live, so before its build its readers fail
+    (`EXTRACT_AWAITING_BUILD`).
     """
     pkg_path = (f"api/v0/environments/{urllib.parse.quote(environment)}"
                 f"/packages/{urllib.parse.quote(package)}")
@@ -262,6 +264,11 @@ def materialization_state(base: str, environment: str, package: str,
                                            for k in (plan.get("sources") or {}))
             out["refusedSources"] = sorted(str(k).split("@")[0]
                                            for k in (plan.get("refusedSources") or {}))
+            # The plan's extracts, among persistSources: an extract is never
+            # live, so before its build its readers fail, not compute live.
+            out["extractSources"] = sorted(str(k).split("@")[0]
+                                           for k, s in (plan.get("sources") or {}).items()
+                                           if isinstance(s, dict) and s.get("extract"))
     except Exception:                                   # noqa: BLE001
         pass
     try:
@@ -301,14 +308,47 @@ def materialization_state(base: str, environment: str, package: str,
                 out["builds"] = builds
     except Exception:                                   # noqa: BLE001
         pass
+    if out.get("extractSources"):
+        # Each extract's own state is on the server's /status, never on the
+        # package's binding fields, which stay `unbound` on a standalone
+        # server after an extract binds.
+        ext = extract_states(base, environment, package)
+        if ext is not None:
+            out["extracts"] = ext
     if "serveVerdicts" in out:
         # Per table, and it covers v2 tables, which the package-wide binding
         # status does not.
         out["bound"] = not out["notServing"]
+    elif out.get("extractSources") and set(out["persistSources"]) <= set(out["extractSources"]) \
+            and "extracts" in out:
+        out["bound"] = bool(out["extracts"]) and all(x.get("state") == "bound" for x in out["extracts"])
     elif "persistSources" in out:
         out["bound"] = (out.get("manifestBindingStatus") == "bound"
                         or bool(out.get("storageServeBindings")))
     return out
+
+
+def extract_states(base: str, environment: str, package: str) -> list[dict[str, Any]] | None:
+    """Each extract of the package as the server reports it (`GET
+    /api/v0/status`, the package's `extracts`): `source`, `state` (`bound`,
+    `awaiting_build`, `refused`, `expired`), and while bound its
+    `generation` and `dataAsOf`. None when the server could not say."""
+    try:
+        st = get_json(base, "api/v0/status")
+    except Exception:                                   # noqa: BLE001
+        return None
+    entries = [pkg for env in ((st or {}).get("environments") or [] if isinstance(st, dict) else [])
+               if isinstance(env, dict) and env.get("name") == environment
+               for pkg in env.get("packages") or [] if isinstance(pkg, dict) and pkg.get("name") == package]
+    if not entries:
+        return None
+    # One entry per loaded version: the latest one's is what a query reads.
+    pkg = next((e for e in entries if e.get("versionId") and e.get("versionId") == e.get("latestVersion")),
+               entries[0])
+    return [{"source": x.get("sourceName") or x.get("queryName") or x.get("target"),
+             **{k: x.get(k) for k in ("state", "generation", "dataAsOf", "problem") if x.get(k) is not None},
+             **({"finding": (x.get("finding") or {}).get("code")} if x.get("finding") else {})}
+            for x in pkg.get("extracts") or [] if isinstance(x, dict)]
 
 
 def serve_verdicts(raw: Any) -> list[dict[str, Any]]:
@@ -356,11 +396,16 @@ def build_costs(manifest: Any) -> list[dict[str, Any]]:
                         "table": e.get("physicalTableName"), "tableId": e.get("materializedTableId"),
                         "error": str(e.get("error"))[:300]})
             continue
+        ex = e.get("extract") if isinstance(e.get("extract"), dict) else None
         out.append({"source": e.get("sourceName"),
-                    "origin": e.get("origin") or "persist",
+                    # An extract's entry says `origin: persist`; its `extract`
+                    # block is what makes it one (docs/extracts.md, "Manifest
+                    # entries"), and it names its destination `destination`.
+                    "origin": "extract" if ex else e.get("origin") or "persist",
                     "table": e.get("physicalTableName"),
                     "tableId": e.get("materializedTableId"),
-                    "storage": e.get("storageDestinationName"),
+                    "storage": e.get("storageDestinationName") or e.get("destination"),
+                    **({"generation": ex.get("generation"), "target": ex.get("target")} if ex else {}),
                     "rows": e.get("rowCount"),
                     "buildMs": e.get("buildDurationMs"),
                     "scannedBytes": e.get("queryCostBytes"),

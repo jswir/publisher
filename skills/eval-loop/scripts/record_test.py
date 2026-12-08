@@ -1450,6 +1450,22 @@ class LatencyTest(Base):
         self.assertEqual({k: rows["w1"][k] for k in ("served_from", "table_id", "engine", "tags")},
                          {"served_from": "none", "table_id": "", "engine": "warehouse", "tags": ""})
 
+    def test_an_extract_answer_keeps_its_age_and_a_refusal_its_reason(self):
+        self.fake.replay_extra = {
+            0: {"served_from": ["extract"],
+                "served_by": {"kind": "extract", "dataAsOf": "2026-12-08T21:14:52.748Z",
+                              "extracts": [{"target": "lake.orders", "generation": 1,
+                                            "dataAsOf": "2026-12-08T21:14:52.748Z"}]}},
+            1: {"error": "EXTRACT_AWAITING_BUILD: HTTP 409: ...", "error_reason": "EXTRACT_AWAITING_BUILD",
+                "median_ms": None}}
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        self.assertEqual(self.R("measure")[0], 0)
+        rows = {r["query_id"]: r for r in self.rows("opt_timing__")}
+        self.assertEqual((rows["w0"]["data_as_of"], rows["w0"]["error_reason"]),
+                         ("2026-12-08T21:14:52.748Z", ""))
+        self.assertEqual((rows["w1"]["error_reason"], rows["w1"]["median_ms"], rows["w1"]["data_as_of"]),
+                         ("EXTRACT_AWAITING_BUILD", "", ""))
+
     def test_each_call_a_replay_sent_is_a_row_and_an_older_replay_is_backfilled(self):
         t0, t1, t2 = "2026-12-08T03:57:51.500Z", "2026-12-08T03:57:52.000Z", "2026-12-08T03:57:52.250Z"
         self.fake.replay_extra = {

@@ -223,6 +223,48 @@ class CompactJson(unittest.TestCase):
 
 
 
+class ExtractBuildTests(unittest.TestCase):
+    """An extract's manifest entry and its state, in the shapes a standalone
+    Publisher answered with after an auto build (2026-12-08)."""
+
+    ENTRY = {"sourceEntityId": "orders__x8", "sourceName": "orders", "origin": "persist",
+             "materializedTableId": "m1:orders__x8__g1", "physicalTableName": "orders__x8__g1",
+             "connectionName": "duckdb", "destination": "lake", "rowCount": 2000000,
+             "queryCostBytes": None, "buildDurationMs": 9434, "builtAt": "2026-12-08T21:15:01.952Z",
+             "dataAsOf": "2026-12-08T21:14:52.748Z",
+             "extract": {"target": "credible.orders", "address": "orders__x8", "generation": 1, "snapshot": 3}}
+
+    def test_an_extract_entry_is_an_extract_into_its_destination(self):
+        (b,) = publisher_rest.build_costs({"entries": {"orders__x8": self.ENTRY}})
+        self.assertEqual((b["origin"], b["storage"], b["generation"], b["target"], b["rows"], b["buildMs"]),
+                         ("extract", "lake", 1, "credible.orders", 2000000, 9434))
+        self.assertEqual(b["dataAsOf"], "2026-12-08T21:14:52.748Z")
+
+    def state(self, extract_state):
+        status = {"environments": [{"name": "e", "packages": [{"name": "p", "extracts": [
+            {"target": "credible.orders", "sourceName": "orders", "state": extract_state, "generation": 1}]}]}]}
+        responses = {
+            "api/v0/environments/e/packages/p/build-plan": {"sources": {"orders@m.malloy": {
+                "name": "orders", "extract": {"target": "credible.orders"}}}, "refusedSources": {}},
+            # The package's binding fields stay unbound after an extract binds.
+            "api/v0/environments/e/packages/p/status": {"manifestBindingStatus": "unbound"},
+            "api/v0/environments/e/packages/p/materializations?limit=1": [],
+            "api/v0/status": status}
+
+        def get_json(base, path, timeout=30):
+            if path in responses:
+                return responses[path]
+            raise OSError("HTTP Error 404")
+        with unittest.mock.patch.object(publisher_rest, "get_json", get_json):
+            return publisher_rest.materialization_state("http://x", "e", "p")
+
+    def test_an_extract_is_bound_by_its_own_state_not_the_package_binding(self):
+        got = self.state("bound")
+        self.assertEqual((got["extractSources"], got["bound"]), (["orders"], True))
+        self.assertEqual(got["extracts"], [{"source": "orders", "state": "bound", "generation": 1}])
+        self.assertFalse(self.state("awaiting_build")["bound"])
+
+
 class PackageIdentityTests(unittest.TestCase):
     """The served identity comes from the package's serving state, and on older
     servers from its `/status` entry or the package resource."""
