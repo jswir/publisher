@@ -376,18 +376,45 @@ def answering_version(base: str, environment: str, package: str) -> dict[str, An
 
 def served_by(path: Any) -> dict[str, Any]:
     """What answered a query, from its path report: `kind` (`live` when no
-    table did; `rollup`, `materialized`, `view`, `query` otherwise), and for a
-    table its `tableId`, `origin` and `tier`, the table's `mode` (`simulated`
-    when the server simulates materialization) and `measuredOn`: `table` when
-    the table answered, `live` when the rows, time and bytes came from the
-    warehouse instead (a simulated table, which does not exist, or a stored
-    run that fell back). `{"kind": None}` when the server sent no path report
-    (older than 0.13): unknown, not live."""
+    table did; `rollup`, `materialized`, `view`, `query`, `extract`
+    otherwise), and for a table its `tableId`, `origin` and `tier`, the
+    table's `mode` (`simulated` when the server simulates materialization)
+    and `measuredOn`: `table` when the table answered, `live` when the rows,
+    time and bytes came from the warehouse instead (a simulated table, which
+    does not exist, or a stored run that fell back). For an extract, its
+    `extracts` (each `target`, `generation` and `dataAsOf`) and `dataAsOf`,
+    the oldest of theirs: how old the answer's data is. `{"kind": None}` when
+    the server sent no path report (older than 0.13): unknown, not live."""
     sb = (path or {}).get("servedBy") if isinstance(path, dict) else None
     if not isinstance(sb, dict):
         return {"kind": None}
-    return {k: sb.get(k) for k in ("kind", "tableId", "origin", "tier", "mode", "measuredOn")
-            if sb.get(k) is not None}
+    out = {k: sb.get(k) for k in ("kind", "tableId", "origin", "tier", "mode", "measuredOn")
+           if sb.get(k) is not None}
+    read = [{k: e.get(k) for k in ("target", "generation", "dataAsOf") if e.get(k) is not None}
+            for e in sb.get("extracts") or [] if isinstance(e, dict)]
+    if read:
+        out["extracts"] = read
+        ages = sorted(e["dataAsOf"] for e in read if e.get("dataAsOf"))
+        if ages:
+            out["dataAsOf"] = ages[0]
+    return out
+
+
+# The reasons a query on an extract is refused, never answered live
+# (docs/extracts.md, "The EXTRACT_* errors"): 409 for the first three, 400
+# for the last two. Each is a failed query with that reason, never a slow
+# one. EXTRACT_RETRY_ONCE are worth one retry (a newer generation may have
+# landed); the others belong to the version or the query, and no retry
+# answers them.
+EXTRACT_REASONS = ("EXTRACT_AWAITING_BUILD", "EXTRACT_REFUSED", "EXTRACT_EXPIRED",
+                   "EXTRACT_REFINEMENT_REFUSED", "EXTRACT_TIMEZONE_REFUSED")
+EXTRACT_RETRY_ONCE = ("EXTRACT_AWAITING_BUILD", "EXTRACT_EXPIRED")
+
+
+def extract_refusal(got: dict[str, Any]) -> str | None:
+    """The EXTRACT_* reason a call was refused with, or None."""
+    reason = got.get("errorReason")
+    return reason if reason in EXTRACT_REASONS else None
 
 
 def table_time(sb: dict[str, Any]) -> bool | None:
@@ -448,10 +475,7 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
     # carries no label of ours (a host behind a proxy labels jobs itself).
     made: list[dict[str, Any]] = []
 
-    def call(i: int, bust: bool) -> dict[str, Any]:
-        buster = form[0] if bust else None
-        sent = q.get("sent") or q["query"]
-        text = buster(sent, f"{q.get('qid') or 'q'}-{i}-{COLD_NONCE}") if buster else sent
+    def send(text: str) -> dict[str, Any]:
         start = utc_now()
         got = dict(timed_query(a.publisher, a.environment, a.package, q["modelPath"], text,
                                timeout=a.timeout, givens=q.get("givens"), version=version))
@@ -462,8 +486,20 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
                      "ms": got.get("executionTimeMs"), "round_trip_ms": got.get("roundTripMs"),
                      "correlation_id": got.get("queryCorrelationId"), "bytes": got.get("queryCostBytes"),
                      "table_id": sb.get("tableId"), "tier": sb.get("tier"),
-                     **({"error_text": str(got["error"])[:4096]} if got.get("error") else {})})
+                     **({"error_text": str(got["error"])[:4096]} if got.get("error") else {}),
+                     **({"error_reason": got["errorReason"]} if got.get("errorReason") else {})})
         got["_call"] = len(made) - 1
+        return got
+
+    def call(i: int, bust: bool) -> dict[str, Any]:
+        buster = form[0] if bust else None
+        sent = q.get("sent") or q["query"]
+        text = buster(sent, f"{q.get('qid') or 'q'}-{i}-{COLD_NONCE}") if buster else sent
+        got = send(text)
+        if extract_refusal(got) in EXTRACT_RETRY_ONCE:
+            # One retry, never more: the first attempt stays in the log as
+            # `other`, and the retry's answer is the call's.
+            got = send(text)
         if str(got.get("error") or "").startswith("HTTP 401"):
             # Every other call would answer 401 too: stop at the first.
             raise SystemExit(unauthorized(a.publisher))
@@ -527,9 +563,16 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
     if cold_note:
         row["cold"] = False
         row["cold_reason"] = cold_note
-    errors = [c["error"] for c in calls if c["error"]]
+    errors = [c for c in calls if c["error"]]
     if errors:
-        row.update(error=errors[0], rows_sha=None, n_rows=None, median_ms=None)
+        # A query an extract refused failed: it has no time, so it is never
+        # slow, and it was not answered live. Its reason leads the error.
+        reason = extract_refusal(errors[0])
+        text = str(errors[0]["error"])
+        row.update(error=text if not reason or text.startswith(reason) else f"{reason}: {text}",
+                   rows_sha=None, n_rows=None, median_ms=None)
+        if reason:
+            row["error_reason"] = reason
         return row
     timed = calls[1:]
     server = [c["executionTimeMs"] for c in timed if isinstance(c["executionTimeMs"], (int, float))]
@@ -569,6 +612,10 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
         # changed hash against another replay is not evidence on its own.
         unstable_rows=len(shas) > 1,
     )
+    # A server whose path report names no table but whose servedFrom says
+    # extract: an extract answered it.
+    if row["served_by"].get("kind") is None and "extract" in row["served_from"]:
+        row["served_by"]["kind"] = "extract"
     # The router's own word on the source beats the regex on the query text,
     # which cannot read a named query or a persisted view's call.
     if row["shape"] and row["shape"].get("sourceName"):
@@ -765,6 +812,13 @@ def summarize(rows: list[dict[str, Any]], budget_ms: int | None) -> dict[str, An
         # From the path report. `unknown` is a server with no path report.
         "answered_by": {k or "unknown": kinds.count(k) for k in sorted(set(kinds), key=str)},
         "live_fallback": sorted(r["qid"] for r in ok if "live_fallback" in r["served_from"]),
+        # Queries an extract refused (EXTRACT_*), by reason: failed, never
+        # slow and never live.
+        "extract_refused": {k: sorted(r["qid"] for r in rows if r.get("error_reason") == k)
+                            for k in EXTRACT_REASONS if any(r.get("error_reason") == k for r in rows)},
+        # The oldest data an extract answered with, when any did.
+        "extract_data_as_of": min((r["served_by"]["dataAsOf"] for r in ok
+                                   if (r.get("served_by") or {}).get("dataAsOf")), default=None),
         # Routed to a table but timed on live (a simulated table): which table
         # would answer is known, how fast it would be is not.
         "table_not_timed": sorted(r["qid"] for r in ok if r.get("table_time") is False),
@@ -1308,6 +1362,10 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
               f"{v['weighted_ms']:>12.1f} ms weighted")
     if s["live_fallback"]:
         print(f"  live_fallback (the stored table was not used): {', '.join(s['live_fallback'])}")
+    for reason, qids in (s.get("extract_refused") or {}).items():
+        print(f"  {reason} (an extract refused it; failed, never answered live): {', '.join(qids)}")
+    if s.get("extract_data_as_of"):
+        print(f"  answered from extracts: the oldest data was as of {s['extract_data_as_of']}")
     if s["materialization_mode"] == "simulated":
         print(f"  the server simulates materialization: {len(s['table_not_timed'])} queries were "
               f"routed to a table that does not exist and answered live. Which table answers "

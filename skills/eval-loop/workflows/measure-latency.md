@@ -98,6 +98,17 @@ replay on the host after it is published. `../reference/optimizing-locally.md`,
 4. **Decide whether the number stands.** Queries that failed or could not be
    replayed make the total smaller than it should be: say how many, and leave
    them out of any comparison.
+   **A query an extract answered** is recorded as answered by `extract`,
+   with `dataAsOf`, how old its data is. Say that age beside its time.
+   **A query an extract refused** failed. It was not slow, and it did not
+   run live: an extract never falls back. The replay names its reason.
+   `EXTRACT_AWAITING_BUILD` (no copy built yet) and `EXTRACT_EXPIRED` (the
+   copy is older than its `freshness.max`) were each retried once and
+   still refused. `EXTRACT_REFUSED` (refused when the package loaded),
+   `EXTRACT_REFINEMENT_REFUSED` and `EXTRACT_TIMEZONE_REFUSED` (the copy
+   cannot answer this query) are never retried. On a confirm replay, any
+   of them means the extract does not answer the workload: say which
+   queries, and why.
 5. `R end`.
 6. **The history app:** "Rebuild the app" in `build-history-app.md`
    says whether this run needs one: with local storage the app is rebuilt

@@ -179,6 +179,10 @@ def timed_query(base: str, environment: str, package: str, model: str,
 
     `version` pins a published package version (`versionId` on the request),
     which REST can do and the MCP tools cannot.
+
+    A refused query also carries `httpStatus` and, when the error body names
+    one, its `errorReason` (`EXTRACT_AWAITING_BUILD`, ...): a caller branches
+    on that, never on the message.
     """
     body: dict[str, Any] = {"query": malloy, "compactJson": True}
     if givens:
@@ -197,7 +201,15 @@ def timed_query(base: str, environment: str, package: str, model: str,
         with urllib.request.urlopen(req, timeout=timeout) as r:
             payload = json.loads(r.read().decode())
     except urllib.error.HTTPError as exc:
-        out["error"] = f"HTTP {exc.code}: {exc.read().decode()[:300]}"
+        text = exc.read().decode(errors="replace")
+        out["error"] = f"HTTP {exc.code}: {text[:300]}"
+        out["httpStatus"] = exc.code
+        try:
+            reason = json.loads(text).get("reason")
+        except (ValueError, AttributeError):
+            reason = None
+        if isinstance(reason, str) and reason:
+            out["errorReason"] = reason
         return out
     except Exception as exc:                        # noqa: BLE001
         out["error"] = f"{exc}"[:300] or exc.__class__.__name__

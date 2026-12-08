@@ -509,6 +509,7 @@ class StubPublisher(http.server.BaseHTTPRequestHandler):
     bodies: list = []
     rows = [{"category": "a", "n": 1}]
     fail = False
+    fail_body = b'{"message": "down"}'
 
     def log_message(self, *a):
         pass
@@ -520,7 +521,7 @@ class StubPublisher(http.server.BaseHTTPRequestHandler):
             self.send_response(StubPublisher.fail if isinstance(StubPublisher.fail, int)
                                and not isinstance(StubPublisher.fail, bool) else 500)
             self.end_headers()
-            self.wfile.write(b'{"message": "down"}')
+            self.wfile.write(StubPublisher.fail_body)
             return
         result = {"schema": {"fields": [{"name": k} for k in self.rows[0]]},
                   "data": {"array_value": [{"kind": "record_cell", "record_value": [
@@ -551,6 +552,103 @@ class Rest(unittest.TestCase):
         self.assertEqual((r["error"], r["executionTimeMs"], r["servedFrom"], r["rows"]),
                          (None, 12, "storage", [{"category": "a", "n": 1}]))
         self.assertIsInstance(r["roundTripMs"], float)
+
+
+    def test_a_refused_query_keeps_its_status_and_reason(self):
+        srv = http.server.HTTPServer(("127.0.0.1", 0), StubPublisher)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        StubPublisher.fail = 409
+        StubPublisher.fail_body = json.dumps({
+            "code": 409, "reason": "EXTRACT_AWAITING_BUILD",
+            "message": "EXTRACT_AWAITING_BUILD: the extract into credible.orders (source orders in "
+                       "o.malloy) cannot answer: it has no built table here yet." + " x" * 300}).encode()
+        try:
+            r = publisher_rest.timed_query(f"http://127.0.0.1:{srv.server_port}", "e", "p", "m.malloy",
+                                           "run: orders -> v")
+        finally:
+            StubPublisher.fail, StubPublisher.fail_body = False, b'{"message": "down"}'
+            srv.shutdown()
+            srv.server_close()
+        # The reason is read from the whole body, never cut off with the message.
+        self.assertEqual((r["httpStatus"], r["errorReason"]), (409, "EXTRACT_AWAITING_BUILD"))
+        self.assertTrue(r["error"].startswith("HTTP 409: "))
+
+
+# A path report for a query an extract answered (docs/extracts.md, "The path
+# report"): servedBy.kind extract, with each extract it read.
+EXTRACT_PATH = {"query": {"sourceName": "orders", "groupedBy": ["status"], "filteredBy": [],
+                          "measures": ["revenue"]},
+                "servedBy": {"kind": "extract", "extracts": [
+                    {"target": "credible.orders", "physicalTableName": "orders__x0123456789abcdef__g3",
+                     "generation": 3, "snapshot": 41, "dataAsOf": "2026-12-07T06:00:00Z"},
+                    {"target": "credible.accounts", "physicalTableName": "accounts__x0123456789abcdef__g1",
+                     "generation": 1, "snapshot": 40, "dataAsOf": "2026-12-06T06:00:00Z"}]},
+                "considered": [], "notConsidered": [], "warnings": []}
+
+
+class Extracts(unittest.TestCase):
+    def a(self, repeats=2):
+        return unittest.mock.Mock(publisher="http://h", environment="e", package="p",
+                                  timeout=5, repeats=repeats)
+
+    def answers(self, *reasons):
+        """timed_query's answers in order: a reason is a refusal (409, or 400
+        for the two refinement and timezone reasons), None an extract's answer."""
+        sent = []
+        it = iter(reasons)
+
+        def one(*a, **k):
+            reason = next(it, None)
+            sent.append(reason)
+            if reason:
+                code = 400 if reason in ("EXTRACT_REFINEMENT_REFUSED", "EXTRACT_TIMEZONE_REFUSED") else 409
+                return {"rows": [], "error": f"HTTP {code}: {{\"code\": {code}}}", "httpStatus": code,
+                        "errorReason": reason, "executionTimeMs": None, "servedFrom": None,
+                        "queryCostBytes": None, "path": None, "roundTripMs": None}
+            return {"rows": [{"n": 1}], "error": None, "executionTimeMs": 7, "servedFrom": "extract",
+                    "queryCostBytes": 0, "path": EXTRACT_PATH, "roundTripMs": 9}
+        return one, sent
+
+    def test_an_extract_answer_is_its_own_tier_with_its_data_age(self):
+        one, _ = self.answers()
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=one):
+            row = qr.time_one({"qid": "q", "query": "run: orders -> v", "modelPath": "m"}, self.a(), None)
+        sb = row["served_by"]
+        self.assertEqual((sb["kind"], sb["dataAsOf"]), ("extract", "2026-12-06T06:00:00Z"))
+        self.assertEqual([e["generation"] for e in sb["extracts"]], [3, 1])
+        self.assertEqual(qr.rules.ran_on(sb["kind"], sb.get("tier"), row["served_from"]), qr.rules.LAKE)
+        s = qr.summarize([{**row, "slow": False}], None)
+        self.assertEqual((s["answered_by"], s["served_from_storage"]), ({"extract": 1}, 1))
+        self.assertEqual(s["extract_data_as_of"], "2026-12-06T06:00:00Z")
+
+    def test_awaiting_build_and_expired_get_one_retry(self):
+        # The first attempt of each call is refused; its retry answers.
+        one, sent = self.answers("EXTRACT_AWAITING_BUILD", None, "EXTRACT_EXPIRED", None, None)
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=one):
+            row = qr.time_one({"qid": "q", "query": "run: orders -> v", "modelPath": "m"}, self.a(), None)
+        self.assertIsNone(row["error"])
+        self.assertEqual(len(sent), 5)
+        self.assertEqual([c["role"] for c in row["call_log"]], ["other", "warmup", "other", "timed", "timed"])
+        self.assertEqual(row["call_log"][0]["error_reason"], "EXTRACT_AWAITING_BUILD")
+
+    def test_a_refusal_that_outlasts_its_retry_is_a_failed_query_never_slow_or_live(self):
+        one, sent = self.answers(*["EXTRACT_AWAITING_BUILD"] * 6)
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=one):
+            row = qr.time_one({"qid": "q", "query": "run: orders -> v", "modelPath": "m"}, self.a(), None)
+        # Three calls (a warm-up and two timed), each tried exactly twice.
+        self.assertEqual(len(sent), 6)
+        self.assertEqual((row["error_reason"], row["median_ms"]), ("EXTRACT_AWAITING_BUILD", None))
+        self.assertTrue(row["error"].startswith("EXTRACT_AWAITING_BUILD: HTTP 409"))
+        s = qr.summarize([row], 1)
+        self.assertEqual((s["errors"], s["slow"], s["answered_by"]), (1, [], {}))
+        self.assertEqual(s["extract_refused"], {"EXTRACT_AWAITING_BUILD": ["q"]})
+
+    def test_refused_expired_never_retried_reasons_fail_at_once(self):
+        for reason in ("EXTRACT_REFUSED", "EXTRACT_REFINEMENT_REFUSED", "EXTRACT_TIMEZONE_REFUSED"):
+            one, sent = self.answers(*[reason] * 3)
+            with unittest.mock.patch.object(qr, "timed_query", side_effect=one):
+                row = qr.time_one({"qid": "q", "query": "run: orders -> v", "modelPath": "m"}, self.a(), None)
+            self.assertEqual((len(sent), row["error_reason"]), (3, reason), reason)
 
 
 class Replay(unittest.TestCase):
