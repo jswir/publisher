@@ -162,9 +162,10 @@ def judge_sample(a: argparse.Namespace) -> int:
     served = rb.served_model_path(a.publisher, a.environment, a.package, a.model_path)
     model_src = served.read_text() if served else ""
     rows = []
+    want = {x.strip() for x in a.only.split(",")} if a.only else None
     for s in sample_answers(run, a.sample):
         c = cases.get(s["qid"])
-        if not c:
+        if not c or (want is not None and s["qid"] not in want):
             continue
         got = []
         for _ in range(a.repeat):

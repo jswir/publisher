@@ -58,8 +58,9 @@ something to check, not a fact.
      stricter or looser than the question. Rewrite the rubric. The key's
      value stays.
    - **The key.** Wrong population, wrong period, stale data, a wrong
-     measure. Derive it again by two different queries on the truth model.
-     They must return the same rows, or you do not have a key.
+     measure. Derive it again on the truth model, then have it derived
+     independently (step 4). The two must return the same rows, or you do
+     not have a key.
    - **Two keys.** Two questions' keys use different business logic for the
      same term. One is wrong: say which, and why, and repair that one. The
      model takes the right logic (a model finding).
@@ -81,35 +82,60 @@ something to check, not a fact.
    - **Nothing.** The question, rubric, key and model agree, and the answers
      were wrong. Report it back: the answerer is at fault, and the improve
      loop owns it.
-4. **Store what you settled**, one command each:
+4. **Store what you settled**, one command each. A key or rubric repair is
+   its own step: `R repair` refuses one while a candidate is open, so decide
+   or reject the candidate first. Once stored, `R repair` judges the base's
+   answers to that question again under the new key, and later candidates
+   compare with those. It prints how often the base passed it before and
+   after: that is the repair's gain, reported apart from any edit's.
    1. For a rubric or key: write the new golden object as JSON: `kind`,
       `value`, `rubric`, `canonicalQuery` and the rest of the golden as it
-      was, with your change. No `question`, no `status`. For a new value or
-      query, write the derivation record beside it: `truthQuery` and
-      `verifyQuery` (your two queries), `truthRows` and `verifyRows` (what
-      each returned), `agreement: {"agree": true, "note": "..."}`,
-      `derivedAt`, `truthPackage`. Then `R repair --qid <qid> --golden <file>
-      [--record <file>] --reason "..."`.
+      was, with your change. No `question`, no `status`.
+      - **A new value or query** needs an independent derivation. Start a
+        fresh agent and give it only the question's text and the raw tables
+        the model reads: their names and columns, queried through
+        `truth_query.py` with a query of its own over the tables. Never the
+        target model, its docs, the old key or your query. It returns its
+        query and rows. Write the derivation record beside the golden:
+        `truthQuery` and `truthRows` (yours), `independent: {"saw":
+        ["question", "tables"], "query": "...", "rows": [...]}` (its),
+        `derivedAt`, `truthPackage`. `R repair` compares the two sets of rows
+        itself, column names aside. When they differ, the key is not changed:
+        hold the question (3, below) with both derivations in the reason. It
+        goes in the run's report for a person.
+      - **A new rubric** only widens to accept a labelled reading: one the
+        question allows and the answer states, such as "net revenue
+        (excluding returns)". Name it with `--reading "..."`. It must still
+        fail the stored answers that were wrong for another reason: name
+        their runs with `--still-wrong <label>,<label>` (or `none`). `R
+        repair` judges each again under the new rubric and refuses the
+        rubric if one passes.
+
+      Then `R repair --qid <qid> --golden <file> [--record <file>]
+      [--reading "..." --still-wrong ...] --reason "..."`.
    2. For a wrong question (never an ambiguous one): `R repair --qid <qid>
       --question "<new wording>" --reason "..."`, with `--golden <file>`
       when the rubric changes too.
    3. When you cannot settle it (the evidence does not pick a reading, a key
-      cannot be derived twice, or `R` refuses a repair):
+      cannot be derived independently, or `R` refuses a repair):
       `R repair --qid <qid> --hold --reason "..."`. The question is not scored
       until a person decides it, and the workflow run ends "Incomplete: needs
       a person".
 
    The reason is one paragraph a person reads when reviewing: what was
    doubted, what you found in the data, what changed. `R` refuses a changed
-   value without an agreeing record, a second repair of one question in a
-   workflow run, and a third repair in one workflow run. Do not work around a
-   refusal: hold the question. Load the CSV it printed, as every `R` row is:
+   value without an independent derivation that agrees, a rubric with no
+   reading or one that passes a wrong answer, a repair while a candidate is
+   open, a second repair of one question in a workflow run, and a third
+   repair in one workflow run. Do not work around a refusal: hold the
+   question. Load the CSV it printed, as every `R` row is:
 `R push` loads every batch in `<out>` not loaded yet, the conductor's
 included, which is expected.
 
-   A repair is scored from the next measurement on, and a person reviews it
-   (`R review`). Every comparison with a run scored on the old revision sets
-   the question aside, so a repair never counts as an edit fixing it.
+   A repair is scored from the next measurement on, and a person approves it
+   with the run's pull request, which lists each repair and its reason.
+   A run scored on the old revision and not judged again sets the question
+   aside, so a repair never counts as an edit fixing it.
 
    A repair stored in an earlier workflow run carries into the next one.
    `R repair` writes the new revision into the set's `cases.jsonl` at once,

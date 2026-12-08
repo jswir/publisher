@@ -3312,7 +3312,7 @@ def cmd_decide(a) -> int:
     reruns = c.get("reruns") or {}
     if not c.get("base_labels") and base_is_origin(st, n):  # state was rebuilt
         c["base_labels"] = st["origin"]["a"] + st["origin"]["b"]
-    base = (c.get("base_labels") or bck["a"] + bck["b"]) + reruns.get("baseline", [])
+    base = rejudged(st, (c.get("base_labels") or bck["a"] + bck["b"]) + reruns.get("baseline", []))
     cand = cck["a"] + cck["b"] + reruns.get("candidate", [])
     if not base or not cand:
         raise Refused("the runs of these checks are not known here.", "measure the baseline again")
@@ -3410,7 +3410,7 @@ def decide_confirm(a, st: State, cf: dict) -> int:
                       "compares with.", "R begin --resume <W> --tables <file> --rows <dir>")
     kept = [c for _, c in kept_quality(st) if c["id"] in cf["cids"]]
     targets = sorted({t for c in kept for t in c.get("targets") or []})
-    base_dirs = [str(need_dir(run_dir(a, lab), "Run")) for lab in origin["a"] + origin["b"]]
+    base_dirs = [str(need_dir(run_dir(a, lab), "Run")) for lab in rejudged(st, origin["a"] + origin["b"])]
     run_dirs = [str(need_dir(run_dir(a, lab), "Run")) for lab in cf["a"] + cf["b"]]
     result = a.out / "accept" / f"{st.wf}_confirm_{cf['check']}.json"
     words = ["EVAL", "accept", "--set", str(a.set_dir), *(w for d in run_dirs for w in ("--run", d)),
@@ -4016,15 +4016,17 @@ MAX_REPAIRS = 2
 
 
 def cmd_repair(a) -> int:
-    """What the repair agent settles for one question, stored as rows. The
-    repair agent runs this, never the conductor, which does not read keys (the
-    blind rule). Exactly one of:
+    """What a repair settles for one question, stored as rows. The conductor
+    or the repair agent runs it (reference/repair-agent.md). Exactly one of:
 
     --golden FILE [--record FILE]: the key or its rubric was wrong. A new golden
-      revision with status `repaired`: scored at once, and listed for a
-      person's review, which accepts it (verified) or rejects it (invalid). A
-      changed value or query needs the derivation record, and its two
-      derivations must agree on the truth model.
+      revision with status `repaired`: scored at once, and listed in the
+      run's pull request, which a person approves. A changed value or query
+      needs the derivation record with an independent derivation (an agent
+      that saw only the question and the raw tables) whose rows agree with
+      the key's. A changed rubric names the labelled reading it now accepts
+      (--reading) and the stored answers that were wrong for other reasons
+      (--still-wrong), which it must still fail.
     --question TEXT [--golden FILE]: the question read two fair ways. A new
       case revision with the new wording, and a new golden revision marked
       `repaired` (the same key unless --golden changes it), so the question is
@@ -4040,7 +4042,13 @@ def cmd_repair(a) -> int:
     it. A new revision of anything sets the question aside in every comparison
     with a run scored on the old one, so a repair never counts as an edit
     fixing it. It writes the new case into <set> too, so the rest of this
-    workflow run uses it, and prints no value."""
+    workflow run uses it, and prints no value.
+
+    A key or rubric repair never shares a candidate with a model edit: it is
+    refused while a quality candidate is open. Once stored, the base's runs
+    are judged again on that question under the new key (copies labelled
+    <run>-rp<n>), and later candidates compare with those, so the repair's
+    gain is counted apart from any edit's."""
     import set_store
     st = State.load(a.out)
     wf = st.wf
@@ -4095,14 +4103,36 @@ def cmd_repair(a) -> int:
     if a.question is not None and (len(question) < 10 or question == " ".join(str(old.get("question") or "").split())):
         raise Refused("--question is the new wording, and it differs from the old.", '--question "<the new wording>"')
     moved = any(new.get(k) != g0.get(k) for k in ("value", "canonicalQuery"))
-    if moved and not ((record or {}).get("agreement") or {}).get("agree") is True:
-        raise Refused("a repair that changes the key's value or query needs the derivation record, with "
-                      "its two derivations agreeing on the truth model.",
-                      "derive it twice on the truth model (truth_query.py), write the record, then --record FILE "
-                      "(reference/repair-agent.md)")
+    if moved:
+        indep = (record or {}).get("independent") or {}
+        if not record or "rows" not in indep or "truthRows" not in record:
+            raise Refused("a repair that changes the key's value or query needs the derivation record: your "
+                          "derivation's rows (truthRows) and an independent one's (independent.rows), from an "
+                          "agent that saw only the question and the raw tables.",
+                          "start that agent (reference/repair-agent.md, step 4), write the record, then "
+                          "--record FILE")
+        if not rows_agree(record["truthRows"], indep["rows"]):
+            raise Refused("the independent derivation's rows differ from the new key's, so the key is not "
+                          "changed.", "hold it for the end-of-run report: R repair --hold, with both "
+                          "derivations in --reason")
+    rubric_moved = bool(a.golden) and new.get("rubric") != g0.get("rubric")
+    if rubric_moved and not (a.reading or "").strip():
+        raise Refused("a rubric only widens to accept a labelled reading, and this one names none.",
+                      '--reading "<the reading it now accepts, as an answer labels it>"')
+    if rubric_moved and a.still_wrong is None:
+        raise Refused("a changed rubric must still fail the stored answers that were wrong for other "
+                      "reasons, and this repair names none.",
+                      "--still-wrong <run label>,<run label> (the runs whose answer to this question was "
+                      "wrong for another reason), or --still-wrong none")
+    oc = st.open_candidate()
+    if (moved or rubric_moved) and oc and oc[1].get("kind") == "quality":
+        raise Refused(f"candidate {oc[1]['id']} is open, and a key or rubric change never shares a candidate "
+                      f"with a model edit.", "R decide or R reject it, then repair; the repair is measured "
+                      "on its own")
     changed = ("held" if a.hold else "retired" if a.retire else "question" if question
                else "key" if moved else "rubric")
     note = {"reason": reason, "workflowRun": wf, "changed": changed,
+            **({"reading": " ".join(a.reading.split())} if rubric_moved else {}),
             **({"decidedBy": "agent"} if a.decide else {})}
     target, at = st["target"], now()
     case = dict(old)
@@ -4132,6 +4162,8 @@ def cmd_repair(a) -> int:
         row = set_store.golden_row(case, rec, target, wf, at)
         case["goldenSha"] = check_row("golden", dict(row))["content_sha"]
         rows_golden.append(row)
+    if rubric_moved:
+        still_fails(a, path, cases, case)
     if counts:
         done.append(a.qid)
         st.update(repaired=done, repair_n=n + 1)
@@ -4156,6 +4188,8 @@ def cmd_repair(a) -> int:
     if record is not None:
         (a.set_dir / "gold").mkdir(exist_ok=True)
         (a.set_dir / "gold" / f"{a.qid}.json").write_text(json.dumps(record, indent=1, ensure_ascii=False) + "\n")
+    if changed in ("key", "rubric"):
+        rejudge_base(a, st, a.qid, k, changed, reason)
     said = {"held": "held for a person: not scored until a person decides it, or lets an agent decide "
                     "(R repair --decide). The workflow run ends incomplete",
             "retired": "retired, as the agent decided at a person's request. Not measured from now on",
@@ -4166,6 +4200,127 @@ def cmd_repair(a) -> int:
     print(f"# {target}: {a.qid} {said[changed]}{' (the agent decided)' if a.decide else ''}. Load the CSV.",
           file=sys.stderr)
     return 0
+
+
+def rows_agree(x: list, y: list) -> bool:
+    """Whether two derivations returned the same rows: the same multiset of
+    rows, each read as its values, column names and order aside, a number
+    to 6 significant figures."""
+    def cell(v):
+        if isinstance(v, bool) or v is None:
+            return str(v)
+        if isinstance(v, (int, float)):
+            return f"{float(v):.6g}"
+        try:
+            return f"{float(str(v)):.6g}"
+        except ValueError:
+            return str(v).strip()
+
+    def norm(rows):
+        if not isinstance(rows, list):
+            return None
+        return sorted(tuple(sorted(cell(v) for v in (r.values() if isinstance(r, dict) else r))) for r in rows)
+    a_, b_ = norm(x), norm(y)
+    return a_ is not None and a_ == b_
+
+
+def still_fails(a, path: pathlib.Path, cases: list[dict], case: dict) -> None:
+    """A changed rubric must still fail the stored answers that were wrong for
+    other reasons (--still-wrong): judge each run's answer to this question
+    again under the new rubric. One that passes refuses the repair, and the
+    set is left as it was."""
+    labels = [x.strip() for x in (a.still_wrong or "").split(",") if x.strip() and x.strip() != "none"]
+    if not labels:
+        return
+    old = path.read_text()
+    path.write_text("".join(json.dumps(case if c.get("qid") == a.qid else c, ensure_ascii=False) + "\n"
+                            for c in cases))
+    passed = []
+    try:
+        for lab in labels:
+            run = need_dir(run_dir(a, lab), "Run")
+            out = a.out / "repair" / f"{a.qid}_{lab}_still_wrong.json"
+            out.parent.mkdir(parents=True, exist_ok=True)
+            rc, _ = call(["SCRIPT", "check_judge.py", "--set", str(a.set_dir), "--from-run", str(run),
+                          "--only", a.qid, "--sample", str(EVERY_ANSWER), "--repeat", "1", "--out", str(out)],
+                         a.env_file)
+            try:
+                got = [g for r in json.loads(out.read_text()).get("rows") or [] for g in r.get("got") or []]
+            except (OSError, ValueError):
+                got = None
+            if rc != 0 or not got:
+                raise Refused(f"could not judge {lab}'s answer to {a.qid} under the new rubric "
+                              f"(check_judge.py exited {rc}).", "read its output above, then repair again")
+            if "match" in got:
+                passed.append(lab)
+    finally:
+        path.write_text(old)
+    if passed:
+        raise Refused(f"under the new rubric, the answer of {', '.join(passed)}, which you named wrong for "
+                      f"another reason, passes: the rubric widened past the labelled reading.",
+                      "narrow the rubric to accept only that reading, then repair again")
+
+
+def rejudged(st: State, labels: list[str]) -> list[str]:
+    """Run labels with each replaced by its copy judged under the latest key
+    repair (R repair), so a comparison reads the base under today's keys."""
+    m = st.get("rejudged") or {}
+    out = []
+    for lab in labels:
+        seen = set()
+        while lab in m and lab not in seen:
+            seen.add(lab)
+            lab = m[lab]
+        out.append(lab)
+    return out
+
+
+def rejudge_base(a, st: State, qid: str, k: int, changed: str, reason: str) -> None:
+    """After a key or rubric repair, judge the base's answers to that question
+    again under it: each base run is copied to <run>-rp<k> and judged on that
+    question alone. The base side then reads those copies, and the repair's
+    gain (how often the base passed it before and after) is stored apart
+    from any edit's."""
+    import shutil
+    import accept
+    bck = st["checks"].get(str(st.get("baseline_check") or "")) or {}
+    origin = st.get("origin") or {}
+    labels = list(dict.fromkeys(rejudged(st, (st.get("base_labels") or (bck.get("a") or []) + (bck.get("b") or []))
+                                         + (origin.get("a") or []) + (origin.get("b") or []))))
+    m = dict(st.get("rejudged") or {})
+    before = after = n = 0
+    missing = []
+    for lab in labels:
+        src = run_dir(a, lab)
+        if not (src / "run.json").is_file():
+            missing.append(lab)
+            continue
+        new = f"{lab}-rp{k}"
+        dst = run_dir(a, new)
+        if not dst.exists():
+            shutil.copytree(src, dst)
+            rc, _ = call(["EVAL", "run", "--set", str(a.set_dir), "--label", new, "--rejudge", "--only", qid,
+                          "--skip-golden-check", "--no-coverage"], a.env_file)
+            if rc != 0:
+                shutil.rmtree(dst, ignore_errors=True)
+                missing.append(lab)
+                continue
+        v0, v1 = accept.verdicts(src).get(qid) or {}, accept.verdicts(dst).get(qid) or {}
+        if v1.get("verdict") is None:
+            missing.append(lab)
+            continue
+        n += 1
+        before += v0.get("passed") is True
+        after += v1.get("passed") is True
+        m[lab] = new
+    st["rejudged"] = m
+    st.setdefault("repairs", []).append({"qid": qid, "changed": changed, "reason": reason,
+                                         "base_before": before, "base_after": after, "base_runs": n})
+    st.save()
+    print(f"# {qid}: the base's answers judged again under the new key: passed {before} of {n} before the "
+          f"repair, {after} of {n} after. That is the repair's gain, counted apart from any edit."
+          + (f" Not judged again (not on this machine, or the judge failed): {', '.join(missing)}; "
+             f"those runs set the question aside." if missing else ""), file=sys.stderr)
 
 
 def append_cases(src: pathlib.Path, dst: pathlib.Path) -> int:
@@ -4789,8 +4944,8 @@ def parser() -> argparse.ArgumentParser:
     ov.add_argument("--reviewer", default=None, help="who decided")
     ov.add_argument("--why", default=None, help="one line: why the verdict was wrong")
 
-    rp = P("repair", "what the repair agent settled for one question: a key, a rubric or a wording repaired, "
-                     "or the question held for a person (the repair agent only)")
+    rp = P("repair", "what a repair settled for one question: a key, a rubric or a wording repaired, "
+                     "or the question held for a person")
     rp.add_argument("--qid", required=True)
     rp.add_argument("--golden", default=None, type=pathlib.Path,
                     help="JSON: the new golden object (kind, value, rubric, canonicalQuery, ...), no question")
@@ -4803,6 +4958,11 @@ def parser() -> argparse.ArgumentParser:
     rp.add_argument("--record", type=pathlib.Path, default=None,
                     help="JSON: the derivation record verify_goldens.py wrote; needed when the value or query changes")
     rp.add_argument("--reason", required=True, help="one paragraph: the doubt, what you found, what changed")
+    rp.add_argument("--reading", default=None,
+                    help="a changed rubric: the labelled reading it now accepts")
+    rp.add_argument("--still-wrong", default=None,
+                    help="a changed rubric: run labels whose answer was wrong for another reason, which it "
+                         "must still fail; or none")
 
     jc = P("judge-check", "judge a quality run's answers again; once per set version, before any candidate")
     jc.add_argument("--run", default=None, help="the run's label; default the last quality run measured")

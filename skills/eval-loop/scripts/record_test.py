@@ -72,11 +72,17 @@ class FakeEval:
         self.replay_extra: dict[int, dict] = {}  # extra fields of a replay's row i
         self.replay_meta: dict = {}      # extra fields of a replay's run.json
         self.replay_summary: dict = {}   # a replay's summary.json
+        self.judge_got: dict[str, str] = {}  # check_judge.py --only: the verdict per run judged again
 
     def __call__(self, words, env_file, capture=False):
         self.calls.append(list(words))
         def flag(f):
             return words[words.index(f) + 1] if f in words else None
+        if words[:2] == ["SCRIPT", "check_judge.py"] and flag("--only"):
+            pathlib.Path(flag("--out")).write_text(json.dumps({"rows": [
+                {"qid": flag("--only"), "got": [self.judge_got.get(pathlib.Path(flag("--from-run")).name,
+                                                                    "no_match")]}]}))
+            return 0, ""
         if words[:2] == ["EVAL", "run"]:
             label = flag("--label")
             if label in self.no_run:
@@ -2277,10 +2283,12 @@ class RepairTest(Base):
 
     REASON = "The judge doubted the key; the rubric contradicted it, so the rubric now matches the key."
 
-    def repair(self, qid, golden, record=None, reason=REASON):
+    def repair(self, qid, golden, record=None, reason=REASON, still_wrong="none"):
         g = self.tmp / f"g_{qid}.json"
         g.write_text(json.dumps(golden))
         argv = ["repair", "--qid", qid, "--golden", str(g), "--reason", reason]
+        if golden.get("rubric", "old") != "old":
+            argv += ["--reading", "net revenue, labelled", "--still-wrong", still_wrong]
         if record is not None:
             (self.tmp / f"r_{qid}.json").write_text(json.dumps(record))
             argv += ["--record", str(self.tmp / f"r_{qid}.json")]
@@ -2299,13 +2307,36 @@ class RepairTest(Base):
         self.assertEqual(c["golden"]["repair"]["changed"], "rubric")
         self.assertNotIn('"n"', self.err)
 
-    def test_a_new_value_needs_two_derivations_that_agree(self):
-        new = {"kind": "scalar", "value": {"n": 2}}
-        self.assertIn("two derivations agreeing", self.refused(*self.repair("a", new)))
-        self.assertIn("two derivations agreeing",
-                      self.refused(*self.repair("a", new, {"agreement": {"agree": False}})))
-        self.assertEqual(self.R(*self.repair("a", new, {"agreement": {"agree": True}}))[0], 0)
+    def test_a_new_value_needs_an_independent_derivation_that_agrees(self):
+        new = {"kind": "scalar", "value": {"n": 2}, "rubric": "old"}
+        self.assertIn("needs the derivation record", self.refused(*self.repair("a", new)))
+        mine = {"truthRows": [{"n": 2}]}
+        self.assertIn("needs the derivation record", self.refused(*self.repair("a", new, mine)))
+        self.assertIn("differ from the new key's", self.refused(*self.repair(
+            "a", new, {**mine, "independent": {"saw": ["question", "tables"], "rows": [{"count": 3}]}})))
+        self.assertEqual(self.cases()["a"]["goldenRevision"], 1)   # not applied
+        # Column names aside, and 2 is 2.0: the same rows.
+        self.assertEqual(self.R(*self.repair(
+            "a", new, {**mine, "independent": {"saw": ["question", "tables"], "rows": [{"count": 2.0}]}}))[0], 0)
         self.assertEqual(self.cases()["a"]["golden"]["repair"]["changed"], "key")
+
+    def test_a_changed_rubric_names_its_reading_and_still_fails_the_other_wrong_answers(self):
+        g = self.tmp / "g.json"
+        g.write_text(json.dumps({"kind": "scalar", "value": {"n": 1}, "rubric": "new"}))
+        argv = ["repair", "--qid", "a", "--golden", str(g), "--reason", self.REASON]
+        self.assertIn("labelled reading", self.refused(*argv))
+        self.assertIn("names none", self.refused(*argv, "--reading", "net revenue"))
+        for lab in ("w1", "w2"):
+            d = self.work / "runs" / lab
+            d.mkdir(parents=True)
+            (d / "run.json").write_text("{}")
+        self.fake.judge_got = {"w2": "match"}
+        before = (self.set / "cases.jsonl").read_text()
+        self.assertIn("the answer of w2", self.refused(*argv, "--reading", "net revenue", "--still-wrong", "w1,w2"))
+        self.assertEqual((self.set / "cases.jsonl").read_text(), before)   # left as it was
+        self.fake.judge_got = {}
+        self.assertEqual(self.R(*argv, "--reading", "net revenue", "--still-wrong", "w1,w2")[0], 0)
+        self.assertEqual(self.cases()["a"]["golden"]["repair"]["reading"], "net revenue")
 
     def test_the_golden_file_never_carries_the_question(self):
         self.assertIn("the wording changes with --question",
@@ -2392,6 +2423,46 @@ class RepairTest(Base):
 
     def test_a_repair_says_why(self):
         self.assertIn("says what was wrong", self.refused(*self.repair("a", {"value": {"n": 1}}, reason="fixed")))
+
+
+class RepairBaseTest(Base):
+    """A key or rubric repair is measured on its own: never beside an open
+    candidate, and the base is judged again under it."""
+
+    def repair_argv(self, qid="q1"):
+        old = next(json.loads(x) for x in (self.set / "cases.jsonl").read_text().splitlines()
+                   if json.loads(x)["qid"] == qid)
+        g = self.tmp / "g.json"
+        g.write_text(json.dumps({k: v for k, v in {**(old.get("golden") or {}), "rubric": "new"}.items()
+                                 if k not in ("status", "repair")}))
+        return ["repair", "--qid", qid, "--golden", str(g), "--reason", RepairTest.REASON,
+                "--reading", "net revenue, labelled", "--still-wrong", "none"]
+
+    def test_a_repair_waits_for_the_open_candidate(self):
+        self.baseline()
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.assertIn("never shares a candidate", self.refused(*self.repair_argv()))
+        self.R("reject", "--reason", "other")
+        self.assertEqual(self.R(*self.repair_argv())[0], 0)
+
+    def test_the_base_is_judged_again_and_decided_against(self):
+        self.fake.verdicts = {}
+        self.baseline()
+        base = self.state()["checks"][str(self.state()["baseline_check"])]
+        self.R(*self.repair_argv())
+        st = self.state()
+        self.assertEqual(sorted(st["rejudged"]), sorted(base["a"] + base["b"]))
+        self.assertTrue(all(v.endswith("-rp1") for v in st["rejudged"].values()))
+        rj = [c for c in self.fake.calls if c[:2] == ["EVAL", "run"] and "--rejudge" in c]
+        self.assertEqual({c[c.index("--only") + 1] for c in rj}, {"q1"})
+        self.assertEqual(st["repairs"][0]["base_runs"], 2)
+        self.assertIn("the repair's gain", self.err)
+        self.R("candidate", "--targets", "q1", "--title", "t")
+        self.R("measure"), self.R("measure"), self.R("check")
+        self.R("decide")
+        acc = [c for c in self.fake.calls if c[:2] == ["EVAL", "accept"]][-1]
+        bases = [acc[i + 1] for i, w in enumerate(acc) if w == "--baseline"]
+        self.assertTrue(bases and all(b.endswith("-rp1") for b in bases), bases)
 
 
 class ReviewTest(Base):
