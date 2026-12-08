@@ -262,6 +262,14 @@ the model server's environment. The file holds the catalog's password, so
 keep it out of eval.toml and out of git. Restart with `--reinit` after
 changing it.
 
+A package whose only tables are extracts comes back from Publisher's dry run
+with no build plan: Publisher sends one only when the package also declares a
+persist source. The package loaded, so every declaration bound, but the dry
+run did not say whether each extract is planned or refused. simulate reports
+that as not checkable here. On the model server, which watches the package,
+`GET …/packages/<target>/build-plan` lists each extract, and `GET
+/api/v0/status` gives its state.
+
 A dry run builds nothing. A real build needs a server started without
 `--materialize-simulate`, which refuses every build, and a person's yes:
 it runs the extract's query on the origin. Over a `publisher` proxy, a dry run asks the host to

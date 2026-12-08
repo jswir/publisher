@@ -1025,6 +1025,18 @@ def dry_run_tables(base: str, environment: str, name: str, location: pathlib.Pat
         return [load_failure(e.code, e.read().decode(errors="replace"))], [], []
     verdicts = {v.get("sourceName"): v for v in d.get("serveVerdicts") or []}
     tables = []
+    if not isinstance(d.get("buildPlan"), dict):
+        # Loaded, with no plan: Publisher's dry run sends one only when the
+        # package declares a persist source (package.controller.ts,
+        # `getBuildPlan() && getServedBuildPlan()`), so a package that
+        # declares only extracts comes back with none. That says nothing
+        # about its extracts, which is not "no table serves".
+        for src in declared_tables(location)["extracts"]:
+            tables.append({"name": src, "kind": extracts.KIND, "source": src, "grain": [], "measures": [],
+                           "tier": "dry-run", "verdict": "not_checkable", "unreported": True,
+                           "verdict_message": f"the extract of {src}: the package loaded, but the dry run "
+                                              f"returned no build plan, so it did not say whether the "
+                                              f"extract is planned or refused"})
     plan = d.get("buildPlan") or {}
     for s in (plan.get("sources") or {}).values():
         v = verdicts.get(s.get("name")) or {}
@@ -2277,7 +2289,8 @@ def to_history(cfg: Any, sim: dict[str, Any], at: str,
     return counts[0], counts[1]
 
 
-def candidate_dry_run_lines(outcome: str, failure: dict[str, Any] | None = None) -> list[str]:
+def candidate_dry_run_lines(outcome: str, failure: dict[str, Any] | None = None,
+                            unreported: list[str] | None = None) -> list[str]:
     """The report's lines for a candidate's dry run, each naming the R step
     it leads to (workflows/improve-latency.md, steps 5 and 6)."""
     if outcome == "load_fails":
@@ -2296,6 +2309,13 @@ def candidate_dry_run_lines(outcome: str, failure: dict[str, Any] | None = None)
             head += (": " + str((failure or {}).get("verdict_message") or "")
                      + ". Fix what it names and dry-run again; never predict it")
         return [head] + [f"  {l}" for l in found]
+    if outcome == "not_checkable" and unreported:
+        return ["dry run: not checkable here. The package loaded, but the dry run returned no build plan "
+                "(Publisher sends one only for a package that also declares a persist source), so it did "
+                "not say whether " + ", ".join(f"the extract of {s}" for s in unreported) + " is planned "
+                "or refused. A load that fails names any declaration finding, so the declaration binds. "
+                "Record it with R predict --dry-run not_checkable; on a local server that watches the "
+                "package, GET …/packages/<package>/build-plan lists the extract, and /status its state"]
     return [{"serves": "dry run: its tables would serve, or its extracts are planned (R predict --dry-run serves)",
              "no_table_serves": "dry run: no table would serve (R reject --reason no_table_serves)",
              "not_checkable": "dry run: not checkable here. Every extract it plans was refused as "
@@ -2356,7 +2376,7 @@ def report(sim: dict[str, Any]) -> str:
         lines.append(f"declared: a rollup of {src} at [{', '.join(grain)}]; its effect is measured only on a "
                      f"host, so it is not proposed again")
     if sim.get("dry_run"):
-        lines += candidate_dry_run_lines(sim["dry_run"], sim.get("load_failure"))
+        lines += candidate_dry_run_lines(sim["dry_run"], sim.get("load_failure"), sim.get("dry_run_unreported"))
     for src in sim.get("unsized_sources") or []:
         lines.append(f"build of a stored copy of {src}: its bytes and time are a guess (the largest query "
                      f"on {src}), because [performance] source_bytes does not size {src}. Fix: read the "
@@ -2428,6 +2448,7 @@ def report(sim: dict[str, Any]) -> str:
                           "more than the noise band within the limits. Each option above says why."]
         lines += per_query(sim, "fastest")
     if best:
+        lines += annotation_lines(best)
         methods: dict[str, int] = {}
         for pr in sim["predictions"]:
             if pr["option"] == "fastest" and pr["covered"]:
@@ -2460,6 +2481,19 @@ def report(sim: dict[str, Any]) -> str:
             lines.append(f"\n{x['option']}: {x['how_found']}")
     lines += ["", "assumptions:"] + [f"  - {a}" for a in sim["assumptions"]]
     return "\n".join(lines)
+
+
+def annotation_lines(option: dict[str, Any]) -> list[str]:
+    """What to write for each table of `option` that says it (an extract's
+    `#(extract)` line), so the edit step copies it rather than rebuilding it
+    from the option's name."""
+    said = [t for t in option.get("tables") or [] if t.get("annotation")]
+    if not said:
+        return []
+    out = ["", f"{option['option']}: write, for each extract (into= names your managed DuckLake connection):"]
+    for t in said:
+        out += [f"  {table_name(t)}:"] + [f"    {line}" for line in str(t["annotation"]).splitlines()]
+    return out
 
 
 def dry_run_lines(d: dict[str, Any] | None) -> list[str]:
@@ -3011,6 +3045,8 @@ def main(argv: list[str] | None = None) -> int:
            # The load error's lines, when the candidate would not load.
            "load_failure": next(({k: t[k] for k in ("load_codes", "load_lines", "verdict_message")}
                                  for t in tables if t.get("verdict") == "load_fails"), None),
+           # Extracts a loaded dry run sent no plan for (dry_run_tables).
+           "dry_run_unreported": sorted(t["source"] for t in tables if t.get("unreported")),
            "unsized_sources": sorted({t["source"] for t in tables if t.get("kind") == "materialized"
                                       and t.get("build_bytes") is None
                                       and (obj.get("source_bytes") or {}).get(t["source"]) is None}),

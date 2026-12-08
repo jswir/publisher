@@ -95,7 +95,9 @@ effect is measured after a person publishes.
       - **Not checkable here:** every extract was refused as
         `extract-origin-unreachable`. This server could not describe the
         origin (over a `publisher` proxy, the remote did not answer the
-        describe). That says nothing about the host. `R predict ...
+        describe). Or the package loaded and the dry run sent no build
+        plan, which Publisher does for a package whose only tables are
+        extracts. Either says nothing about the host. `R predict ...
         --dry-run not_checkable`, and go to 4. Never reject it as
         `no_table_serves`.
       - **The package does not load.** The line lists each

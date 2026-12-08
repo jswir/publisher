@@ -1007,11 +1007,22 @@ class UnsizedSources(unittest.TestCase):
 
 
 
+class ExtractLine(unittest.TestCase):
+    def test_the_report_prints_the_line_to_write_for_each_extract(self):
+        t = {"kind": "extract", "source": "orders", "name": "extract of orders",
+             "annotation": '#(extract) into="<managed connection>.orders" freshness.window="24h"\nsecond line'}
+        got = sim.annotation_lines({"option": "fastest", "tables": [t, {"kind": "rollup", "source": "x"}]})
+        self.assertEqual(got[2:], ["  extract of orders:",
+                                   '    #(extract) into="<managed connection>.orders" freshness.window="24h"',
+                                   "    second line"])
+        self.assertEqual(sim.annotation_lines({"option": "fastest", "tables": [{"kind": "rollup"}]}), [])
+
+
 class ExtractDryRun(unittest.TestCase):
     """What a dry run says of an #(extract), from the shapes Publisher's
     dry-run route answers with (package.controller.ts dryRunPackage)."""
 
-    def dry_run(self, body=None, error=None):
+    def dry_run(self, body=None, error=None, model=None):
         class R:
             def __enter__(self):
                 return self
@@ -1030,6 +1041,8 @@ class ExtractDryRun(unittest.TestCase):
         d = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)
         (d / "publisher.json").write_text('{"name": "p", "version": "1.0.0"}')
+        if model:
+            (d / "m.malloy").write_text(model)
         with unittest.mock.patch.object(sim.urllib.request, "urlopen", urlopen):
             tables, _, _ = sim.dry_run_tables("http://h", "e", "p-sim", d)
         return tables
@@ -1038,7 +1051,24 @@ class ExtractDryRun(unittest.TestCase):
         return sim.report({"options": [], "predictions": [], "objective": OBJ, "assumptions": [],
                            "unmergeable": [], "label": "x", "tier": "dry-run", "from": "r",
                            "packageErrors": [], "dry_run": sim.dry_run_outcome(tables),
-                           "load_failure": next((t for t in tables if t["verdict"] == "load_fails"), None)})
+                           "load_failure": next((t for t in tables if t["verdict"] == "load_fails"), None),
+                           "dry_run_unreported": sorted(t["source"] for t in tables if t.get("unreported"))})
+
+    def test_a_loaded_dry_run_with_no_build_plan_is_not_checkable_never_no_table_serves(self):
+        # What Publisher answers for a package whose only tables are
+        # extracts (package.controller.ts dryRunPackage): metadata with
+        # buildPlan null, and no serveVerdicts.
+        model = ('#(extract) into="credible.orders" freshness.window="24h"\n'
+                 "source: orders is duckdb.table('o.csv') -> { select: id } extend { }\n")
+        (t,) = self.dry_run({"name": "p-sim", "buildPlan": None}, model=model)
+        self.assertEqual((t["kind"], t["source"], t["verdict"]), ("extract", "orders", "not_checkable"))
+        self.assertEqual(sim.dry_run_outcome([t]), "not_checkable")
+        text = self.report([t])
+        self.assertIn("returned no build plan", text)
+        self.assertIn("R predict --dry-run not_checkable", text)
+        self.assertNotIn("no_table_serves", text)
+        # With no extract declared, no plan still means nothing serves.
+        self.assertEqual(self.dry_run({"name": "p-sim", "buildPlan": None}), [])
 
     def test_no_managed_destination_fails_the_load_and_says_configure_one(self):
         # A local server with no managed DuckLake connection named `credible`

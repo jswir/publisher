@@ -28,7 +28,10 @@ Publisher's contract is its `docs/extracts.md`. The rules simulate applies:
    (`extract_reader_stored`): a rollup or a stored copy on it, on a source
    that extends it, or on one that joins it.
 6. **A source written on a table must be rewritten into query form**
-   (`extract-not-query`), so an extract is a change to the model's shape.
+   (`extract-not-query`), so an extract of it is a change to the model's
+   shape. A source already written as a query (`x -> { select: … } extend
+   { … }`) takes the annotation as it is: no model change, and its copy
+   holds the columns its query outputs.
 """
 from __future__ import annotations
 
@@ -73,12 +76,108 @@ def field_defs(text: str) -> dict[str, str]:
     return defs
 
 
+STAGE_KEY = re.compile(r"\b(select|group_by|aggregate|project|calculate|where|having|order_by|limit|"
+                       r"nest|index|declare|top|timezone|sample|partition_by)\s*:")
+OUTPUT_KEYS = ("select", "group_by", "aggregate", "project", "calculate")
+
+
+def _block_end(text: str, i: int) -> int:
+    """The index just past the bracket that closes the one at `i`, skipping
+    quoted strings; len(text) when it never closes."""
+    depth, quote = 0, None
+    for j in range(i, len(text)):
+        ch = text[j]
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in "'\"`":
+            quote = ch
+        elif ch in "({[":
+            depth += 1
+        elif ch in ")}]":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+    return len(text)
+
+
+def stage_outputs(body: str) -> list[str] | None:
+    """The output names of one query stage's body (`select:`, `group_by:`,
+    `aggregate:`, `project:`, `calculate:`), in order; None when they cannot
+    be read off the text (`*`, a `nest:`, no output at all)."""
+    keys = list(STAGE_KEY.finditer(body))
+    out: list[str] = []
+    for i, k in enumerate(keys):
+        part = body[k.end():keys[i + 1].start() if i + 1 < len(keys) else len(body)]
+        if k.group(1) == "nest":
+            return None
+        if k.group(1) not in OUTPUT_KEYS:
+            continue
+        items, depth, cur = [], 0, ""
+        for ch in part:
+            depth += ch in "({[" and 1 or ch in ")}]" and -1 or 0
+            if depth == 0 and ch in ",\n":
+                items.append(cur)
+                cur = ""
+            else:
+                cur += ch
+        items.append(cur)
+        for item in (s.strip() for s in items):
+            if not item:
+                continue
+            if "*" in item.split(" is ")[0]:
+                return None
+            m = re.match(r"([A-Za-z_][\w.]*)(?:\s+is\b|$)", item)
+            if not m:
+                return None
+            out.append(m.group(1).rsplit(".", 1)[-1])
+    return out or None
+
+
+def query_head(text: str, start: int) -> tuple[bool, list[str] | None]:
+    """Whether the source whose definition starts at `start` (just after
+    `is`) is written as a query (`x -> { … }`, before any `extend`), and the
+    columns its last stage outputs, None when they cannot be read off the
+    text. A source written on a table (`conn.table('t') extend { … }`) is
+    (False, None)."""
+    i, shaped, cols = start, False, None
+    while i < len(text):
+        ch = text[i]
+        if text.startswith("->", i):
+            j = i + 2
+            while j < len(text) and text[j].isspace():
+                j += 1
+            if j < len(text) and text[j] == "{":
+                end = _block_end(text, j)
+                shaped, cols = True, stage_outputs(text[j + 1:end - 1])
+                i = end
+                continue
+            i = j
+            continue
+        if ch in "({[":
+            if ch == "{":
+                return shaped, cols
+            i = _block_end(text, i)
+            continue
+        if ch in "'\"`":
+            close = text.find(ch, i + 1)
+            i = close + 1 if close >= 0 else len(text)
+            continue
+        if re.match(r"\b(extend|source|query|run|import)\b", text[i:i + 7]) and (i == 0 or not text[i - 1].isalnum()
+                                                                                and text[i - 1] != "_"):
+            return shaped, cols
+        i += 1
+    return shaped, cols
+
+
 def read_model(repo: pathlib.Path | None) -> dict[str, Any]:
     """From the model's text: each source's fields (`fields`: name ->
     expression, its own over its parent's), its joins (`joins`: alias ->
-    (source, its own key columns, the joined source's key columns)), and its
-    primary key. An estimate, as every reading of the text is."""
-    out: dict[str, Any] = {"fields": {}, "joins": {}, "keys": {}}
+    (source, its own key columns, the joined source's key columns)), its
+    primary key, and each source written as a query (`query_shaped`: name ->
+    the columns its query outputs, None when the text does not say). An
+    estimate, as every reading of the text is."""
+    out: dict[str, Any] = {"fields": {}, "joins": {}, "keys": {}, "query_shaped": {}}
     if not repo or not repo.is_dir():
         return out
     own: dict[str, dict[str, str]] = {}
@@ -92,6 +191,9 @@ def read_model(repo: pathlib.Path | None) -> dict[str, Any]:
             if h.group(2) and h.group(2) != name and not h.group(3) and text[h.end():h.end() + 1] != ".":
                 parent[name] = h.group(2)
             seg = text[h.end():heads[i + 1].start() if i + 1 < len(heads) else len(text)]
+            shaped, cols = query_head(text, h.start(2) if h.group(2) else h.end())
+            if shaped:
+                out["query_shaped"][name] = cols
             own.setdefault(name, {}).update(field_defs(seg))
             pk = PRIMARY_KEY.search(seg)
             if pk:
@@ -202,10 +304,15 @@ def propose(live: list[dict[str, Any]], model: dict[str, Any],
             if why is not None:
                 why.append(f"{s}: no column of it could be read off the queries' fields")
             continue
-        out.append({"kind": KIND, "source": s, "name": f"extract of {s}", "columns": sorted(cols[s]),
+        # Rule 6: a source on a table is rewritten into query form. One
+        # already written as a query takes the annotation as it is, and its
+        # copy holds what its query outputs, not only what the workload reads.
+        shaped = s in model.get("query_shaped", {})
+        written = model.get("query_shaped", {}).get(s)
+        out.append({"kind": KIND, "source": s, "name": f"extract of {s}",
+                    "columns": sorted(written) if written else sorted(cols[s]),
                     "grain": [], "measures": [], "tier": "estimate",
-                    # Rule 6: a source on a table is rewritten into query form.
-                    "model_change": True,
+                    "model_change": not shaped, "query_shaped": shaped,
                     "requires": sorted(f"extract of {j}" for j in joined.get(s, set()))})
     return out
 
@@ -240,8 +347,12 @@ def annotation(t: dict[str, Any], window_hours: float | None) -> str:
     copy. The window comes from max_staleness_hours (rule 2); no
     freshness.max. `<managed connection>` is the managed DuckLake connection
     the host names (`credible` on Credible); a source written on a table is
-    rewritten into this shape first (rule 6)."""
+    rewritten into this shape first (rule 6). On a source already written as
+    a query, the annotation alone, on the source as it is."""
     window = f' freshness.window="{window_hours:g}h"' if window_hours else ""
+    if t.get("query_shaped"):
+        return (f'#(extract) into="<managed connection>.{t["source"]}"{window}\n'
+                f"on source: {t['source']} as it is written (already a query: no model change)")
     return (f'#(extract) into="<managed connection>.{t["source"]}"{window}\n'
             f"source: {t['source']} is <its table> -> {{ select: {', '.join(t.get('columns') or [])} }} "
             f"extend {{ <its fields> }}")

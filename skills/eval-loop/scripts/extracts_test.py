@@ -58,6 +58,36 @@ class Model(unittest.TestCase):
         self.assertEqual(got["users"]["columns"], ["id", "region"])
         self.assertTrue(got["orders"]["model_change"])
 
+    def test_a_source_written_as_a_query_is_extracted_as_it_is(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        (pathlib.Path(d.name) / "m.malloy").write_text("""
+source: orders is duckdb.table('data/orders.csv') -> {
+  select: id, region, amount
+  #(column) compare="exact"
+  select: note is upper(note_raw)
+} extend {
+  measure: revenue is amount.sum()
+}
+source: wide is duckdb.table('w.csv') -> { select: * } extend { measure: n is count() }
+source: plain is duckdb.table('p.csv') extend { measure: n is count() }
+""")
+        model = extracts.read_model(pathlib.Path(d.name))
+        self.assertEqual(model["query_shaped"], {"orders": ["id", "region", "amount", "note"], "wide": None})
+        got = {t["source"]: t for t in extracts.propose(
+            [row("a", grouped=["region"], measures=["revenue"], source="orders")]
+            + [row("b", grouped=["region"], measures=["n"], source=s) for s in ("wide", "plain")],
+            model)}
+        # No model change, and the copy holds what the query outputs.
+        self.assertEqual((got["orders"]["model_change"], got["orders"]["columns"]),
+                         (False, ["amount", "id", "note", "region"]))
+        self.assertEqual(extracts.annotation(got["orders"], 24.0).splitlines()[0],
+                         '#(extract) into="<managed connection>.orders" freshness.window="24h"')
+        self.assertNotIn("<its table>", extracts.annotation(got["orders"], 24.0))
+        # `select: *` is a query too; its columns are not read off the text.
+        self.assertEqual((got["wide"]["model_change"], got["wide"]["columns"]), (False, ["region"]))
+        self.assertTrue(got["plain"]["model_change"])
+
     def test_the_annotation_sets_the_window_and_never_freshness_max(self):
         t = {"source": "orders", "columns": ["amount", "status"]}
         got = extracts.annotation(t, 24.0)
