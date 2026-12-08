@@ -64,8 +64,8 @@
                "size": 31820
             },
             "scripts/mcp_payload.py": {
-               "digest": "sha256:354d1fe8a8863c6983625359f2b9cd0dfcb90c7f45502bc41758645b1f839df3",
-               "size": 16182
+               "digest": "sha256:357381c2e152e40b8fdbfb11c1bf16e5f982b4da380915d144b3005c6f93c60f",
+               "size": 16434
             },
             "scripts/publisher_rest.py": {
                "digest": "sha256:8786eeba7c2f550263ab5089afb97d659ff35888b948540aa572716ae22a79da",

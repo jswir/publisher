@@ -56,6 +56,13 @@ from typing import Any
 
 ENTITY_KINDS = {"source", "dimension", "measure", "view", "join", "query"}
 
+# Keys whose contents were not handed to the caller as results, so the walk
+# skips them. resource_id repeats the parent's identity. joins name other
+# sources without returning them. debug (a host's, when asked for) lists the
+# candidates from before reranking, so an entity the reranker dropped would
+# count as returned.
+NOT_RETURNED = {"resource_id", "joins", "debug"}
+
 
 def search_terms(tool_input: dict[str, Any]) -> list[str]:
     """What the answerer asked for, across both request conventions."""
@@ -320,9 +327,7 @@ def entity_ids(payload: Any) -> list[str]:
                 found[ident] = (rank, seq)
 
         for key, value in node.items():
-            if key in ("resource_id", "joins"):
-                # resource_id repeats the parent's identity; joins name other
-                # sources without returning them, so neither is a hit.
+            if key in NOT_RETURNED:
                 continue
             walk(value, in_sources or key == "sources")
 
@@ -360,8 +365,9 @@ def doc_tokens(payload: Any) -> list[str]:
             for t in texts:
                 for m in _IDENT.findall(t):
                     out.setdefault(m, None)
-            for v in node.values():
-                walk(v)
+            for k, v in node.items():
+                if k != "debug":
+                    walk(v)
 
     walk(payload)
     return list(out)

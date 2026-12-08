@@ -11,7 +11,7 @@ are now `delivered, wrong` and `not retrieved`.
 """
 import unittest
 
-from mcp_payload import entity_hits, entity_ids, search_targets, search_terms
+from mcp_payload import doc_tokens, entity_hits, entity_ids, search_targets, search_terms
 
 FLAT = {"results": [
     {"kind": "measure", "name": "total_sales_2022", "source": "order_items",
@@ -150,6 +150,17 @@ class EntityIds(unittest.TestCase):
         got = entity_ids(NESTED)
         self.assertNotIn("source:users:users", got)
         self.assertNotIn("source:inventory_items:inventory_items", got)
+
+    def test_the_debug_block_is_not_returned(self):
+        # A host's debug block lists the candidates from before reranking. An
+        # entity the reranker dropped was never handed to the caller.
+        payload = {"sources": [{"source_info": {"resource_id": {"source": "orders"}},
+                                "entities": [{"name": "revenue", "entity_type": "measure"}]}],
+                   "debug": {"candidates": [{"source_info": {"resource_id": {"source": "orders"},
+                                                             "docs": "see dropped_field"},
+                                             "entities": [{"name": "dropped", "entity_type": "measure"}]}]}}
+        self.assertEqual(entity_ids(payload), ["source:orders:orders", "measure:orders:revenue"])
+        self.assertNotIn("dropped_field", doc_tokens(payload))
 
     def test_per_target_results(self):
         self.assertEqual(entity_ids(PER_TARGET),
