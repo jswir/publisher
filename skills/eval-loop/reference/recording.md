@@ -92,6 +92,14 @@ answer, the judge's reason and the model gaps) under the same keys, so a load
 replaces the stored rows; verdicts and numbers stay. It reads local storage
 by itself; with a loader command, pass `--rows` with the rows to blank.
 
+**Storing older replays again.** `R backfill --target T` stores each of the
+target's replays again from its run folder, for the columns and tables added
+since it was recorded (`timing`'s path-report columns, `timing_call`). Each
+keeps its workflow run and its keys, so a load replaces the stored rows. A
+replay whose folder is not on this machine is named and left as it was. It
+reads local storage and the set's `runs/` by itself; otherwise pass `--rows`
+and `--runs`.
+
 **A person corrects a verdict** with `R override --run R --qid Q --outcome
 pass|fail --reviewer P --why "..."`. Only the person runs it, after reading
 the answer and its key in the app; you never do. The judge's row stays, and

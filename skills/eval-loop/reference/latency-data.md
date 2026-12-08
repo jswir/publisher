@@ -47,6 +47,11 @@ One row per replayed query, per replay (`R measure` on a latency task, from
 | `tags` | the case's tags, comma-joined | the case has none |
 | `stable` | the repeats returned the same rows | |
 | `error` | the first call's error, cut to 1,000 characters | the query ran |
+| `served_tier`, `served_mode` | the answering table's tier and mode, from the last timed call's path report | no table answered, or no path report |
+| `measured_on` | `table`: the time is the table's. `live`: a table was routed to, but the rows and time came from the warehouse | no table answered, or no path report |
+| `served_by_stable` | every timed call was answered the same way | no path report |
+| `as_of_form` | the form the --as-of cutoff took in the query (`refine`, ...) | the replay had no --as-of |
+| `skipped` | the tables the router passed over, with why (JSON: `kind`, `tableId`, `reason`, ...), cut to 4,000 characters | it passed over none |
 
 `served_from` values, and how the app labels them:
 
@@ -60,6 +65,22 @@ One row per replayed query, per replay (`R measure` on a latency task, from
 
 `storage` is the retired name for `extract` (api-doc.yaml, `servedFrom`). It is
 read as `extract` and never written.
+
+## Per call: `timing_call`
+
+One row per call a replay sent for a query, in order. Key: `run_id`,
+`query_id`, `seq` (from 0). A `timing` row's times are over its `timed` calls.
+
+| Column | Unit | Null means |
+|---|---|---|
+| `role` | `warmup` (not timed), `timed`, or `other` (a cache-buster, or an --as-of form that did not run, sent again) | |
+| `started_at`, `ended_at` | when the call was sent and answered, UTC | |
+| `ms` | the server's execution time | a replay from before each call kept it, or the server did not report it |
+| `round_trip_ms` | the whole call, network included | |
+| `correlation_id` | the call's id; on BigQuery, the job's `query_id` label | the server sent none |
+| `bytes` | bytes the warehouse scanned for this call | not reported |
+| `error` | the call's error, cut to 4,000 characters. `the call failed` for a replay that kept no text | the call ran |
+| `table_id`, `tier` | the table that answered this call, and its tier | no table answered, or not kept |
 
 ## Per build: `build`
 

@@ -42,7 +42,7 @@
 // sentences from them. It shows answer keys: the app is for the people optimizing, and only modelers can open the
 // package. (The scripts an agent runs never print one.) DOM calls only: no model value passes through innerHTML.
 import { dataApp, block as kitBlock, dataTable, pageHead, blocks, h as kitH, query as kitQuery, S, C, store } from './kit/kit.js'
-import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, changeLine, stabilityLine, errorText, sourceWords,
+import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords, CALL_ROLE, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, changeLine, stabilityLine, errorText, sourceWords,
   queryLine, histogram, parse, notScored, delta, isTrue, selectionText, recentLine, rangesOverlap, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy,
   groupTries, tryWords, wasCut, withoutMoney, searchHead, searchRest, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS } from './words.js'
 
@@ -109,6 +109,10 @@ const Q = {
   decisions: (id) => one('decisions', 'by_round', 'candidate_id', id),
   changes: (id) => one('candidate_evidence', 'by_change', 'candidate_id', id),
   query: (id) => one('timings', 'query_history', 'query_id', id),
+  calls: (id) => one('timing_calls', 'of_query', 'query_id', id),
+  queryPairs: (id) => one('query_pairs', 'by_query', 'query_id', id),
+  candidatePairs: (id) => one('query_pairs', 'by_query', 'candidate_id', id),
+  forecastMeasured: (id) => one('forecast_measured', 'by_query', 'candidate_id', id),
   domains: all('domain_results', 'by_domain'),
   domainOptions: all('domain_results', 'by_option'),
 }
@@ -895,6 +899,23 @@ function candidatePage(s) {
         rows: ([rows]) => rows.map((e) => ({ ...e, part: ROLE_WORDS[e.role] || 'Failed with the candidate', base: `${e.base_failed} of ${e.base_attempts} failed`, cand: `${e.candidate_failed} of ${e.candidate_attempts} failed` })),
         columns: [{ key: 'qid', label: 'Question', format: questionText }, { key: 'part', label: 'It is a' }, { key: 'split', label: 'Split' }, { key: 'base', label: 'Before' }, { key: 'cand', label: 'With the candidate' }],
       }),
+      tableBlock({
+        kicker: 'Each query, before and with it', queries: () => [Q.candidatePairs(id), Q.names], hideEmpty: true, open: { entity: 'query', key: 'query_id' },
+        what: 'A latency candidate, query by query: each confirm replay against the base replayed beside it on the same host (else the candidate’s own baseline). The time is the typical (median) of the timed repeats, and its noise band runs from the fastest to the slowest. A change whose two bands overlap is within the noise. Rows changed means the two sides returned different rows: the data moved between them, or the edit changed an answer. What answered it is the tier of the table that answered the candidate’s last timed call; none means the warehouse, live. Most time lost first, counted as often as the workload runs each query.',
+        rows: ([rows]) => rows.map((p) => ({ ...p, replay: measurementName(p.candidate_run_id), moved: pairWords(p) ?? (p.candidate_error ? `Failed: ${errorText(p.candidate_error)}` : p.base_error ? `The base failed: ${errorText(p.base_error)}` : ''),
+          bands: [secsRange(p.base_min_ms, p.base_max_ms), secsRange(p.candidate_min_ms, p.candidate_max_ms)].map((x) => x ?? '–').join(' → '), rowsSame: p.base_ms == null || p.candidate_ms == null ? '' : isTrue(p.same_rows) ? 'Same' : 'Changed',
+          answered: p.candidate_tier ? `${p.candidate_tier}${p.candidate_measured_on === 'live' ? ', timed live' : ''}` : 'Warehouse (live)', passedOver: passedOver(p.candidate_skipped) })),
+        columns: [{ key: 'query_id', label: 'Query' }, { key: 'replay', label: 'Confirm replay' }, { key: 'moved', label: 'Before → with it' }, { key: 'bands', label: 'Noise bands' }, { key: 'times_run', label: 'Runs in the workload', align: 'right' },
+          { key: 'rowsSame', label: 'Rows' }, { key: 'answered', label: 'What answered it' }, { key: 'passedOver', label: 'Tables passed over, and why' }],
+      }),
+      tableBlock({
+        kicker: 'The forecast against what was measured', queries: () => [Q.forecastMeasured(id)], hideEmpty: true, open: { entity: 'query', key: 'query_id' },
+        what: 'For the option this candidate wrote: the simulator’s forecast for each query beside what its confirm replay measured. Missed by is the measured time less the forecast; a large miss on a query a table answered means the forecast’s price of reading that table is wrong for this host. Covered is the forecast’s word that a stored table answers it; answered is whether one did. Largest miss first.',
+        rows: ([rows]) => rows.map((f) => ({ ...f, replay: measurementName(f.candidate_run_id), forecast: secsChange(f.forecast_before_ms, f.forecast_ms) ?? '', measured: secsChange(f.base_ms, f.candidate_ms) ?? '',
+          missed: f.miss_ms == null ? '' : `${Number(f.miss_ms) >= 0 ? '+' : '−'}${secs(Math.abs(f.miss_ms))}`, coverage: `${isTrue(f.forecast_covered) ? 'Covered' : 'Not covered'} · ${isTrue(f.answered_by_table) ? 'a table answered' : 'the warehouse answered'}` })),
+        columns: [{ key: 'query_id', label: 'Query' }, { key: 'option', label: 'Option' }, { key: 'replay', label: 'Confirm replay' }, { key: 'forecast', label: 'Forecast, before → with it' }, { key: 'measured', label: 'Measured, before → with it' },
+          { key: 'missed', label: 'Missed by' }, { key: 'coverage', label: 'Forecast · what happened' }],
+      }),
       block({
         kicker: 'Question by question', period: false, allowEmpty: true, reserve: 80, queries: () => [Q.changes(id)],
         what: 'Every question the keep rule read, on the model it started from and with the candidate, pooled over every try: fixed (failed every try before, passed every try with it), unchanged, unstable (passed some tries and failed others, on either side) or regressed. Counted by question, not by answer, because both sides answered the same questions.',
@@ -1223,6 +1244,8 @@ function questionPage(s) {
 }
 
 // ---- Latency ----
+// The tables the router passed over for a query, and why (timing.skipped, JSON): "materialized: STALE".
+const passedOver = (v) => { try { return (JSON.parse(v || '[]') || []).map((x) => `${x.kind || 'table'}: ${x.reason || x.outcome || ''}`).join('; ') } catch { return '' } }
 const answeredBy = (t) => (t.error ? '' : t.stored_table ? `Stored table ${t.stored_table}` : 'Warehouse (live)')
 // A bar from `from` to `to` on a track that ends at `max`: a share of time, or a noise band.
 const bar = (from, to, max, cls = '') => h('span', { class: `bar ${cls}`, 'aria-hidden': 'true' }, h('i', { style: { left: `${max ? (from / max) * 100 : 0}%`, width: `${max && to > from ? Math.max(1.5, ((to - from) / max) * 100) : 0}%` } }))
@@ -1448,6 +1471,19 @@ function queryPage(s) {
         what: 'The query’s median time, noise band and bytes read in each replay that ran it, oldest first, and where each ran: a replay on this machine and one on a host read different data and hardware, so compare like with like. A later time inside an earlier band is noise, not a change.',
         draw: ([rows], body) => (rows.length ? put(body, plainTable(rows, [{ label: 'Replay', cell: (t) => stamp(t.measured_at, t.measurement_label) || t.run_id }, { label: 'Where it ran', cell: hostWords }, { label: 'Median time', cell: (t) => secs(t.median_ms) ?? '', num: true }, { label: 'Noise band', cell: (t) => secsRange(t.min_ms, t.max_ms) ?? '' },
           { label: 'Share of that replay’s time', cell: (t) => (t.share == null ? '' : pct(t.share)), num: true }, { label: 'Bytes read, one run', cell: (t) => bytes(t.bytes) ?? NO_BYTES }, { label: 'Answered by', cell: answeredBy }, { label: 'Error', optional: true, cell: (t) => errorText(t.error) }], { open: (t) => ['measurement', t.run_id] })) : hide(body)),
+      }),
+      tableBlock({
+        kicker: 'With each candidate, against its base', queries: () => [Q.queryPairs(id), Q.names], hideEmpty: true, open: { entity: 'candidate', key: 'candidate_id' },
+        what: 'Each latency candidate’s confirm replay of this query against the base replayed beside it. A change whose two noise bands overlap is within the noise.',
+        rows: ([rows]) => rows.map((p) => ({ ...p, cand: candidateName(p.candidate_id), replay: measurementName(p.candidate_run_id), moved: pairWords(p) ?? errorText(p.candidate_error || p.base_error) ?? '',
+          rowsSame: p.base_ms == null || p.candidate_ms == null ? '' : isTrue(p.same_rows) ? 'Same' : 'Changed', answered: p.candidate_tier || 'Warehouse (live)', passedOver: passedOver(p.candidate_skipped) })),
+        columns: [{ key: 'cand', label: 'Candidate' }, { key: 'replay', label: 'Confirm replay' }, { key: 'moved', label: 'Before → with it' }, { key: 'rowsSame', label: 'Rows' }, { key: 'answered', label: 'What answered it' }, { key: 'passedOver', label: 'Tables passed over, and why' }],
+      }),
+      tableBlock({
+        kicker: 'Each call a replay sent', queries: () => [Q.calls(id), Q.names], hideEmpty: true, open: { entity: 'measurement', key: 'run_id' },
+        what: 'Every call each replay sent for this query, in order: a warm-up that is not timed, then the timed repeats, and any call sent again. Server time is what the server reports it took; a replay from before it was kept per call leaves it empty. Round trip is the whole call, network included. The id is the one the warehouse job carries, to find it in the warehouse’s own history.',
+        rows: ([rows]) => rows.map((c) => ({ ...c, replay: measurementName(c.run_id), what: CALL_ROLE[c.role] || c.role, server: secs(c.ms) ?? '', trip: secs(c.round_trip_ms) ?? '', failed: errorText(c.error) ?? '' })),
+        columns: [{ key: 'replay', label: 'Replay' }, { key: 'seq', label: 'Call', align: 'right' }, { key: 'what', label: 'What it was' }, { key: 'server', label: 'Server time' }, { key: 'trip', label: 'Round trip' }, { key: 'tier', label: 'Answered by' }, { key: 'failed', label: 'Error' }, { key: 'correlation_id', label: 'Id' }],
       }),
     ),
   ]

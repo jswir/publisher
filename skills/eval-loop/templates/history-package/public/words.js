@@ -92,6 +92,18 @@ export function secsRange(lowMs, highMs) {
 }
 /** "0.93 s → 0.61 s"; null when either end is missing. */
 export const secsChange = (beforeMs, afterMs) => (secs(beforeMs) === null || secs(afterMs) === null ? null : `${secs(beforeMs)} → ${secs(afterMs)}`)
+/**
+ * One query, before and with a candidate (history.malloy's query_pairs): "Slower, outside the noise: 0.68 s → 2.41 s".
+ * Within the noise when the two bands (min to max over the repeats) overlap. Null when either side has no time.
+ */
+export function pairWords(p) {
+  const change = secsChange(p.base_ms, p.candidate_ms)
+  if (change === null) return null
+  if (p.bands_overlap === true || p.bands_overlap === 'true') return `Within the noise: ${change}`
+  return `${Number(p.saved_ms) > 0 ? 'Faster' : Number(p.saved_ms) < 0 ? 'Slower' : 'The same'}, outside the noise: ${change}`
+}
+/** What one call of a replay was for (history.malloy's timing_calls `role`). */
+export const CALL_ROLE = { warmup: 'Warm-up, not timed', timed: 'Timed', other: 'Sent again: a cache-buster, or an --as-of form that did not run' }
 /** A count of tokens as "950", "45k" or "1.2M"; null for none. */
 export function count(n) {
   if (n === null || n === undefined || !Number.isFinite(Number(n))) return null

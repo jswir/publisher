@@ -455,7 +455,14 @@ def time_one(q: dict[str, Any], a: argparse.Namespace, version: str | None) -> d
         start = utc_now()
         got = dict(timed_query(a.publisher, a.environment, a.package, q["modelPath"], text,
                                timeout=a.timeout, givens=q.get("givens"), version=version))
-        made.append({"start": start, "end": utc_now(), "role": "other", "error": bool(got.get("error"))})
+        sb = served_by(got.get("path"))
+        # Each call's own numbers, so a call can be read alone: the server's
+        # time and the round trip, its id, the bytes it read, what answered it.
+        made.append({"start": start, "end": utc_now(), "role": "other", "error": bool(got.get("error")),
+                     "ms": got.get("executionTimeMs"), "round_trip_ms": got.get("roundTripMs"),
+                     "correlation_id": got.get("queryCorrelationId"), "bytes": got.get("queryCostBytes"),
+                     "table_id": sb.get("tableId"), "tier": sb.get("tier"),
+                     **({"error_text": str(got["error"])[:4096]} if got.get("error") else {})})
         got["_call"] = len(made) - 1
         if str(got.get("error") or "").startswith("HTTP 401"):
             # Every other call would answer 401 too: stop at the first.

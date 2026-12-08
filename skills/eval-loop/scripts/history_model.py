@@ -71,6 +71,10 @@ views and lays out what they return:
   recently_asked -> by_check        each check on the questions people asked in the week before it
   log_samples -> by_window          each read of the logs, and the asks of stored questions in it
   timings -> by_query, latest_replay, query_history, traffic_by_source, traffic_by_query;
+  timing_calls -> of_query          every call a replay sent for one query
+  query_pairs -> totals, by_query   a latency candidate against its base, per query
+  forecast_measured -> totals, by_query
+                                    the simulator's forecast per query beside what was measured
   needs -> totals, by_source, by_entity    what the set's questions need from the model;
   questions -> most_asked                 what people ask; options -> by_option;
   option_rows -> for_row, for_option
@@ -1148,6 +1152,64 @@ TIMING_DETAIL = """select t.*, t.median_ms * coalesce(t.times_run, 1) as weighte
     from ({timing}) t
     left join ({measurement_labelled}) m on m.run_id = t.run_id"""
 
+# A latency candidate's effect per query: each confirm replay against the
+# base replayed beside it (record.py names it after the confirm, with `b`),
+# else the candidate's own baseline (`base_kind` says which). One row per
+# query either side ran. `saved_ms` is the base's typical time less the
+# candidate's (negative: slower). `bands_overlap`: the two noise bands (min
+# to max over the repeats) overlap, so the change is within the noise.
+# `same_rows`: both sides returned the same rows.
+QUERY_PAIRS = """with bl as (select candidate_id, max(run_id) as run_id from ({candidate_run})
+          where role = 'baseline' group by candidate_id),
+    p as (select c.candidate_id, c.target, c.run_id as candidate_run_id,
+            coalesce(b.run_id, bl.run_id) as base_run_id,
+            case when b.run_id is not null then 'beside' when bl.run_id is not null then 'baseline' end as base_kind
+          from ({candidate_run}) c
+          left join ({candidate_run}) b on b.candidate_id = c.candidate_id and b.role = 'beside_confirm'
+            and b.paired_with = c.run_id
+          left join bl on bl.candidate_id = c.candidate_id
+          where c.role = 'confirm'),
+    q as (select distinct p.*, t.query_id from p
+          join ({timing}) t on t.run_id = p.candidate_run_id or t.run_id = p.base_run_id)
+    select q.*, q.candidate_run_id || '|' || q.query_id as pair_key,
+      coalesce(ct.source_name, bt.source_name) as source_name,
+      coalesce(ct.query_text, bt.query_text) as query_text,
+      coalesce(ct.times_run, bt.times_run) as times_run,
+      bt.median_ms as base_ms, bt.min_ms as base_min_ms, bt.max_ms as base_max_ms,
+      bt.served_from as base_served_from, bt.table_id as base_table_id, bt.error as base_error,
+      ct.median_ms as candidate_ms, ct.min_ms as candidate_min_ms, ct.max_ms as candidate_max_ms,
+      ct.served_from as candidate_served_from, ct.table_id as candidate_table_id,
+      ct.served_tier as candidate_tier, ct.measured_on as candidate_measured_on,
+      ct.served_by_stable as candidate_served_by_stable, ct.skipped as candidate_skipped,
+      ct.error as candidate_error,
+      bt.median_ms - ct.median_ms as saved_ms,
+      (bt.median_ms - ct.median_ms) * coalesce(ct.times_run, bt.times_run, 1) as weighted_saved_ms,
+      not (ct.max_ms < bt.min_ms or ct.min_ms > bt.max_ms) as bands_overlap,
+      bt.rows_sha is not distinct from ct.rows_sha as same_rows
+    from q
+    left join ({timing}) ct on ct.run_id = q.candidate_run_id and ct.query_id = q.query_id
+    left join ({timing}) bt on bt.run_id = q.base_run_id and bt.query_id = q.query_id"""
+
+# The simulator's forecast for a candidate's option, per query, beside what
+# its confirm replay measured (QUERY_PAIRS). `forecast_saves_ms` is what the
+# forecast said the option takes off one run; `measured_saves_ms` what the
+# replays measured; `miss_ms` the candidate's measured time less its
+# forecast (positive: slower than forecast). `forecast_covered`: the
+# forecast said a stored table answers it; `answered_by_table`: one did.
+FORECAST_MEASURED = """select o.candidate_id, o.simulation_id, o."option", o.query_id, o.source_name,
+      o.before_ms as forecast_before_ms, o.predicted_ms as forecast_ms,
+      o.before_ms - o.predicted_ms as forecast_saves_ms, o.covered as forecast_covered,
+      o.stored_table as forecast_table, o.why_not as forecast_why_not,
+      p.candidate_run_id, p.base_run_id, p.base_kind, p.base_ms, p.candidate_ms, p.saved_ms as measured_saves_ms,
+      p.candidate_ms - o.predicted_ms as miss_ms, p.candidate_table_id is not null as answered_by_table,
+      p.candidate_tier, p.candidate_skipped, p.same_rows, p.bands_overlap,
+      coalesce(p.times_run, o.times_run) as times_run, p.query_text,
+      o.candidate_id || '|' || o.simulation_id || '|' || o."option" || '|' || o.query_id
+        || '|' || coalesce(p.candidate_run_id, '') as forecast_key
+    from ({option_rows}) o
+    join ({query_pairs}) p on p.candidate_id = o.candidate_id and p.query_id = o.query_id
+    where o.candidate_id is not null"""
+
 # What the set's questions need from the model: one row per question and entity
 # its key requires (`answer.entities_required`, `kind:source:field`), with how
 # often retrieval delivered it to the answerer. Only questions still measured.
@@ -1608,6 +1670,80 @@ source: timings is {db}.sql(\"\"\"{timing_detail}\"\"\") extend {{
       measured_host, measured_environment
     order_by: measured_at, run_id
     limit: 2000
+  }}
+}}
+
+// Every call each replay sent for one query, in order, filtered by
+// query_id (and run_id for one replay): the warm-up, each timed call, and any sent again. `ms` is the
+// server's time (null: a replay that did not keep it); `round_trip_ms` the
+// whole call.
+source: timing_calls is {db}.sql(\"\"\"{timing_call}\"\"\") extend {{
+  primary_key: `key`
+  view: of_query is {{
+    select: seq, role, started_at, ended_at, ms, round_trip_ms, correlation_id, `bytes`, error, table_id, tier,
+      run_id, query_id
+    order_by: started_at, seq
+    limit: 500
+  }}
+}}
+
+// A latency candidate's effect per query: each confirm replay against the
+// base replayed beside it, else the candidate's own baseline. Filter by
+// candidate_id (and candidate_run_id for one confirm).
+source: query_pairs is {db}.sql(\"\"\"{query_pairs}\"\"\") extend {{
+  primary_key: pair_key
+  measure:
+    query_count is count()
+    faster_count is count() {{ where: saved_ms > 0 and not bands_overlap }}
+    slower_count is count() {{ where: saved_ms < 0 and not bands_overlap }}
+    rows_changed_count is count() {{ where: not same_rows }}
+  view: totals is {{
+    group_by: candidate_id, candidate_run_id, base_run_id, base_kind
+    aggregate:
+      queries is query_count
+      faster is faster_count
+      slower is slower_count
+      within_noise is count() {{ where: bands_overlap }}
+      rows_changed is rows_changed_count
+      base_total_ms is base_ms.sum()
+      candidate_total_ms is candidate_ms.sum()
+      weighted_saved_total_ms is weighted_saved_ms.sum()
+    order_by: candidate_run_id desc
+  }}
+  // One row per query, the one that lost the most time first.
+  view: by_query is {{
+    select: candidate_id, candidate_run_id, base_run_id, base_kind, query_id, source_name, times_run,
+      base_ms, base_min_ms, base_max_ms, candidate_ms, candidate_min_ms, candidate_max_ms, saved_ms,
+      weighted_saved_ms, bands_overlap, same_rows, base_served_from, candidate_served_from, candidate_tier,
+      candidate_measured_on, candidate_served_by_stable, candidate_table_id, base_table_id, candidate_skipped,
+      base_error, candidate_error, query_text
+    order_by: weighted_saved_ms asc
+    limit: 5000
+  }}
+}}
+
+// The simulator's forecast for a candidate's option, per query, beside what
+// its confirm replay measured. Filter by candidate_id.
+source: forecast_measured is {db}.sql(\"\"\"{forecast_measured}\"\"\") extend {{
+  primary_key: forecast_key
+  view: by_query is {{
+    select: candidate_id, simulation_id, `option`, candidate_run_id, query_id, source_name, times_run,
+      forecast_before_ms, forecast_ms, forecast_saves_ms, base_ms, candidate_ms, measured_saves_ms, miss_ms,
+      forecast_covered, answered_by_table, forecast_table, forecast_why_not, candidate_tier, candidate_skipped,
+      same_rows, bands_overlap, query_text
+    order_by: miss_ms desc
+    limit: 5000
+  }}
+  view: totals is {{
+    group_by: candidate_id, simulation_id, `option`, candidate_run_id
+    aggregate:
+      queries is count()
+      forecast_total_ms is forecast_ms.sum()
+      candidate_total_ms is candidate_ms.sum()
+      forecast_saves_total_ms is forecast_saves_ms.sum()
+      measured_saves_total_ms is measured_saves_ms.sum()
+      covered_not_answered is count() {{ where: forecast_covered and not answered_by_table }}
+    order_by: candidate_run_id desc
   }}
 }}
 
@@ -2447,6 +2583,8 @@ def sources(batches: dict[str, list[str]], target: str | None = None) -> dict[st
     part("attention", ATTENTION, "workflow case question_status check kind_status candidate_status")
     part("option_chosen", OPTION_CHOSEN, "option candidate candidate_status workflow")
     part("option_rows", OPTION_ROWS, "option_query option_chosen")
+    part("query_pairs", QUERY_PAIRS, "candidate_run timing")
+    part("forecast_measured", FORECAST_MEASURED, "option_rows query_pairs")
     part("domain_results", DOMAIN_RESULTS, "domain_result workflow option")
     part("prices", PRICES, "price_card workflow timing option", list_prices=", ".join(
         (f"'{v}'" if isinstance(v, str) else f"{v!r}::double") + f' as "{k}"'

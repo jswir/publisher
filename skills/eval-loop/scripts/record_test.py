@@ -1418,6 +1418,63 @@ class LatencyTest(Base):
         self.assertEqual({k: rows["w1"][k] for k in ("served_from", "table_id", "engine", "tags")},
                          {"served_from": "none", "table_id": "", "engine": "warehouse", "tags": ""})
 
+    def test_each_call_a_replay_sent_is_a_row_and_an_older_replay_is_backfilled(self):
+        t0, t1, t2 = "2026-12-08T03:57:51.500Z", "2026-12-08T03:57:52.000Z", "2026-12-08T03:57:52.250Z"
+        self.fake.replay_extra = {
+            # A replay that kept each call's own numbers.
+            0: {"call_log": [{"start": t0, "end": t1, "role": "warmup", "error": False, "ms": 400,
+                              "round_trip_ms": 480, "correlation_id": "c-w", "bytes": 10, "tier": "storage",
+                              "table_id": "t-1"},
+                             {"start": t1, "end": t2, "role": "timed", "error": True, "ms": None,
+                              "round_trip_ms": 250, "correlation_id": "c-1", "error_text": "HTTP 500: boom"}],
+                "served_by": {"kind": "materialized", "tableId": "t-1", "tier": "storage", "mode": "published",
+                              "measuredOn": "table"},
+                "served_by_stable": True, "as_of_form": "refine",
+                "skipped": [{"kind": "rollup", "tableId": "t-2", "reason": "GRAIN_TOO_COARSE"}]},
+            # An older one: start and end only, and the ids on the row.
+            1: {"call_log": [{"start": t0, "end": t1, "role": "warmup", "error": False},
+                             {"start": t1, "end": t2, "role": "timed", "error": False}],
+                "correlation_ids": ["c-old-1"], "warmup_correlation_id": "c-old-w"}}
+        self.R("begin", "--task", "measure-latency", "--target", TARGET)
+        self.assertEqual(self.R("measure")[0], 0)
+        timing = {r["query_id"]: r for r in self.rows("opt_timing__")}
+        self.assertEqual({k: timing["w0"][k] for k in ("served_tier", "served_mode", "measured_on",
+                                                       "served_by_stable", "as_of_form")},
+                         {"served_tier": "storage", "served_mode": "published", "measured_on": "table",
+                          "served_by_stable": "true", "as_of_form": "refine"})
+        self.assertEqual(json.loads(timing["w0"]["skipped"])[0]["reason"], "GRAIN_TOO_COARSE")
+        self.assertEqual(timing["w2"]["skipped"], "")
+
+        def calls():
+            return {(r["query_id"], r["seq"]): r for r in record.read_rows(self.out, "timing_call")}
+        got = calls()
+        self.assertEqual(len(got), 4)
+        w, e = got[("w0", "0")], got[("w0", "1")]
+        self.assertEqual((w["role"], w["ms"], w["round_trip_ms"], w["correlation_id"], w["tier"], w["error"]),
+                         ("warmup", "400", "480", "c-w", "storage", ""))
+        self.assertEqual((e["role"], e["error"], e["ms"]), ("timed", "HTTP 500: boom", ""))
+        # Older: no server time, the round trip from start and end, the ids in call order.
+        ow, ot = got[("w1", "0")], got[("w1", "1")]
+        self.assertEqual((ow["ms"], ow["round_trip_ms"], ow["correlation_id"]), ("", "500.0", "c-old-w"))
+        self.assertEqual((ot["round_trip_ms"], ot["correlation_id"]), ("250.0", "c-old-1"))
+
+        # Backfill: a replay stored before these columns is stored again from its folder, in its own
+        # workflow run; one whose folder is gone is named and left alone.
+        rid = timing["w0"]["run_id"]
+        for f in self.out.glob("opt_timing*"):
+            f.unlink()
+        record.write(self.out, "timing", rid, [{"workflow_run_id": "w-old", "target": TARGET, "run_id": rid,
+                                                "query_id": "w0", "median_ms": 1}])
+        record.write(self.out, "timing", "l-gone", [{"workflow_run_id": "w-old", "target": TARGET,
+                                                     "run_id": "l-gone", "query_id": "w0"}])
+        self.assertEqual(self.R("backfill", "--target", TARGET, "--rows", str(self.out),
+                                "--runs", str(self.work / "runs"))[0], 0)
+        self.assertIn("not here, left as they were: l-gone", self.err)
+        again = {r["query_id"]: r for r in record.read_rows(self.out, "timing", run_id=rid)}
+        self.assertEqual((again["w0"]["workflow_run_id"], again["w0"]["served_tier"], again["w0"]["median_ms"]),
+                         ("w-old", "storage", "100.0"))
+        self.assertEqual(len(calls()), 4)
+
     def test_a_replay_writes_one_build_row_per_table_and_an_unknown_time_stays_null(self):
         self.fake.replay_meta = {"materialization": {
             "builds": [{"source": "orders", "origin": "rollup", "table": "s.orders_by_day", "tableId": "t1",
@@ -2780,8 +2837,9 @@ class NamesTest(unittest.TestCase):
                       for t in record.TASK_KIND for c in (True, False)]
             names.append(record.table_name("step", record.step_batch(wf, seq, "ended")))
         for lab in labels:
-            for t in ("answer", "timing", "issue", "build", "source_size"):
+            for t in ("answer", "timing", "timing_call", "issue", "build", "source_size"):
                 names.append(record.table_name(t, lab))
+            names += [record.table_name(t, f"{lab}_bf99") for t in ("timing", "timing_call")]
             names.append(record.table_name("issue", f"{lab}_d"))
             for role, k in (("baseline", None), ("candidate", 3), ("confirm", 3), ("", None)):
                 names.append(record.table_name("measurement", record.measurement_batch(lab, role, k)))
@@ -3907,7 +3965,8 @@ class SchemaTest(unittest.TestCase):
         have = {(t, c) for t, (_, cols) in record.SCHEMA.items() if t not in record.SET_TABLES
                 for c, _, _ in cols if c in text and (t, c) != ("log_sample", "label")}
         # A person's reason for an override is free text too (its name is a code elsewhere).
-        self.assertEqual(have | {("answer_override", "reason"), ("timing", "error"), ("build", "error")},
+        self.assertEqual(have | {("answer_override", "reason"), ("timing", "error"), ("build", "error"),
+                                ("timing", "skipped"), ("timing_call", "error")},
                          set(record.STORED_TEXT))
         # A judge's reason is stored whole: a long one is not cut at a few lines.
         self.assertEqual(record.clip("answer", "judge_reason", "x" * 999), "x" * 999)

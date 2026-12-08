@@ -1,7 +1,7 @@
 // node --test words.test.mjs : the app's number formats and words. Not copied into a package.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS } from './words.js'
+import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE } from './words.js'
 
 test('times are UTC and never a raw timestamp', () => {
   assert.equal(when('2026-12-02T19:08:58.000Z'), 'Dec 2, 19:08')
@@ -257,4 +257,12 @@ test('every group of the split has words, and the four are score_retrieval.SPLIT
   assert.deepEqual(SEARCH_GROUPS.map((g) => g.key), ['found_right', 'found_wrong', 'missed_right', 'missed_wrong'])
   for (const g of SEARCH_GROUPS) assert.match(g.who, /\.$/, g.key)
   for (const k of ['not_checkable', 'not_scored']) assert.ok(SEARCH_WORDS[k], k)
+})
+
+test('a query before and with a candidate says which way it moved, and when that is noise', () => {
+  assert.equal(pairWords({ base_ms: 680, candidate_ms: 2407, saved_ms: -1727, bands_overlap: false }), 'Slower, outside the noise: 0.68 s → 2.41 s')
+  assert.equal(pairWords({ base_ms: 340, candidate_ms: 67, saved_ms: 273, bands_overlap: 'false' }), 'Faster, outside the noise: 0.34 s → 0.07 s')
+  assert.equal(pairWords({ base_ms: 1708, candidate_ms: 3518, saved_ms: -1810, bands_overlap: true }), 'Within the noise: 1.71 s → 3.52 s')
+  assert.equal(pairWords({ base_ms: null, candidate_ms: 3518 }), null)
+  assert.deepEqual(Object.keys(CALL_ROLE), ['warmup', 'timed', 'other'])
 })
