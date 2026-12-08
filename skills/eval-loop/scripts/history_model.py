@@ -1161,7 +1161,9 @@ TIMING_DETAIL = """select t.*, t.median_ms * coalesce(t.times_run, 1) as weighte
 # query either side ran. `saved_ms` is the base's typical time less the
 # candidate's (negative: slower). `bands_overlap`: the two noise bands (min
 # to max over the repeats) overlap, so the change is within the noise.
-# `same_rows`: both sides returned the same rows.
+# `compared`: both sides timed the query; a query that failed on either side
+# (no time, no rows) is not compared, and every total reads compared pairs
+# only. `same_rows`: both sides returned the same rows; null when not compared.
 QUERY_PAIRS = """with bl as (select candidate_id, max(run_id) as run_id from ({candidate_run})
           where role = 'baseline' group by candidate_id),
     p as (select c.candidate_id, c.target, c.run_id as candidate_run_id,
@@ -1188,7 +1190,9 @@ QUERY_PAIRS = """with bl as (select candidate_id, max(run_id) as run_id from ({c
       bt.median_ms - ct.median_ms as saved_ms,
       (bt.median_ms - ct.median_ms) * coalesce(ct.times_run, bt.times_run, 1) as weighted_saved_ms,
       not (ct.max_ms < bt.min_ms or ct.min_ms > bt.max_ms) as bands_overlap,
-      bt.rows_sha is not distinct from ct.rows_sha as same_rows
+      bt.median_ms is not null and ct.median_ms is not null as compared,
+      case when bt.rows_sha is null or ct.rows_sha is null then null
+        else bt.rows_sha = ct.rows_sha end as same_rows
     from q
     left join ({timing}) ct on ct.run_id = q.candidate_run_id and ct.query_id = q.query_id
     left join ({timing}) bt on bt.run_id = q.base_run_id and bt.query_id = q.query_id"""
@@ -1769,27 +1773,33 @@ source: query_pairs is {db}.sql(\"\"\"{query_pairs}\"\"\") extend {{
   primary_key: pair_key
   measure:
     query_count is count()
-    faster_count is count() {{ where: saved_ms > 0 and not bands_overlap }}
-    slower_count is count() {{ where: saved_ms < 0 and not bands_overlap }}
-    rows_changed_count is count() {{ where: not same_rows }}
+    compared_count is count() {{ where: compared }}
+    // Failed on either side: no time and no rows to compare.
+    failed_count is count() {{ where: not compared }}
+    faster_count is count() {{ where: compared and saved_ms > 0 and not bands_overlap }}
+    slower_count is count() {{ where: compared and saved_ms < 0 and not bands_overlap }}
+    rows_changed_count is count() {{ where: same_rows = false }}
+  // The totals read the compared pairs only, so both sides sum the same queries.
   view: totals is {{
     group_by: candidate_id, candidate_run_id, base_run_id, base_kind
     aggregate:
       queries is query_count
+      queries_compared is compared_count
+      queries_failed is failed_count
       faster is faster_count
       slower is slower_count
-      within_noise is count() {{ where: bands_overlap }}
+      within_noise is count() {{ where: compared and bands_overlap }}
       rows_changed is rows_changed_count
-      base_total_ms is base_ms.sum()
-      candidate_total_ms is candidate_ms.sum()
-      weighted_saved_total_ms is weighted_saved_ms.sum()
+      base_total_ms is base_ms.sum() {{ where: compared }}
+      candidate_total_ms is candidate_ms.sum() {{ where: compared }}
+      weighted_saved_total_ms is weighted_saved_ms.sum() {{ where: compared }}
     order_by: candidate_run_id desc
   }}
   // One row per query, the one that lost the most time first.
   view: by_query is {{
     select: candidate_id, candidate_run_id, base_run_id, base_kind, query_id, source_name, times_run,
       base_ms, base_min_ms, base_max_ms, candidate_ms, candidate_min_ms, candidate_max_ms, saved_ms,
-      weighted_saved_ms, bands_overlap, same_rows, base_served_from, candidate_served_from, candidate_tier,
+      weighted_saved_ms, compared, bands_overlap, same_rows, base_served_from, candidate_served_from, candidate_tier,
       candidate_measured_on, candidate_served_by_stable, candidate_table_id, base_table_id, candidate_skipped,
       base_error, candidate_error, query_text
     order_by: weighted_saved_ms asc

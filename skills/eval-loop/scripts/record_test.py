@@ -1106,6 +1106,38 @@ class SelectionTest(SelectionBase):
         self.assertEqual(self.runs()[-1][self.runs()[-1].index("--label") + 1], f"q-{wf}-3a-k")
 
 
+class QueryPairsTest(unittest.TestCase):
+    """A latency candidate against its base, per query, run in DuckDB."""
+
+    def test_a_query_that_failed_on_either_side_is_not_compared(self):
+        if not shutil.which("duckdb"):
+            self.skipTest("no DuckDB CLI")
+        out = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out, True)
+        t = {"target": TARGET, "workflow_run_id": "w1"}
+        timed = lambda run, q, ms, sha: {**t, "run_id": run, "query_id": q, "median_ms": ms, "min_ms": ms,  # noqa: E731
+                                          "max_ms": ms, "rows_sha": sha}
+        with contextlib.redirect_stdout(io.StringIO()):
+            record.write(out, "candidate_run", "c1", [
+                {**t, "candidate_id": "c1", "run_id": "l-1-2", "role": "confirm"},
+                {**t, "candidate_id": "c1", "run_id": "l-1-2b", "role": "beside_confirm", "paired_with": "l-1-2"}])
+            record.write(out, "timing", "l-1-2b", [timed("l-1-2b", "q1", 900, "a"), timed("l-1-2b", "q2", 500, "b")])
+            record.write(out, "timing", "l-1-2", [
+                timed("l-1-2", "q1", 300, "a2"),
+                # The package was not loaded: no time, no rows.
+                {**t, "run_id": "l-1-2", "query_id": "q2", "error": "HTTP 500: Package is not loaded on any workers"}])
+        parts = {tb: [f"read_csv('{f}', all_varchar = true)" for f in sorted(out.glob(f"{record.PREFIX}{tb}__*.csv"))]
+                 for tb in record.SCHEMA}
+        body = history_model.sources(parts, TARGET)["query_pairs"]
+        r = subprocess.run(["duckdb", "-json", "-c", f"select query_id, compared, same_rows from ({body}) x order by 1"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = [(x["query_id"], str(x["compared"]).lower(), None if x["same_rows"] is None else str(x["same_rows"]).lower())
+               for x in json.loads(r.stdout)]
+        # q1 was timed on both sides and returned other rows; q2 failed, so neither.
+        self.assertEqual(got, [("q1", "true", "false"), ("q2", "false", None)])
+
+
 class SelectionHistoryTest(SelectionBase):
     """The history model's selection numbers, run in DuckDB on the rows R wrote."""
 
