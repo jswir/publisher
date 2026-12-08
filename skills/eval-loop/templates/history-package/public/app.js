@@ -42,7 +42,7 @@
 // sentences from them. It shows answer keys: the app is for the people optimizing, and only modelers can open the
 // package. (The scripts an agent runs never print one.) DOM calls only: no model value passes through innerHTML.
 import { dataApp, block as kitBlock, dataTable, pageHead, blocks, h as kitH, query as kitQuery, S, C, store } from './kit/kit.js'
-import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords, CALL_ROLE, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, changeLine, stabilityLine, errorText, sourceWords,
+import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords, CALL_ROLE, passedOver, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, changeLine, stabilityLine, errorText, sourceWords,
   queryLine, histogram, parse, notScored, delta, isTrue, selectionText, recentLine, rangesOverlap, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy,
   groupTries, tryWords, wasCut, withoutMoney, searchHead, searchRest, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS } from './words.js'
 
@@ -1244,8 +1244,6 @@ function questionPage(s) {
 }
 
 // ---- Latency ----
-// The tables the router passed over for a query, and why (timing.skipped, JSON): "materialized: STALE".
-const passedOver = (v) => { try { return (JSON.parse(v || '[]') || []).map((x) => `${x.kind || 'table'}: ${x.reason || x.outcome || ''}`).join('; ') } catch { return '' } }
 const answeredBy = (t) => (t.error ? '' : t.stored_table ? `Stored table ${t.stored_table}` : 'Warehouse (live)')
 // A bar from `from` to `to` on a track that ends at `max`: a share of time, or a noise band.
 const bar = (from, to, max, cls = '') => h('span', { class: `bar ${cls}`, 'aria-hidden': 'true' }, h('i', { style: { left: `${max ? (from / max) * 100 : 0}%`, width: `${max && to > from ? Math.max(1.5, ((to - from) / max) * 100) : 0}%` } }))

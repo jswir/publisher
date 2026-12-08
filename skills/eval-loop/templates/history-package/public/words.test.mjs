@@ -1,7 +1,7 @@
 // node --test words.test.mjs : the app's number formats and words. Not copied into a package.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE } from './words.js'
+import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS, pairWords, CALL_ROLE, passedOver } from './words.js'
 
 test('times are UTC and never a raw timestamp', () => {
   assert.equal(when('2026-12-02T19:08:58.000Z'), 'Dec 2, 19:08')
@@ -265,4 +265,13 @@ test('a query before and with a candidate says which way it moved, and when that
   assert.equal(pairWords({ base_ms: 1708, candidate_ms: 3518, saved_ms: -1810, bands_overlap: true }), 'Within the noise: 1.71 s → 3.52 s')
   assert.equal(pairWords({ base_ms: null, candidate_ms: 3518 }), null)
   assert.deepEqual(Object.keys(CALL_ROLE), ['warmup', 'timed', 'other'])
+})
+
+test('a table the router passed over says its kind, its codes and the server’s sentence', () => {
+  assert.equal(passedOver(JSON.stringify([{ kind: 'materialized', tableId: 't', outcome: 'skipped', reason: 'STALE' }])), 'materialized, STALE.')
+  assert.equal(passedOver(JSON.stringify([{ kind: 'extract', reason: 'NOT_SERVED', code: 'served_copy', declineCode: 'served_copy_filter_comparison', detail: 'A string comparison it cannot answer.' },
+    { kind: 'rollup', reason: 'MISSING_FIELD' }])), 'extract, NOT_SERVED, served_copy, served_copy_filter_comparison: A string comparison it cannot answer. rollup, MISSING_FIELD.')
+  assert.equal(passedOver(''), '')
+  assert.equal(passedOver('not json'), '')
+  assert.equal(passedOver('{"a":1}'), '')
 })

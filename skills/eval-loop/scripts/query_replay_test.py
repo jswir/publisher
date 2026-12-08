@@ -187,6 +187,23 @@ class Timing(unittest.TestCase):
         self.assertEqual(row["cost_bytes_calls"], [1000] * 3)
         self.assertEqual(row["warmup_correlation_id"], "w")
 
+    def test_each_call_keeps_its_own_server_time_and_what_answered_it(self):
+        # A cold first call answered live, then warm calls from a stored table:
+        # per call, so the switch shows, and the server time apart from the round trip.
+        answers = iter([(900, "w", None), (60, "c1", "t-1"), (40, "c2", "t-1"), (45, "c3", "t-1")])
+        def one(*_a, **_k):
+            ms, cid, table = next(answers)
+            sb = {"kind": "materialized", "tableId": table, "tier": "storage"} if table else {"kind": "live"}
+            return {"rows": [{"n": 1}], "error": None, "executionTimeMs": ms, "servedFrom": None,
+                    "queryCostBytes": 7, "roundTripMs": ms + 100, "queryCorrelationId": cid,
+                    "path": {"servedBy": sb}}
+        with unittest.mock.patch.object(qr, "timed_query", side_effect=one):
+            row = qr.time_one({"qid": "q", "query": "run: a -> b", "modelPath": "m"}, self.a(), None)
+        self.assertEqual([(c["ms"], c["round_trip_ms"], c["correlation_id"], c["table_id"], c["tier"])
+                          for c in row["call_log"]],
+                         [(900, 1000, "w", None, None), (60, 160, "c1", "t-1", "storage"),
+                          (40, 140, "c2", "t-1", "storage"), (45, 145, "c3", "t-1", "storage")])
+
     def test_every_call_sent_is_logged_in_order_with_its_role_and_times(self):
         # A cold replay whose first cache-buster fails ("is private") and
         # whose second runs: five calls sent, one warm-up, three timed, and

@@ -102,6 +102,21 @@ export function pairWords(p) {
   if (p.bands_overlap === true || p.bands_overlap === 'true') return `Within the noise: ${change}`
   return `${Number(p.saved_ms) > 0 ? 'Faster' : Number(p.saved_ms) < 0 ? 'Slower' : 'The same'}, outside the noise: ${change}`
 }
+/**
+ * The tables the router passed over for a query, and why (history.malloy's timing.skipped, a JSON list of the path
+ * report's considered[]): "materialized, STALE." with its codes and the server's sentence when it sent them, one
+ * sentence a table. Empty for none, and for text that is not that list.
+ */
+export function passedOver(v) {
+  let list
+  try { list = JSON.parse(v || '[]') } catch { return '' }
+  if (!Array.isArray(list)) return ''
+  return list.map((x) => {
+    const codes = [x.reason || x.outcome, x.code, x.declineCode].filter(Boolean).join(', ')
+    const said = x.detail ? `: ${String(x.detail).replace(/\.$/, '')}` : ''
+    return `${x.kind || 'A table'}${codes ? `, ${codes}` : ''}${said}.`
+  }).join(' ')
+}
 /** What one call of a replay was for (history.malloy's timing_calls `role`). */
 export const CALL_ROLE = { warmup: 'Warm-up, not timed', timed: 'Timed', other: 'Sent again: a cache-buster, or an --as-of form that did not run' }
 /** A count of tokens as "950", "45k" or "1.2M"; null for none. */
