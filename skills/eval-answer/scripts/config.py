@@ -68,7 +68,13 @@ SCHEMA: dict[str, dict[str, Any]] = {
               # PUBLISHER_PACKAGE_VERSIONING for the model server: true
               # publishes each edit as the version publisher.json names,
               # false installs it in place. Unset, the server's default (on).
-              "versioning": bool},
+              "versioning": bool,
+              # A JSON file of the model environment's `connections` and
+              # `storageDestinations`, which `eval.py serve model` writes into
+              # the server's config: a managed DuckLake connection and its
+              # destination, to dry-run or build an #(extract) locally. Kept
+              # out of this file because it holds credentials.
+              "environment_file": "path"},
     # `version`: the published version of the truth package to read (on a
     # published server, the history package). Unset, `latest`. Name it when the newest
     # version is not latest: a version whose search index failed to build is

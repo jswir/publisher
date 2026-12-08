@@ -338,6 +338,24 @@ class Roles(unittest.TestCase):
             {"name": "examples", "connections": [], "packages": [
                 {"name": "storefront", "location": str((d / "pkg").resolve())}]}]})
 
+    def test_the_model_role_takes_its_connections_and_destinations_from_the_environment_file(self):
+        env = {"connections": [{"name": "credible", "type": "ducklake", "managed": True}],
+               "storageDestinations": [{"name": "lake", "type": "ducklake"}]}
+        d = a_set(TOML.replace('mcp_port = 4040', 'mcp_port = 4040\nenvironment_file = "env.json"'))
+        (d / "env.json").write_text(json.dumps(env))
+        (e,) = serve.role_config(serve.config.load(d), "model")["environments"]
+        self.assertEqual((e["connections"], e["storageDestinations"]),
+                         (env["connections"], env["storageDestinations"]))
+        # Never the truth server's: it serves only the history package.
+        (t,) = serve.role_config(serve.config.load(d), "truth")["environments"]
+        self.assertEqual(t["connections"], [])
+        self.assertNotIn("storageDestinations", t)
+        # A key it does not know is refused, not dropped.
+        (d / "env.json").write_text(json.dumps({"storageDestination": []}))
+        with self.assertRaises(SystemExit) as e:
+            serve.role_config(serve.config.load(d), "model")
+        self.assertIn("got ['storageDestination']", str(e.exception))
+
     def test_the_truth_role_serves_only_the_truth_package(self):
         # This is the heredoc the tour README used to have people paste.
         d = a_set(TOML)

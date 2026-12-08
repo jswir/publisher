@@ -425,9 +425,39 @@ def role_config(cfg: config.Config, role: str) -> dict:
         if not location.is_dir():
             raise SystemExit(f"no truth package at {location}. Fix: set "
                              f"[truth] package_dir in {cfg.file_hint}")
+    extra = environment_file(cfg) if role == "model" else {}
     return {"frozenConfig": False, "environments": [
-        {"name": env, "connections": [],
+        {"name": env, "connections": extra.get("connections", []),
+         **({"storageDestinations": extra["storageDestinations"]} if "storageDestinations" in extra else {}),
          "packages": [{"name": name, "location": str(location)}]}]}
+
+
+ENVIRONMENT_KEYS = ("connections", "storageDestinations")
+
+
+def environment_file(cfg: config.Config) -> dict:
+    """The model environment's `connections` and `storageDestinations`, from
+    the JSON file `[model] environment_file` names, or {} when it names none.
+    A local #(extract) needs both: a managed DuckLake connection named as its
+    `into=`, and a destination over the same catalog
+    (reference/optimizing-locally.md). Any other key is refused, not dropped:
+    a misspelled key would otherwise start a server with no destination."""
+    path = cfg.get("model", "environment_file")
+    if not path:
+        return {}
+    try:
+        data = json.loads(pathlib.Path(path).read_text())
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"Invalid [model] environment_file in {cfg.file_hint}: cannot read "
+                         f"{path} as JSON ({exc}). Fix: a JSON object such as "
+                         f'{{"connections": [...], "storageDestinations": [...]}}')
+    if not isinstance(data, dict) or set(data) - set(ENVIRONMENT_KEYS) or not all(
+            isinstance(data[k], list) for k in data):
+        got = sorted(data) if isinstance(data, dict) else type(data).__name__
+        raise SystemExit(f"Invalid [model] environment_file {path}: expected an object whose keys "
+                         f"are among {', '.join(ENVIRONMENT_KEYS)}, each a list, got {got}. "
+                         f'Fix: {{"connections": [...], "storageDestinations": [...]}}')
+    return data
 
 
 def port_clash(cfg: config.Config, role: str, port: int, mcp_port: int) -> str | None:

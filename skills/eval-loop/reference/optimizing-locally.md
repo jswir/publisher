@@ -255,12 +255,25 @@ a destination to its connection by the catalog's host, port, database and
   `destinationSchema` that is not `main` and not one the connection reads.
   No build creates that schema: create it in the catalog first.
 
+Put both lists in a JSON file beside eval.toml, `{"connections": [...],
+"storageDestinations": [...]}`, and name it under `[model]` as
+`environment_file = "environment.json"`. `E serve model` writes them into
+the model server's environment. The file holds the catalog's password, so
+keep it out of eval.toml and out of git. Restart with `--reinit` after
+changing it.
+
 A dry run builds nothing. A real build needs a server started without
 `--materialize-simulate`, which refuses every build, and a person's yes:
 it runs the extract's query on the origin. Over a `publisher` proxy, a dry run asks the host to
 describe the extract's origin; when the host cannot, the extract is refused
 alone as `extract-origin-unreachable`, and simulate reports the dry run as
 not checkable here.
+
+A local build binds until the package next reloads. Publisher does not
+restore a watched package's tables from its own builds when the server was
+started with `--init`, which a fresh or `--reinit` start is. After any edit
+the extract is `awaiting_build` again, and its queries fail with
+`EXTRACT_AWAITING_BUILD`, until it is built again.
 
 ## What a local run cannot do
 
