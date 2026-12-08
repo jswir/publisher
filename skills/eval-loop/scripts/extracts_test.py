@@ -61,7 +61,7 @@ class Model(unittest.TestCase):
     def test_the_annotation_sets_the_window_and_never_freshness_max(self):
         t = {"source": "orders", "columns": ["amount", "status"]}
         got = extracts.annotation(t, 24.0)
-        self.assertIn('#(extract) into="<lake connection>.orders" freshness.window="24h"', got)
+        self.assertIn('#(extract) into="<managed connection>.orders" freshness.window="24h"', got)
         self.assertNotIn("freshness.max", got)
         self.assertIn("select: amount, status", got)
 
@@ -108,7 +108,8 @@ class InTheSimulation(Model):
         roll = {"kind": "rollup", "source": "orders", "grain": ["status"], "measures": ["revenue"], "rows": 5}
         opt, preds = sim.score(rows, [ex, roll], self.obj(), "x")
         self.assertEqual(preds[0]["table"], sim.table_name(ex))
-        self.assertIn("a rollup on orders is refused while orders is extracted", str(opt["why_not"]))
+        self.assertIn("a rollup on orders is refused while orders is extracted (extract_reader_stored)",
+                      str(opt["why_not"]))
 
     def test_the_scan_ratio_is_bytes_scanned_over_the_baseline(self):
         rows = [row("a", grouped=["status"], measures=["revenue"])]
@@ -118,18 +119,37 @@ class InTheSimulation(Model):
         # Today is measured against itself.
         self.assertEqual(sim.score(rows, [], self.obj(), "baseline")[0]["scan_ratio"], 1.0)
 
-    def test_extracts_are_proposed_only_when_asked(self):
+    def test_serving_decides_which_forms_are_proposed_and_storage_never_is(self):
         rows = [row("a", grouped=["status"], measures=["revenue"])]
-        self.assertNotIn("extract", {t["kind"] for t in sim.proposed_tables(rows, self.obj())})
-        got = [t for t in sim.proposed_tables(rows, {**self.obj(), "propose_extracts": True})
-               if t["kind"] == "extract"]
-        self.assertEqual([(t["source"], t["freshness_window_hours"]) for t in got], [("orders", 24.0)])
+
+        def kinds(mode):
+            got = sim.proposed_tables(rows, {**self.obj(), "table_storage": mode})
+            # No proposal ever puts a table in a storage destination by storage=.
+            self.assertFalse([t for t in got if "storage=" in str(t.get("annotation"))])
+            self.assertFalse([t for t in got if t["kind"] != "extract"
+                              and sim.table_location(t, {"table_storage": mode}) == sim.LAKE])
+            return {t["kind"] for t in got}, got
+        # credible: no table in the warehouse, so extracts only.
+        got, tables = kinds("credible")
+        self.assertEqual(got, {"extract"})
+        self.assertEqual([(t["source"], t["freshness_window_hours"]) for t in tables], [("orders", 24.0)])
+        self.assertIn('#(extract) into="<managed connection>.orders" freshness.window="24h"',
+                      tables[0]["annotation"])
+        # either: the warehouse forms and extracts.
+        self.assertEqual(kinds("either")[0], {"rollup", "materialized", "extract"})
+        # warehouse: never an extract, even with --extracts.
+        self.assertEqual(kinds("warehouse")[0], {"rollup", "materialized"})
+        self.assertNotIn("extract", {t["kind"] for t in sim.proposed_tables(
+            rows, {**self.obj(), "table_storage": "warehouse", "propose_extracts": True})})
+        # An extract the model already declares is not proposed again.
+        self.assertEqual(sim.proposed_tables(rows, {**self.obj(), "table_storage": "credible",
+                                                    "declared": {"extracts": ["orders"]}}), [])
 
     def test_each_query_or_source_left_out_says_why(self):
         live = row("a", grouped=["status"], measures=["revenue"])
         unknown = {**row("b", grouped=["status"], measures=["revenue"]), "served_by": {"kind": None}}
         served = {**row("c", grouped=["status"], measures=["revenue"]), "served_by": {"kind": "rollup"}}
-        obj = {**self.obj(), "propose_extracts": True}
+        obj = {**self.obj(), "table_storage": "credible"}
         sim.proposed_tables([unknown, served], obj)
         self.assertEqual(obj["extract_skips"], [
             "1 query left out (b): no path report says what answered it (a server too old to send "

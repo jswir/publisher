@@ -26,10 +26,12 @@ limit, not a cost weighed against the time saved: tables refresh every
 queries matter most; they never decide whether a table is worth building,
 because a demo's queries run once where a customer's run a thousand times.
 
-**Options from the replay** (no `--candidate`). For each source, it proposes a
-stored copy of the source (`#(materialize)`: the same source, read from
-storage) and `#(rollup)` grains: the grain of each query still answered live,
-and the union of them. A rollup at grain G holding measures M answers a query on the same
+**Options from the replay** (no `--candidate`), in the forms `[performance]
+serving` allows (`proposes`): in the warehouse, for each source, a stored copy
+of the source (`#(materialize)`: the same source, read from a table in its own
+warehouse) and `#(rollup)` grains: the grain of each query still answered
+live, and the union of them; in the lake, an `#(extract)` of each source a
+live query reads (extracts.py). `storage=` is never proposed. A rollup at grain G holding measures M answers a query on the same
 source when every field the query groups or filters by is in G and every
 measure it uses is in M. That is the router's rule, so which queries a table
 answers is close to exact; the router may still refuse a measure that cannot
@@ -411,10 +413,11 @@ def declared_tables(repo: pathlib.Path | None) -> dict[str, Any]:
     """The tables the model already declares, read from its tags:
     `materialized` (source -> its `storage=` destination, or "" for the
     source's own warehouse) for `#(materialize)` and `#@ persist`, and
-    `rollups`, each (source, sorted grain) of a `#(rollup)`. Locally nothing
-    is built, so a replay never shows these served; they are not proposed
-    again, and their effect is measured only on a host."""
-    out: dict[str, Any] = {"materialized": {}, "rollups": []}
+    `rollups`, each (source, sorted grain) of a `#(rollup)`, and `extracts`,
+    each source with an `#(extract)`. Locally nothing is built, so a replay
+    never shows these served; they are not proposed again, and their effect
+    is measured only on a host."""
+    out: dict[str, Any] = {"materialized": {}, "rollups": [], "extracts": []}
     if not repo or not repo.is_dir():
         return out
     for f in config.malloy_files(repo):
@@ -422,6 +425,8 @@ def declared_tables(repo: pathlib.Path | None) -> dict[str, Any]:
             if a["on"] == "source" and a["tag"] in ("#(materialize)", "#@ persist"):
                 st = re.search(r"""storage\s*=\s*["']?([\w.-]+)""", a["tags"])
                 out["materialized"][a["name"]] = st.group(1) if st else ""
+            if a["on"] == "source" and a["tag"] == "#(extract)" and a["name"] not in out["extracts"]:
+                out["extracts"].append(a["name"])
         text = re.sub(r"//[^\n]*", "", f.read_text())
         sources = [(m.start(), m.group(1)) for m in SOURCE_DEF.finditer(text)]
         for m in ROLLUP_TAG.finditer(text):
@@ -453,11 +458,12 @@ def predicted_refusals(tables: list[dict[str, Any]], obj: dict[str, Any]) -> Non
     """The refusals the model's text already shows, marked on each table as
     `predicted_refusals` (code and why), before any dry run:
 
-    - upstream_table_unusable: a stored copy of an extension of a `storage=`
-      source cannot be built over its parent's table, so it is refused (the
-      table is marked refused and serves nothing). The parent is any source
-      up the extends chain. A parent this option stores in the lake refuses
-      it too; score() applies that one per option (stored_upstream);
+    - upstream_table_unusable (extract_reader_stored for an `#(extract)`
+      parent): a stored copy of an extension of a `storage=` or extracted
+      source cannot be built over its parent, so it is refused (the table is
+      marked refused and serves nothing). The parent is any source up the
+      extends chain. A parent this option extracts refuses it too; score()
+      applies that one per option (extract_readers);
     - cross_connection_join: a query that joins from a stored source to one
       that is not stored runs live; the table still serves its other
       queries."""
@@ -470,10 +476,12 @@ def predicted_refusals(tables: list[dict[str, Any]], obj: dict[str, Any]) -> Non
         notes = []
         parent = stored_upstream(t["source"], [], obj)
         if parent:
-            notes.append(("upstream_table_unusable",
-                          f"{t['source']} extends {parent}, a storage= source, and a build over its "
-                          f"parent's table is refused"))
-            t["verdict"], t["verdict_message"] = "refused", f"predicted refusal (upstream_table_unusable): {notes[-1][1]}"
+            code = upstream_code(parent, obj)
+            notes.append((code, f"{t['source']} extends {parent}, "
+                                + ("a storage= source" if code == "upstream_table_unusable"
+                                   else "an extracted source")
+                                + ", and a build over its parent's table is refused"))
+            t["verdict"], t["verdict_message"] = "refused", f"predicted refusal ({code}): {notes[-1][1]}"
         live_joins = sorted(j for j in joins.get(t["source"], set()) if j not in stored)
         if live_joins:
             notes.append(("cross_connection_join",
@@ -484,18 +492,19 @@ def predicted_refusals(tables: list[dict[str, Any]], obj: dict[str, Any]) -> Non
 
 
 def stored_upstream(source: str, tables: list[dict[str, Any]], obj: dict[str, Any]) -> str | None:
-    """The first source up `source`'s extends chain whose table is in a
-    storage destination: the model declares its `storage=`, or `tables` (one
-    option's) stores it in the lake. None when no ancestor is. A stored copy
-    of `source` cannot be built over that table (upstream_table_unusable)."""
+    """The first source up `source`'s extends chain that is read from an
+    extract: the model declares its `storage=` (rewritten into an extract at
+    load) or its `#(extract)`, or `tables` (one option's) extracts it. None
+    when no ancestor is. A stored table of `source` would read that extract,
+    and Publisher refuses it: upstream_table_unusable for a declared
+    `storage=` parent, extract_reader_stored otherwise."""
     declared = (obj.get("declared") or {}).get("materialized") or {}
     extends = obj.get("extends") or {}
-    in_storage = ({s for s, dest in declared.items() if dest}
-                  | {t["source"] for t in tables
-                     if t.get("kind") == "materialized" and table_location(t, obj) == LAKE})
+    in_lake = ({s for s, dest in declared.items() if dest} | extracted_sources(obj)
+               | {t["source"] for t in tables if t.get("kind") == extracts.KIND})
     parent, seen = extends.get(source), {source}
     while parent and parent not in seen:
-        if parent in in_storage:
+        if parent in in_lake:
             return parent
         seen.add(parent)
         parent = extends.get(parent)
@@ -572,24 +581,43 @@ def joined_sources(row: dict[str, Any], obj: dict[str, Any]) -> set[str]:
     return {known.get(n, n) for n in names}
 
 
-def stored_join_conflicts(tables: list[dict[str, Any]], obj: dict[str, Any]) -> list[str]:
-    """Rollups this option cannot build: a rollup whose source joins a source
-    the same option stores in a storage destination. Publisher refuses it
-    (`rollup-not-built`): its base would read a stored upstream it never
-    rebuilds from raw."""
-    if obj.get("table_storage") not in ("credible", "either"):
+def upstream_code(parent: str, obj: dict[str, Any]) -> str:
+    """The code Publisher refuses a stored table over `parent` with: a
+    declared `storage=` parent is `upstream_table_unusable`; an extracted
+    one, `extract_reader_stored`."""
+    declared = (obj.get("declared") or {}).get("materialized") or {}
+    return "upstream_table_unusable" if declared.get(parent) else "extract_reader_stored"
+
+
+def extract_readers(tables: list[dict[str, Any]], obj: dict[str, Any]) -> list[tuple[dict[str, Any], str]]:
+    """The warehouse tables this option cannot build, each with why: a
+    rollup or a stored copy on a source the same option extracts, one whose
+    source extends an extracted source, or one whose source joins one.
+    Publisher refuses each (`extract_reader_stored`): an extract's refresh
+    would not rebuild it (docs/extracts.md, Findings)."""
+    extracted = {t["source"] for t in tables if t.get("kind") == extracts.KIND}
+    if not extracted:
         return []
     joins = obj.get("joins") or {}
-    stored = {t["source"] for t in tables if t["kind"] == "materialized"}
     out = []
     for t in tables:
-        if t["kind"] != "rollup":
+        if t.get("kind") not in ("rollup", "materialized"):
             continue
-        hit = sorted(joins.get(t["source"], set()) & stored)
+        what = "a rollup" if t["kind"] == "rollup" else "a stored copy"
+        if t["source"] in extracted:
+            out.append((t, f"{what} on {t['source']} is refused while {t['source']} is extracted "
+                           f"(extract_reader_stored)"))
+            continue
+        parent = stored_upstream(t["source"], tables, obj)
+        if parent in extracted:
+            out.append((t, f"{what} on {t['source']} is refused while this option extracts {parent}, "
+                           f"which {t['source']} extends (extract_reader_stored)"))
+            continue
+        hit = sorted(joins.get(t["source"], set()) & extracted)
         if hit:
-            out.append(f"a rollup on {t['source']} is not built while {', '.join(hit)} "
-                       f"(which {t['source']} joins) is stored in a storage destination")
-    return sorted(set(out))
+            out.append((t, f"{what} on {t['source']} is refused while {', '.join(hit)} (which "
+                           f"{t['source']} joins) is extracted (extract_reader_stored)"))
+    return out
 
 
 def unmergeable(shape: dict[str, Any] | None, kinds: dict[str, str | None]) -> list[str]:
@@ -663,18 +691,38 @@ def covers(table: dict[str, Any], row: dict[str, Any]) -> tuple[bool, str | None
     return True, None
 
 
+def proposes(obj: dict[str, Any] | None) -> tuple[bool, bool]:
+    """Which forms `[performance] serving` (`table_storage`) lets simulate
+    propose: (warehouse tables, extracts). `warehouse` keeps every table in
+    the source's own warehouse, so no extract. `credible` builds none there,
+    so only extracts. `either` allows both. Unset (a hand-built objective)
+    is the warehouse, as table_location reads it; `--extracts` adds extracts
+    then. `storage=` is never proposed in any mode: it is retired."""
+    mode = (obj or {}).get("table_storage")
+    if mode == "credible":
+        return False, True
+    if mode == "either":
+        return True, True
+    return True, mode is None and bool((obj or {}).get("propose_extracts"))
+
+
 def proposed_tables(rows: list[dict[str, Any]],
                     obj: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    """Tables worth trying, from the queries still answered live: per source,
-    a rollup at each query's own grain and at the union of them while it stays
-    small, each holding the measures of the queries its grain covers; and a
-    stored copy of the source. With `obj` (the model's joins), also a stored
-    copy of each source a live query reads only through a join: a stored
-    source answers such a query only when the joined source is stored too."""
+    """Tables worth trying, from the queries still answered live, in the
+    forms `proposes` allows. In the warehouse, per source: a rollup at each
+    query's own grain and at the union of them while it stays small, each
+    holding the measures of the queries its grain covers; and a stored copy
+    of the source (`#(materialize)`, no `storage=`). With `obj` (the model's
+    joins), also a stored copy of each source a live query reads only through
+    a join: a stored source answers such a query only when the joined source
+    is stored too. In the lake: an extract of each source a live query
+    reads (extracts.propose)."""
     live = [r for r in rows if rules.kind(r) == rules.LIVE
             and r.get("shape")]
+    in_warehouse, as_extracts = proposes(obj)
+    live_by_source = live if in_warehouse else []
     by_source: dict[str, list[dict[str, Any]]] = {}
-    for r in live:
+    for r in live_by_source:
         by_source.setdefault(r["shape"]["sourceName"], []).append(r)
     out, seen = [], set()
     for src, rs in sorted(by_source.items()):
@@ -703,25 +751,30 @@ def proposed_tables(rows: list[dict[str, Any]],
             out.append({"kind": "materialized", "source": src, "name": f"copy of {src}",
                         "grain": [], "measures": [], "tier": "estimate"})
     declared = (obj or {}).get("declared") or {}
-    for src in sorted({s for r in live for s in joined_sources(r, obj or {})} - set(by_source)
+    for src in sorted({s for r in live_by_source for s in joined_sources(r, obj or {})} - set(by_source)
                       - set(declared.get("materialized") or {})):
         out.append({"kind": "materialized", "source": src, "name": f"copy of {src}",
                     "grain": [], "measures": [], "tier": "estimate"})
-    # An extract of each source a live query reads, only when asked
-    # (--extracts): `#(extract)` is unreleased, and an extract changes the
-    # model's shape. Builds a day come from freshness.window, which
-    # max_staleness_hours maps to (provisional).
+    if not as_extracts:
+        return out
+    # An extract of each source a live query reads. Builds a day come from
+    # freshness.window, which max_staleness_hours maps to.
     window = (obj or {}).get("max_staleness_hours")
-    why: list[str] = []
-    if (obj or {}).get("propose_extracts"):
-        why = extract_skips(rows, live)
-        obj["extract_skips"] = why  # type: ignore[index]
-    for t in [] if not (obj or {}).get("propose_extracts") else extracts.propose(
-            live, (obj or {}).get("extract_model") or extracts.read_model(None), why=why):
+    why = extract_skips(rows, live)
+    if obj is not None:
+        obj["extract_skips"] = why
+    for t in extracts.propose(live, (obj or {}).get("extract_model") or extracts.read_model(None),
+                              skip=extracted_sources(obj), why=why):
         t["freshness_window_hours"] = window
         t["annotation"] = extracts.annotation(t, window)
         out.append(t)
     return out
+
+
+def extracted_sources(obj: dict[str, Any] | None) -> set[str]:
+    """The sources the model already declares an extract on (`#(extract)` on
+    the source), read from its tags: not proposed again."""
+    return set(((obj or {}).get("declared") or {}).get("extracts") or [])
 
 
 # The line Publisher logs (binding_lifecycle.ts, logDryRunFallback) for each
@@ -1144,23 +1197,18 @@ def table_location(t: dict[str, Any], obj: dict[str, Any]) -> str:
     """Where one table lives, so it is priced there: `warehouse` (the source's
     own database, billed by the warehouse's price) or `lake` (the managed
     DuckLake, billed as compute time and GB stored). A table that says its
-    own `location` keeps it. Otherwise:
-
-    - a rollup lives in the warehouse. Provisional: from docs/extracts.md,
-      not run against a built extract. With extracts, a `#(rollup)`
-      loses its `storage=` (with a warning) and is built in the warehouse;
-    - a stored copy of a source, or a stored answer, lives in the lake when
-      `table_storage` allows it (`credible` or `either`), else in the
-      warehouse;
-    - an extract always lives in the lake (provisional, from
-      docs/extracts.md)."""
+    own `location` keeps it. Otherwise an extract lives in the lake, and so
+    does a stored answer under `credible` (an `#(extract)` on its named
+    query). Every other table (a rollup, a stored copy, a stored answer
+    elsewhere) lives in the warehouse: `storage=` is retired, so nothing is
+    proposed into a storage destination by it."""
     if t.get("location") in (WAREHOUSE, LAKE):
         return t["location"]
-    if t.get("kind") == "rollup":
-        return WAREHOUSE
     if t.get("kind") == extracts.KIND:
         return LAKE
-    return LAKE if obj.get("table_storage") in ("credible", "either") else WAREHOUSE
+    if t.get("kind") == "answer" and obj.get("table_storage") == "credible":
+        return LAKE
+    return WAREHOUSE
 
 
 def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
@@ -1170,15 +1218,16 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     table is priced where it lives (table_location)."""
     cache_ms = obj.get("cache_ms") or 250.0
     serving = [t for t in tables if t.get("verdict") not in ("live", "refused")]
-    # An extract replaces its source: a rollup over it is refused, and a
-    # query it cannot answer fails (extracts.py, rules 3 to 5; provisional).
+    # An extract replaces its source: a warehouse table that would read it
+    # is refused, and a query it cannot answer fails (extracts.py, rules 3
+    # to 5).
     extracted = {t["source"]: t for t in serving if t["kind"] == extracts.KIND}
-    refused_rollups = [t for t in serving if t["kind"] == "rollup" and t["source"] in extracted]
-    serving = [t for t in serving if t not in refused_rollups]
-    # A stored copy of a source whose parent (up the extends chain) this
-    # option stores in the lake is refused: upstream_table_unusable.
+    refused_readers = extract_readers(serving, obj)
+    serving = [t for t in serving if t not in [t_ for t_, _ in refused_readers]]
+    # A stored copy of a source whose parent (up the extends chain) the model
+    # declares with storage= is refused: upstream_table_unusable.
     over_stored = [(t, p_) for t in serving if t["kind"] == "materialized"
-                   for p_ in [stored_upstream(t["source"], serving, obj)] if p_]
+                   for p_ in [stored_upstream(t["source"], [], obj)] if p_]
     serving = [t for t in serving if t not in [t_ for t_, _ in over_stored]]
     model = obj.get("extract_model") or {"fields": {}, "joins": {}, "keys": {}}
     failing: list[str] = []
@@ -1422,12 +1471,9 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     if over:
         why_not.append(f"{len(over)} quer{'y' if len(over) == 1 else 'ies'} still over "
                        f"max_query_ms: {', '.join(over[:5])}")
-    why_not += stored_join_conflicts(serving, obj)
-    why_not += [f"a stored copy of {t['source']} is refused while this option stores {p_}, which "
-                f"{t['source']} extends, in a storage destination (upstream_table_unusable)"
-                for t, p_ in over_stored]
-    why_not += [f"a rollup on {t['source']} is refused while {t['source']} is extracted "
-                f"(rollup-not-built, extract_reader_stored; provisional)" for t in refused_rollups]
+    why_not += [f"a stored copy of {t['source']} is refused: {t['source']} extends {p_}, which the "
+                f"model reads from an extract ({upstream_code(p_, obj)})" for t, p_ in over_stored]
+    why_not += sorted({w for _, w in refused_readers})
     if failing:
         why_not.append(f"{len(failing)} quer{'y' if len(failing) == 1 else 'ies'} would fail, never run "
                        f"live, under its extracts: {', '.join(failing[:5])}")
@@ -2158,7 +2204,7 @@ def history_rows(sim: dict[str, Any], package: str | None, at: str,
                     "duration_ms": p["predicted_ms"], "low_ms": p.get("low_ms"),
                     "high_ms": p.get("high_ms"),
                     "bytes_scanned": p.get("bytes"),
-                    # A query an extract cannot answer errors (provisional).
+                    # A query an extract cannot answer fails: 409 or 400, never live.
                     "status": "error" if p.get("fails") else "ok",
                     # Where the query ran: where its table lives.
                     "engine": rules.LAKE if p.get("ran_on") == LAKE else rules.WAREHOUSE,
@@ -2237,6 +2283,9 @@ def report(sim: dict[str, Any]) -> str:
     for src, where in sorted((dec.get("materialized") or {}).items()):
         lines.append(f"declared: a stored copy of {src}" + (f" (storage={where})" if where else "")
                      + "; its effect is measured only on a host, so it is not proposed again")
+    for src in sorted(dec.get("extracts") or []):
+        lines.append(f"declared: an extract of {src}; its effect is measured only on a host, so it is "
+                     f"not proposed again")
     for src, grain in sorted((s_, tuple(g_)) for s_, g_ in dec.get("rollups") or []):
         lines.append(f"declared: a rollup of {src} at [{', '.join(grain)}]; its effect is measured only on a "
                      f"host, so it is not proposed again")
@@ -2425,26 +2474,26 @@ def assumptions(obj: dict[str, Any], tier: str) -> list[str]:
          "table's rows times 8 bytes a column"
          if (obj.get("credible_usd_per_gb_month") or obj.get("usd_per_gb_month"))
          else "storage is not priced: set credible_usd_per_gb_month (or usd_per_gb_month)"),
-        *([("extracts (--extracts) follow docs/extracts.md, and every rule is provisional: no extract "
-            "has been built and read. An extract lives in the lake and holds the columns the "
-            "workload's queries read. A query it cannot answer fails and never runs live. A rollup "
-            "over an extracted source is refused. Builds a day come from freshness.window, set to "
-            "max_staleness_hours; freshness.max is not a schedule, so it is not used")]
-          if obj.get("propose_extracts") else []),
+        *([("an extract follows docs/extracts.md. It lives in the lake and holds the columns the "
+            "workload's queries read, read off the model's text (an estimate). A query it cannot "
+            "answer fails and never runs live. A rollup or a stored copy that would read an extracted "
+            "source is refused. Builds a day come from freshness.window, set to max_staleness_hours; "
+            "freshness.max is not a schedule, so it is not used")]
+          if proposes(obj)[1] else []),
         *([f"calibrated from {obj['calibratedFrom']}: table_read_ms and build_factor = "
            f"{obj.get('build_factor', 1):g} are what that check measured"]
           if obj.get("calibratedFrom") else []),
-        (f"table_storage is {obj.get('table_storage') or 'warehouse'}: each table is priced where it "
-         "lives. A rollup lives in the warehouse (provisional: with extracts, a rollup's storage= is "
-         "dropped). "
-         + ("A stored copy lives in the warehouse too"
-            if obj.get("table_storage") in (None, "warehouse") else
-            "A stored copy lives in the lake: live queries and every build's query run on the "
-            "warehouse, and the lake answers from the copy and writes it for the whole build, at "
+        (f"serving is {obj.get('table_storage') or 'warehouse'}: each table is priced where it lives. "
+         "A rollup and a stored copy live in the warehouse; no storage= is proposed, since it is "
+         "retired. "
+         + ("No extract is proposed" if not proposes(obj)[1] else
+            "An extract lives in the lake: live queries and every build's query run on the warehouse, "
+            "and the lake answers from the copy and writes it for the whole build, at "
             + (f"credible_usd_per_compute_hour = {obj['credible_usd_per_compute_hour']:g}"
                if obj.get("credible_usd_per_compute_hour") is not None
                else "no price (credible_usd_per_compute_hour is unset, so the lake's cost is "
-                    "unknown)"))),
+                    "unknown)"))
+         + ("" if proposes(obj)[0] else ". No warehouse table is proposed: serving is credible")),
         *(["Credible's free allowance comes off first (credible_free_*): it is the organization's, "
            "so this is right only when this package is all it runs"]
           if obj.get("credible_free_compute_hours_per_month") or obj.get("credible_free_storage_gb")
@@ -2660,9 +2709,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--bq-region", default="us",
                     help="the region of the job log --reconcile-jobs reads (default us)")
     ap.add_argument("--extracts", action="store_true",
-                    help="also propose an extract of each source the live queries read: a copy of "
-                         "the columns they use in the lake. #(extract) is unreleased, so its rules "
-                         "here are provisional, and an extract is a change to the model")
+                    help="kept for older commands: extracts are proposed whenever [performance] "
+                         "serving is credible or either (an extract of each source the live queries "
+                         "read: a copy of the columns they use in the lake). Refused when serving "
+                         "is warehouse, which allows no extract")
     ap.add_argument("--dry-run-bytes", action="store_true",
                     help="ask BigQuery, by a dry run (free; reads nothing), what each workload query "
                          "and each table's build would scan. Needs direct BigQuery access: through a "
@@ -2765,6 +2815,11 @@ def main(argv: list[str] | None = None) -> int:
     obj["extends"] = model_extends(pathlib.Path(repo) if repo else None)
     obj["join_aliases"] = join_aliases(pathlib.Path(repo) if repo else None)
     obj["extract_model"] = extracts.read_model(pathlib.Path(repo) if repo else None)
+    if a.extracts and obj.get("table_storage") == "warehouse":
+        raise SystemExit("Invalid --extracts: [performance] serving is \"warehouse\", which keeps "
+                         "every table in the source's own warehouse, and an extract lives in the lake. "
+                         "Fix: drop --extracts, or set serving = \"credible\" (or table_storage = "
+                         "\"either\") if the owner allows tables outside the warehouse")
     obj["propose_extracts"] = a.extracts
     if not repo:
         print("note: no [model] repo, so every measure is assumed one a rollup can hold; "
@@ -2895,7 +2950,8 @@ def main(argv: list[str] | None = None) -> int:
                                       and t.get("build_bytes") is None
                                       and (obj.get("source_bytes") or {}).get(t["source"]) is None}),
            "declared": {"materialized": obj.get("declared", {}).get("materialized") or {},
-                        "rollups": sorted(list(r) for r in obj.get("declared", {}).get("rollups") or [])}}
+                        "rollups": sorted(list(r) for r in obj.get("declared", {}).get("rollups") or []),
+                        "extracts": sorted(obj.get("declared", {}).get("extracts") or [])}}
     write(sims / label, sim)
     print(report(sim))
     if a.to_history:

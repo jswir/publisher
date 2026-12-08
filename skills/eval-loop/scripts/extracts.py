@@ -3,9 +3,9 @@
 the managed DuckLake, built from the warehouse and read in place of it.
 Stdlib only.
 
-`#(extract)` is unreleased. Every rule here is read from docs/extracts.md and
-none has been run against a built extract, so each is marked provisional
-where it is applied. The rules:
+How to write one, and when to choose it over `#(materialize)` or
+`#(rollup)`, is `skill:malloy-materialization`'s `reference/extract.md`;
+Publisher's contract is its `docs/extracts.md`. The rules simulate applies:
 
 1. **The column list comes from the workload.** The copy holds the union of
    the columns the workload's queries on the source read: the fields they
@@ -24,8 +24,9 @@ where it is applied. The rules:
    warehouse table is a join across two connections, which Malloy refuses.
    So every source a workload query reads must be extracted with it, or the
    query fails.
-5. **A rollup over an extracted source is refused** (`rollup-not-built`,
-   `extract_reader_stored`).
+5. **A warehouse table that reads an extracted source is refused**
+   (`extract_reader_stored`): a rollup or a stored copy on it, on a source
+   that extends it, or on one that joins it.
 6. **A source written on a table must be rewritten into query form**
    (`extract-not-query`), so an extract is a change to the model's shape.
 """
@@ -211,10 +212,10 @@ def propose(live: list[dict[str, Any]], model: dict[str, Any],
 
 def fails(row: dict[str, Any], model: dict[str, Any], extracted: dict[str, dict[str, Any]],
           joined: set[str]) -> str | None:
-    """Why this query fails under the option's extracts, or None. Provisional
-    (rules 3 and 4, read from docs/extracts.md): a query that reads an
-    extracted source with a source that is not extracted fails, and so does
-    one that needs a column the copy lacks."""
+    """Why this query fails under the option's extracts, or None (rules 3
+    and 4): a query that reads an extracted source with a source that is not
+    extracted fails, and so does one that needs a column the copy lacks. The
+    column list is read off the model's text, so the second is an estimate."""
     src = (row.get("shape") or {}).get("sourceName")
     reads = ({src} if src else set()) | joined
     if not reads & set(extracted):
@@ -222,19 +223,25 @@ def fails(row: dict[str, Any], model: dict[str, Any], extracted: dict[str, dict[
     live = sorted(reads - set(extracted))
     if live:
         return (f"EXTRACT_JOIN_LIVE: it reads {', '.join(sorted(reads & set(extracted)))} from an extract "
-                f"and {', '.join(live)} live, a join across two connections (provisional)")
+                f"and {', '.join(live)} live, a join across two connections")
     for s, need in needs(row, model).items():
         lacking = sorted(need - set(extracted[s].get("columns") or []))
         if s in extracted and lacking and extracted[s].get("columns") is not None:
             return (f"EXTRACT_MISSING_COLUMN: the extract of {s} does not select {', '.join(lacking)}, "
-                    f"so the query does not compile (provisional)")
+                    f"so the query does not compile (estimate: the columns are read off the model's text)")
     return None
 
 
 def annotation(t: dict[str, Any], window_hours: float | None) -> str:
-    """The annotation and query part a person would write for this extract
-    (rule 2: the window from max_staleness_hours; no freshness.max)."""
+    """The annotation and query part a person would write for this extract,
+    in the usual form of `skill:malloy-materialization`'s
+    `reference/extract.md`: `#(extract) into=` on a source written as a
+    query with an explicit column list, its fields in `extend` over the
+    copy. The window comes from max_staleness_hours (rule 2); no
+    freshness.max. `<managed connection>` is the managed DuckLake connection
+    the host names (`credible` on Credible); a source written on a table is
+    rewritten into this shape first (rule 6)."""
     window = f' freshness.window="{window_hours:g}h"' if window_hours else ""
-    return (f'#(extract) into="<lake connection>.{t["source"]}"{window}\n'
+    return (f'#(extract) into="<managed connection>.{t["source"]}"{window}\n'
             f"source: {t['source']} is <its table> -> {{ select: {', '.join(t.get('columns') or [])} }} "
             f"extend {{ <its fields> }}")

@@ -94,20 +94,22 @@ class Options(unittest.TestCase):
         same, _ = sim.score(ROWS, [{**t, "rows": 40}], on, "x")
         self.assertEqual((same["credible_usd_per_day"], same["usd_per_day"]),
                          (0.0, opt["usd_per_day"]))
-        # A stored copy lives in the lake when table_storage allows it, and is
-        # read and written at the lake's rate.
+        # A stored copy lives in the warehouse in every mode: storage= is
+        # retired. An extract lives in the lake, read and written at the
+        # lake's rate.
         copy = {"kind": "materialized", "source": "order_items", "grain": [], "measures": [],
                 "tier": "estimate", "rows": 1000}
-        dear, _ = sim.score(ROWS, [copy], on, "x")
-        cheap, _ = sim.score(ROWS, [copy], {**on, "credible_usd_per_compute_hour": 0.01}, "x")
+        for mode in ("warehouse", "credible", "either"):
+            self.assertEqual(sim.table_location(copy, {"table_storage": mode}), "warehouse")
+        ex = {"kind": "extract", "source": "order_items", "name": "extract of order_items",
+              "columns": None, "grain": [], "measures": [], "tier": "estimate", "rows": 1000}
+        dear, _ = sim.score(ROWS, [ex], on, "x")
+        cheap, _ = sim.score(ROWS, [ex], {**on, "credible_usd_per_compute_hour": 0.01}, "x")
         self.assertLess(cheap["credible_usd_per_day"], dear["credible_usd_per_day"])
         self.assertLess(cheap["warehouse_usd_per_day"], opt["warehouse_usd_per_day"])
-        self.assertEqual(cheap["locations"], {"materialized of order_items by -": "lake"})
-        either, _ = sim.score(ROWS, [copy], {**on, "table_storage": "either",
-                                             "credible_usd_per_compute_hour": 0.01}, "x")
-        self.assertEqual(either["usd_per_day"], cheap["usd_per_day"])
+        self.assertEqual(cheap["locations"], {"extract of order_items": "lake"})
         # One option, two tables, two places: each priced where it lives.
-        both, _ = sim.score(ROWS, [t, copy], on, "x")
+        both, _ = sim.score(ROWS, [t, {**copy, "location": "lake"}], on, "x")
         self.assertEqual(sorted(both["locations"].values()), ["lake", "warehouse"])
         self.assertEqual(sorted(b["location"] for b in both["builds"]), ["lake", "warehouse"])
         self.assertEqual({p["qid"]: p["predicted_ms"] for p in preds}["by_category"], 10.0)
@@ -339,14 +341,16 @@ class StoredJoins(unittest.TestCase):
         got = sim.model_joins(d)
         self.assertEqual((got["obs"], got["fw"], got["sites"]), ({"species", "sites"}, {"species", "sites"}, set()))
 
-    def test_a_stored_copy_of_a_joined_source_blocks_rollups_on_sources_that_join_it(self):
-        obj = {**OBJ, "table_storage": "credible", "joins": {"order_items": {"users"}}}
-        copy = {"kind": "materialized", "source": "users", "rows": 10}
+    def test_an_extract_of_a_joined_source_blocks_rollups_on_sources_that_join_it(self):
+        obj = {**OBJ, "table_storage": "either", "joins": {"order_items": {"users"}}}
+        copy = {"kind": "extract", "source": "users", "name": "extract of users", "columns": None,
+                "grain": [], "measures": [], "rows": 10}
         roll = {"kind": "rollup", "source": "order_items", "grain": ["category"],
                 "measures": ["total_sales"]}
         both, _ = sim.score(ROWS, [copy, roll], obj, "x")
         self.assertFalse(both["feasible"])
-        self.assertIn("users (which order_items joins) is stored", both["why_not"])
+        self.assertIn("a rollup on order_items is refused while users (which order_items joins) is "
+                      "extracted (extract_reader_stored)", both["why_not"])
         alone, _ = sim.score(ROWS, [roll], obj, "x")
         self.assertTrue(alone["feasible"])
         # The greedy search takes the best step that keeps the option
@@ -1123,12 +1127,13 @@ class Bytes(unittest.TestCase):
         self.assertEqual(opt["refreshes_per_day"], 1 / 7)
         self.assertEqual(opt["warehouse_bytes_per_day"], round(10 * 10 * 2 ** 20 + 5e9 + 2e9 / 7))
 
-    def test_a_stored_copy_on_credible_prices_its_full_read_its_write_and_its_storage(self):
+    def test_a_stored_copy_in_the_lake_prices_its_full_read_its_write_and_its_storage(self):
         rows = [{**row("a", ["category"], ["total_sales"], 100, count=10), "query_cost_bytes": 2e9},
                 {**row("b", ["brand"], ["total_sales"], 100, count=5), "query_cost_bytes": 1e9}]
-        # A small copy, so its reads take table_read_ms (10 ms here).
+        # A small copy, so its reads take table_read_ms (10 ms here), placed
+        # in the lake by hand (`location`): a proposal never stores one there.
         copy = {"kind": "materialized", "source": "order_items", "grain": [], "measures": [],
-                "tier": "estimate", "rows": 1000}
+                "tier": "estimate", "rows": 1000, "location": "lake"}
         obj = {**OBJ, "usd_per_compute_hour": None, "usd_per_tb_scanned": 6.25,
                "max_staleness_hours": 168.0, "table_storage": "credible",
                "credible_usd_per_compute_hour": 3600.0, "credible_usd_per_gb_month": 0.03,
@@ -1362,7 +1367,7 @@ class LocalRunBugs(unittest.TestCase):
         q = row("q", ["category"], ["total_sales"], 3000, count=10)
         p = row("p", ["x"], ["y"], 500, count=2, source="other")
         copy = {"kind": "materialized", "source": "order_items", "name": "copy", "grain": [],
-                "measures": [], "tier": "hand", "rows": 1000, "build_ms": 4000.0}
+                "measures": [], "tier": "hand", "rows": 1000, "build_ms": 4000.0, "location": "lake"}
         opt, preds = sim.score([q, p], [copy], lake, "o")
         on = {x["qid"]: x["ran_on"] for x in preds}
         self.assertEqual(on, {"q": "lake", "p": "warehouse"})
@@ -1374,24 +1379,23 @@ class LocalRunBugs(unittest.TestCase):
         self.assertEqual(opt["build_ms_per_day"], 4000.0)
         self.assertEqual(opt["warehouse_ms_per_day"], 500 * 2 + 4000.0)
 
-    def test_a_copy_over_a_parent_stored_in_the_same_option_is_refused(self):
-        lake = {**OBJ, "table_storage": "credible", "max_staleness_hours": 24.0,
+    def test_a_copy_over_a_parent_extracted_in_the_same_option_is_refused(self):
+        lake = {**OBJ, "table_storage": "either", "max_staleness_hours": 24.0,
                 "extends": {"turn_activity": "agent_turns"}, "declared": {"materialized": {}}}
-        copies = [{"kind": "materialized", "source": s, "name": f"copy of {s}", "grain": [],
-                   "measures": [], "tier": "hand", "rows": 1000} for s in ("agent_turns", "turn_activity")]
+        parent = {"kind": "extract", "source": "agent_turns", "name": "extract of agent_turns",
+                  "columns": None, "grain": [], "measures": [], "tier": "hand", "rows": 1000}
+        copy = {"kind": "materialized", "source": "turn_activity", "name": "copy of turn_activity",
+                "grain": [], "measures": [], "tier": "hand", "rows": 1000}
         q = row("q", ["day"], ["turns"], 3000, source="turn_activity")
-        opt, preds = sim.score([q], copies, lake, "o")
+        opt, preds = sim.score([q], [parent, copy], lake, "o")
         self.assertEqual(preds[0]["predicted_ms"], 3000)
         self.assertFalse(preds[0]["covered"])
-        self.assertIn("a stored copy of turn_activity is refused while this option stores agent_turns",
-                      opt["why_not"])
+        self.assertIn("a stored copy on turn_activity is refused while this option extracts agent_turns, "
+                      "which turn_activity extends (extract_reader_stored)", opt["why_not"])
         # Alone, the copy of turn_activity is not refused.
-        _, preds = sim.score([q], copies[1:], lake, "o")
+        _, preds = sim.score([q], [copy], lake, "o")
         self.assertTrue(preds[0]["covered"])
         self.assertLess(preds[0]["predicted_ms"], 3000)
-        # In the warehouse (no storage destination) neither is refused.
-        _, preds = sim.score([q], copies, {**lake, "table_storage": "warehouse"}, "o")
-        self.assertTrue(preds[0]["covered"])
 
     def test_a_declared_storage_parent_refuses_a_copy_two_extends_down(self):
         obj = {"declared": {"materialized": {"base": "lake"}},
@@ -1424,7 +1428,7 @@ class LocalRunBugs(unittest.TestCase):
                 "usd_per_tb_scanned": 5.0, "warehouse_billing": "bytes"}
         q = row("q", ["category"], ["total_sales"], 3000, count=10)
         copy = {"kind": "materialized", "source": "order_items", "name": "copy", "grain": [],
-                "measures": [], "tier": "hand", "rows": 1000, "build_ms": 4000.0, "bytes": 1e9}
+                "measures": [], "tier": "hand", "rows": 1000, "build_ms": 4000.0, "bytes": 1e9, "location": "lake"}
         opt, _ = sim.score([{**q, "query_cost_bytes": 1e9}], [copy], lake, "o")
         self.assertIsNone(opt["credible_usd_per_day"])
         self.assertIsNone(opt["usd_per_day"])
