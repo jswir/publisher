@@ -79,6 +79,10 @@ Storage holds two kinds of rows:
     it and, if not, why (`retrieval_need`: `never_asked`, no search of its
     kind was sent; `undecided`, one was and it did not come back). Ranks are
     positions: search sends no score.
+  - Per answer, its transcript as the answerer saw it (`message`,
+    `scripts/message_rows.py`): one row per block (what it wrote, reasoned,
+    called and got back), a long block in pieces of 32,000 characters to
+    join in order. Nothing is cut off.
   - Per diagnosed issue: its kind (`code`, one of eval-diagnose's codes, or
     `OTHER`) and `issue_key`, which names the same gap in every run.
   - Per keep-rule round: what it decided, the statistic it decided on, and
@@ -89,8 +93,7 @@ Storage holds two kinds of rows:
   - Per step: a label R writes ("Baseline, run a of check 1"). A command's
     label is its name, never its arguments or output.
 
-  Nothing else an agent wrote is stored: no transcript beyond each call's
-  arguments, no diagnosis prose,
+  Nothing else an agent wrote is stored: no diagnosis prose,
   no rejection note. An answer that passed states its golden, and a judge's
   reason can quote one, so these rows are as private as the goldens. You do
   not read them: not the `answer` CSVs in `<out>`, and not the history package's
@@ -106,7 +109,7 @@ by itself; with a loader command, pass `--rows` with the rows to blank.
 target's replays and quality runs again from its run folder, for the columns
 and tables added since it was recorded (`timing`'s path-report columns,
 `timing_call`; a quality run's search tables, scored against the set's cases
-as they are now). Each keeps its workflow run and its keys, so a load
+as they are now, and its transcripts). Each keeps its workflow run and its keys, so a load
 replaces the stored rows. A run whose folder is not on this machine is named
 and left as it was. It
 reads local storage and the set's `runs/` by itself; otherwise pass `--rows`

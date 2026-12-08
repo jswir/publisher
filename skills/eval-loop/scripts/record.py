@@ -305,6 +305,7 @@ from set_store import CASE_STATES, GOLDEN_STATUSES, REVIEW_DECISIONS  # noqa: E4
 import costmodel  # noqa: E402
 import rules  # noqa: E402
 import search_rows  # noqa: E402
+import message_rows  # noqa: E402
 # The tables that hold the eval set rather than a run's results.
 SET_TABLES = ("case", "golden", "review", "case_ask", "set_meta")
 # What one answer's verdict means: it passed, it failed, the judge said
@@ -519,6 +520,13 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("qid", "varchar", V), ("attempt", "integer", V), ("need", "varchar", V), ("kind", "varchar", V),
         ("found", "boolean", V), ("delivery", "varchar", ("exact", "alias", "in_docs", "missing", "")),
         ("miss_reason", "varchar", search_rows.MISS_REASONS), ("unmeasured", "boolean", V)]),
+    # Each answer's transcript, as the answerer saw it (message_rows.py): one
+    # row per block, cut into pieces of message_rows.CHUNK characters.
+    "message": (("run_id", "qid", "attempt", "seq", "part"), [
+        ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("qid", "varchar", V), ("attempt", "integer", V), ("seq", "integer", V), ("part", "integer", V),
+        ("parts", "integer", V), ("role", "varchar", V), ("kind", "varchar", message_rows.KINDS),
+        ("tool", "varchar", V), ("tool_use_id", "varchar", V), ("is_error", "boolean", V), ("text", "varchar", V)]),
     # `issue_id` is the diagnosis's own id, new each run. `issue_key` names
     # the same gap from run to run: a hash of its target, code and component.
     "issue": (("run_id", "issue_id", "qid"), [
@@ -2183,9 +2191,12 @@ def answer_detail(run: pathlib.Path, events: list[dict], cases: dict[str, dict])
 
 def search_tables(base: dict, rid: str, run: pathlib.Path, cases: dict[str, dict]) -> dict[str, list[dict]]:
     """A quality run's tool_call, search_target, search_hit and
-    retrieval_need rows (search_rows.py), text cut to STORED_TEXT."""
+    retrieval_need rows (search_rows.py), text cut to STORED_TEXT, and its
+    transcripts' message rows (message_rows.py), in pieces, never cut."""
     from ledger import read_jsonl
-    got = search_rows.rows(read_jsonl(run / "events.jsonl"), cases)
+    events = read_jsonl(run / "events.jsonl")
+    got = search_rows.rows(events, cases)
+    got["message"] = message_rows.run_rows(run, events)
     for r in got["tool_call"]:
         r["arguments"] = clip("tool_call", "arguments", r["arguments"])
         r["error"] = clip("tool_call", "error", r["error"])
@@ -4018,7 +4029,7 @@ def cmd_override(a) -> int:
 
 REDACTED = (("answer", ("final_query", "answer_text", "judge_reason", "model_gap")),
             ("answer_override", ("reason",)), ("tool_call", ("arguments", "error")),
-            ("search_target", ("search_text", "example_values")))
+            ("search_target", ("search_text", "example_values")), ("message", ("text",)))
 
 
 def cmd_redact(a) -> int:

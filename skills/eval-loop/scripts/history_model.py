@@ -75,6 +75,7 @@ views and lays out what they return:
   tool_calls, search_targets, search_hits, retrieval_needs -> of_answer
                                     what one answer searched for, what came back, and each
                                     need it missed with why (retrieval_needs -> by_reason)
+  messages -> of_answer             one answer's transcript, block by block
   query_pairs -> totals, by_query   a latency candidate against its base, per query
   forecast_measured -> totals, by_query
                                     the simulator's forecast per query beside what was measured
@@ -1763,6 +1764,19 @@ source: retrieval_needs is {db}.sql(\"\"\"{retrieval_need}\"\"\") extend {{
     group_by: miss_reason
     aggregate: need_count
     order_by: need_count desc
+  }}
+}}
+
+// One answer's transcript, as the answerer saw it (message_rows.py): each
+// block in order, a long one in pieces (`part` of `parts`) to join in order.
+source: messages is {db}.sql(\"\"\"{message}\"\"\") extend {{
+  primary_key: `key`
+  // The answer's own key (answers.key), to open one answer's rows.
+  dimension: answer_key is concat(run_id, '|', qid, '|', attempt::string)
+  view: of_answer is {{
+    select: seq, part, parts, role, kind, tool, tool_use_id, is_error, text
+    order_by: seq, part
+    limit: 5000
   }}
 }}
 

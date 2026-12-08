@@ -114,6 +114,7 @@ const Q = {
   searchTargets: (key) => one('search_targets', 'of_answer', 'answer_key', key),
   searchHits: (key) => one('search_hits', 'of_answer', 'answer_key', key),
   needs: (key) => one('retrieval_needs', 'of_answer', 'answer_key', key),
+  messages: (key) => one('messages', 'of_answer', 'answer_key', key),
   queryPairs: (id) => one('query_pairs', 'by_query', 'query_id', id),
   candidatePairs: (id) => one('query_pairs', 'by_query', 'candidate_id', id),
   forecastMeasured: (id) => one('forecast_measured', 'by_query', 'candidate_id', id),
@@ -1079,6 +1080,15 @@ function answersByRun(rows) {
     plainTable(list, [{ label: 'When it ran, and on which model', cell: (a) => stamp(a.measured_at, a.measurement_label) }, { label: 'Verdict', cell: (a) => (a.no_golden ? '– Not scored: no usable key' : outcomeText(a.outcome)) },
       { label: 'The other try disagreed', optional: true, cell: (a) => (a.flip_cause ? `Flipped: ${a.flip_cause_label || 'not classified'}` : '') }], { open: (a) => ['answer', a.key] })))
 }
+// What each transcript step is, as its summary line.
+const TRANSCRIPT_KIND = {
+  init: () => 'The session started: its model and tools',
+  text: (m) => (m.role === 'user' ? 'Asked' : 'Wrote'),
+  thinking: () => 'Reasoned',
+  tool_use: (m) => `Called ${String(m.tool || 'a tool').replace(/^mcp__[^_]+__/, '')}`,
+  tool_result: (m) => `${isTrue(m.is_error) ? 'Failed' : 'Got back'}${m.tool ? ` from ${String(m.tool).replace(/^mcp__[^_]+__/, '')}` : ''}`,
+  result: () => 'Its final answer',
+}
 function answerPage(s) {
   const key = String(s.id)
   const { run, qid } = answerKey(key)
@@ -1147,6 +1157,22 @@ function answerPage(s) {
               c.unmeasured ? missing('Its response was not recorded, so what came back is unknown.') : null,
               ts.length ? h('ul', {}, ts.map((t) => h('li', {}, targetLine(t), h('ul', {}, ents(c.seq, Number(t.target_index)))))) : null,
               loose.length ? h('p', { class: 'lead2__say', text: `Sources that came back for no target, in order: ${loose.map((x) => x.source).join(', ')}.` }) : null)
+          })))
+        },
+      }),
+      block({
+        kicker: 'The transcript', period: false, allowEmpty: true, reserve: 120, queries: () => [Q.messages(key)],
+        what: 'Everything the answerer wrote, called and was shown, in order. Each call is under its tool’s name with what it sent; each result is what the answerer saw, so a result too large to show it is the note it got instead. Open a step to read it.',
+        headline: ([ms]) => { const n = new Set(ms.map((m) => m.seq)).size; return n ? `${plural(n, 'step')}.` : null },
+        draw: ([ms], body) => {
+          if (!ms.length) return put(body, missing('No transcript of this answer is stored: it was measured before transcripts were recorded, and its run folder was not loaded again.'))
+          const steps = new Map()
+          for (const m of ms) { if (!steps.has(m.seq)) steps.set(m.seq, { ...m, text: '' }); steps.get(m.seq).text += m.text || '' }
+          put(body, h('ol', { class: 'transcript' }, [...steps.values()].map((m) => {
+            const say = TRANSCRIPT_KIND[m.kind] ? TRANSCRIPT_KIND[m.kind](m) : m.kind
+            const short = m.kind === 'text' || m.kind === 'result'
+            return h('li', {}, short ? [h('b', { text: say }), h('pre', { class: 'text text--prose', text: m.text })]
+              : more(say, h('pre', { class: 'text', text: m.text })))
           })))
         },
       }),

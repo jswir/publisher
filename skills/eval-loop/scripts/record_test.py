@@ -2872,7 +2872,7 @@ class NamesTest(unittest.TestCase):
             for t in ("answer", "timing", "timing_call", "issue", "build", "source_size"):
                 names.append(record.table_name(t, lab))
             names += [record.table_name(t, f"{lab}_bf99") for t in ("timing", "timing_call")]
-            names += [record.table_name(t, b) for t in ("tool_call", "search_target", "search_hit", "retrieval_need")
+            names += [record.table_name(t, b) for t in ("tool_call", "search_target", "search_hit", "retrieval_need", "message")
                       for b in (lab, f"{lab}_bf99")]
             names.append(record.table_name("issue", f"{lab}_d"))
             for role, k in (("baseline", None), ("candidate", 3), ("confirm", 3), ("", None)):
