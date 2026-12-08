@@ -374,10 +374,8 @@ median 29 ms, against 733 ms live.
 **Speed on hosted data.** Which table to propose, and where it may be built,
 is the rule in `latency-concepts.md`, read from `[performance] serving`.
 Where no table may be built in the organization's warehouse, the form is
-`#(extract)`. Until extracts are released, a hosted environment takes the old
-form instead: `storage=` naming its storage destination, on `#(materialize)`
-or `#(rollup)`. It is kept only until the release, so do not teach it as the
-way forward. Publish the candidate as its own package or version, wait for its build, and replay against the hosted
+`#(extract)`. Never write `storage=`: it is retired, and a host refuses a
+version that adds it. Publish the candidate as its own package or version, wait for its build, and replay against the hosted
 Publisher with `--publisher`, `--environment` and `--package` (or
 `--target-version`). Set `EVAL_PUBLISHER_TOKEN` to a token for that
 environment first (`cred token`); it is sent as a bearer token and never

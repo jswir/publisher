@@ -4,7 +4,7 @@ the managed DuckLake, built from the warehouse and read in place of it.
 Stdlib only.
 
 How to write one, and when to choose it over `#(materialize)` or
-`#(rollup)`, is `skill:malloy-materialization`'s `reference/extract.md`;
+`#(rollup)`, is the `malloy-materialization` skill's `reference/extract.md`;
 Publisher's contract is its `docs/extracts.md`. The rules simulate applies:
 
 1. **The column list comes from the workload.** The copy holds the union of
@@ -234,7 +234,7 @@ def fails(row: dict[str, Any], model: dict[str, Any], extracted: dict[str, dict[
 
 def annotation(t: dict[str, Any], window_hours: float | None) -> str:
     """The annotation and query part a person would write for this extract,
-    in the usual form of `skill:malloy-materialization`'s
+    in the usual form of the `malloy-materialization` skill's
     `reference/extract.md`: `#(extract) into=` on a source written as a
     query with an explicit column list, its fields in `extend` over the
     copy. The window comes from max_staleness_hours (rule 2); no

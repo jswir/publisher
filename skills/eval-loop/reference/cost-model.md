@@ -23,8 +23,7 @@ always-on warehouse saves nothing until someone shrinks it. Credible bills
 `credible_usd_per_compute_hour` while it answers from or writes a table it
 stores, and `credible_usd_per_gb_month` for storage; a query the warehouse
 answers costs nothing on Credible. Each table is priced where it lives: a
-rollup in the warehouse, a stored copy in the lake when `serving`
-allows it. `cache_hit_rate = { dashboard = 0.2 }`
+rollup or a stored copy in the warehouse, an extract in the lake. `cache_hit_rate = { dashboard = 0.2 }`
 says what share of a tag's runs the warehouse's result cache answers: free,
 in `cache_ms`.
 
@@ -44,13 +43,17 @@ warehouse cost of the builds and the cost of storing the tables
 
 ## Extracts
 
-`simulate --extracts` also proposes an extract of each source the live queries read. An extract is a copy of a source's columns in the lake, read in place of the warehouse. `#(extract)` is unreleased, so every rule below comes from `docs/extracts.md` and is provisional until an extract is built and read.
+`simulate` proposes an extract of each source the live queries read when
+`serving` is `credible` or `either`, and never under `warehouse`. An extract
+is a copy of a source's columns in the lake, read in place of the warehouse.
+How to write one is the `malloy-materialization` skill's `reference/extract.md`;
+the rules `simulate` applies:
 
-- The copy holds the columns the workload's queries read: the fields they group, filter and aggregate by, traced through the model to the columns underneath, plus the columns joins match on.
+- The copy holds the columns the workload's queries read: the fields they group, filter and aggregate by, traced through the model to the columns underneath, plus the columns joins match on. The list is read off the model's text, so it is an estimate.
 - A query the extract cannot answer fails. It never falls back to live. A missing column is `EXTRACT_MISSING_COLUMN`. A join from an extract to a source that is not extracted is `EXTRACT_JOIN_LIVE`.
-- A rollup over an extracted source is refused.
+- A rollup or a stored copy that reads an extracted source is refused (`extract_reader_stored`).
 - Builds a day come from `freshness.window`, which is set to `max_staleness_hours`. `freshness.max` is not a schedule: past it, queries fail.
-- An extract is a change to the model: the source is rewritten into query form. Each proposed extract carries the `annotation` a person would write.
+- An extract of a source written on a table changes the model: the source is rewritten into query form. Each proposed extract carries the `annotation` a person would write.
 
 Each option reports `queries_failing` and `queries_served_live`, BigQuery bytes a day for queries and builds (`live_bytes_per_day`, `build_bytes_per_day`), `lake_compute_seconds_per_day`, and `scan_ratio`: the bytes scanned a day over the baseline's.
 

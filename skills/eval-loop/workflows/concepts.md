@@ -103,9 +103,8 @@ Two things about a target can be optimized:
 - **candidate**: one attempt in an improve loop: a set of edits to the target,
   in an editable copy. An **option** is one table set the latency simulator
   scored; you write one option, or a mix, as a candidate.
-- **stored copy** of a source: the source kept as a table in storage
-  (`#(materialize)` on the source, with `storage=` where the host has a
-  storage destination). The model is unchanged: the same source, dimensions
+- **stored copy** of a source: the source kept as a table in its own
+  warehouse (`#(materialize)` on the source). The model is unchanged: the same source, dimensions
   and measures, and only where the data is read from differs. It answers any
   query on the source, distinct counts included. A **rollup** (`#(rollup)` on
   a measure) keeps a measure added up at a grain, and answers only queries

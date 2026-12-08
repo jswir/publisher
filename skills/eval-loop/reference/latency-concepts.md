@@ -55,21 +55,26 @@ score `#(materialize)` too.
 
 The only form is `#(extract) into="<managed connection>.<name>"`.
 `#(materialize)`, `#(rollup)` and `#@ persist` all build in the warehouse, so
-write none of them.
+write none of them. How to write an extract, and the keys it takes, is
+the `malloy-materialization` skill's `reference/extract.md`. Do not restate it
+here. `simulate` prints the line for each extract it proposes.
 
 An extract never answers live. A query it cannot answer fails. So check all of
 these before proposing one, and say in the proposal which you checked and how:
 
 - **Freshness.** The owner accepts data as old as one build interval. Set
-  `freshness.window` to that interval. Leave `freshness.max` out unless the
-  owner wants queries to fail rather than read old data.
+  `freshness.window` to that interval: on a host, the scheduler rebuilds
+  the extract when the window is due. Leave `freshness.max` out unless the
+  owner wants queries to fail (409 `EXTRACT_EXPIRED`) rather than read old
+  data.
 - **What the workload asks.** Every workload query on the target uses only
   columns the extract selects. `simulate` reports the count that would fail
   (`queries_failing`). It must be 0.
 - **Joins.** Every source those queries join is extracted too, into the same
   connection. One live source in the join makes the option infeasible.
-- **No rollup** sits on the source or on a source that joins it. It would be
-  refused.
+- **No warehouse table reads it.** No rollup or stored copy sits on the
+  source, on a source that extends it, or on a source that joins it. Each
+  would be refused (`extract_reader_stored`).
 - **Nothing private in the copy.** No selected column has a
   `#(classification)`. No gate and no given sits inside the copied part; keep
   them in the `extend` block.
@@ -94,21 +99,15 @@ Put the extract on the first of these that covers the slow queries:
    with its column list and the count of queries that would fail, and measure
    it. It is never kept unattended: a person approves it on its own.
 
-**Until extracts are released**, a host builds no extract, so write no
-`#(extract)` yet. Under `credible` the host takes the old form instead:
-`storage="<destination>"` on `#(materialize)` or `#(rollup)`. Write it only
-there, and only until the release. After it,
-`storage=` on a source written on a table fails the whole package's load, and
-on a rollup it is dropped and the rollup is built in the warehouse.
-
 **`either`: both are allowed.** Prefer the warehouse forms when they meet the
 latency goal: they need no rewrite and they fall back to live. Propose an
 extract instead only when every check above holds and it is faster, or
 equally fast with a lower `scan_ratio`.
 
-**In every mode, never write** `#@ persist` on a source or `#@ preaggregate`.
-Improve mode and `simulate --candidate` refuse an edit that adds either.
-Never write `storage=` outside the `credible` case above.
+**In every mode, never write** `storage=`, `#@ persist` on a source, or
+`#@ preaggregate`. `storage=` is retired: Publisher rewrites it into an
+extract at load, and a host refuses a version that adds it. Improve mode and
+`simulate --candidate` refuse an edit that adds any of the three.
 
 **When nothing passes, propose nothing.** Say which check failed for each
 option and what would change it: a looser freshness limit, a wider column

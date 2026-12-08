@@ -41,8 +41,9 @@ effect is measured after a person publishes.
       replay> --count-rows`, then `R options --simulation <its folder>`
       (it stores each option, and each option's forecast for each query,
       which the app's page of one query reads).
-      The simulator scores, per source, a stored copy of the source and
-      rollups, and picks `fastest`: the set of tables with the lowest
+      The simulator scores the forms `serving` allows: per source, a stored
+      copy and rollups in the warehouse, an extract in the lake, or both
+      (`../reference/latency-concepts.md`). It picks `fastest`: the set of tables with the lowest
       latency inside the limits, with the fewest tables among equals. It
       prints each option's p50 and p95 before and after, its build time a
       refresh and a day against the budget, its stored size, and why an

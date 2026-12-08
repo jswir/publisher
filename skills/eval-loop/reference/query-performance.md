@@ -182,10 +182,11 @@ sides, the comparison prints the largest move between them, which is that
 environment's noise. A hosted environment measured 27%.
 
 `serving` is the owner's rule, not a tuning knob. `credible` (the default)
-puts stored tables in Credible's storage and serving layer (`storage=`).
-`warehouse` keeps every table in the source's own warehouse, for owners who
-require every answer to come from there. `table_storage` is its older name,
-read when set; it also allows `either`. Setting both to different places is
+builds no table in the owner's warehouse: the only form is `#(extract)`, a
+copy in Credible's managed lake. `warehouse` keeps every table in the
+source's own warehouse, for owners who require every answer to come from
+there. `table_storage` is its older name, read when set; it also allows
+`either`, which allows both. No mode writes `storage=`: it is retired. Setting both to different places is
 refused. `simulate` prices a table read
 where the table will live, and improve mode refuses an edit that puts one
 anywhere else, before anything is built.
