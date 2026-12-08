@@ -9,7 +9,8 @@ assistant or user line holds content blocks. One row per block, in order
 
   init         the session's start: its model and the tools it had (JSON)
   text         what the answerer wrote
-  thinking     what it reasoned, where the transcript kept it
+  thinking     a reasoning step. The transcript keeps its place and, almost
+               always, not its text (554 of 556 on the first runs read).
   tool_use     a call, its input as JSON, with the tool's name and id
   tool_result  what the call returned, as the answerer saw it: a result the
                CLI spilled to a file is the note it showed, not the file

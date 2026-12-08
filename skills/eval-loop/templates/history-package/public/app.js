@@ -1171,6 +1171,8 @@ function answerPage(s) {
           put(body, h('ol', { class: 'transcript' }, [...steps.values()].map((m) => {
             const say = TRANSCRIPT_KIND[m.kind] ? TRANSCRIPT_KIND[m.kind](m) : m.kind
             const short = m.kind === 'text' || m.kind === 'result'
+            // The transcript keeps a reasoning step's place, and usually not its text.
+            if (!m.text) return h('li', {}, h('b', { text: say }), m.kind === 'thinking' ? ' (its text is not in the transcript)' : ' (empty)')
             return h('li', {}, short ? [h('b', { text: say }), h('pre', { class: 'text text--prose', text: m.text })]
               : more(say, h('pre', { class: 'text', text: m.text })))
           })))
