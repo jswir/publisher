@@ -186,6 +186,7 @@ what the answerer held in its `run.json`: `answererManifest` and
 | pull the set into `<set>` | `python3 skills/eval-loop/scripts/pull_set.py --target <target> --out <set> --publisher http://localhost:4881 --environment opt --local <work>/opt` (eval.toml in `<set>` is kept) |
 | load the rows | `R push` |
 | an editable copy of the target | the watched package in your repository. Work on a branch. |
+| serve the base while a candidate is open (`R measure --rerun` on the base) | check out the base's commit in the watched package (for the first candidate, the branch point; after a kept one, its commit), rerun, then check the candidate's commit out again |
 | open a pull request | yours to open from that branch. Run `R pr --url <url>` only once one exists. |
 | an editable copy of the history package | `[truth] package_dir` itself (`<work>/optimization` above). There is no pull request. |
 | the logs query | none locally. For a latency workload, write `workload.jsonl`, or read the model server's log with `E local-history --set <set> --log <server root>/publisher.log --out <dir>`. |

@@ -22,10 +22,14 @@ of up to 3 candidates and what became of each. Candidates are screened on
    repair agent for it (`../reference/repair-agent.md`) and carry on; the keep rule
    holds that question aside until it is repaired. Then `R judge-check`: it
    judges every answer of run b 3 times. `R candidate` refuses while more
-   than 10% of the answers got mixed verdicts; it names them. Fix those
-   rubrics first, then `R judge-check --again`.
-2. **Loop** until 3 candidates are tried, or diagnose finds no cluster whose
-   owner is `model` or `package-skill`:
+   than 10% of the answers got mixed verdicts; it names them. Start the
+   repair agent for each to fix its rubric, then `R judge-check --again`.
+   Under the limit, a question it names is still not a target until its
+   rubric is fixed: start the repair agent for it too, and carry on.
+2. **Loop** until 3 candidates are tried, every question passed both runs of
+   the base's check (nothing is left to fix: a finding on a passing answer
+   can never be kept), or diagnose finds no cluster whose owner is `model`
+   or `package-skill`:
    1. **Diagnose.** Read the rejected candidates for this target (the
       history's `rejected_candidates` view and `<out>/notes/`). Then run
       `R exec -- EVAL diagnose --set <set> --run <base run a> --compare-run
@@ -55,7 +59,7 @@ of up to 3 candidates and what became of each. Candidates are screened on
       its answers and verdicts, and fix that cause. Rerunning only measures
       it again.
       - **The judge is inconsistent**: the same answer got different
-        verdicts. Fix the rubric.
+        verdicts. The rubric: start the repair agent.
       - **The answerer flips between readings**: some tries take one
         reading, some another. Make the model state the default, or say
         what each version counts.
@@ -130,7 +134,8 @@ of up to 3 candidates and what became of each. Candidates are screened on
       (`concepts.md`, "The blind rule"). Never point the audit at
       another transcript to get past it.
 3. **Confirm check.** If a candidate was kept and any candidate was screened
-   on `focus`, serve the editable copy with every kept edit and measure every
+   on `focus` (its check answered only its focus questions; one whose check
+   fell back to `all` was not), serve the editable copy with every kept edit and measure every
    question: `R measure`, `R measure`, `R check`, `R decide`. `R decide`
    applies the regression rule on every question against the baseline
    check. A regression rejects every kept candidate: say so, and there is no
@@ -149,7 +154,11 @@ of up to 3 candidates and what became of each. Candidates are screened on
 5. `R end`. If you stop before every open candidate is decided (the budget
    or the turn limit ran out), end with why: `R end --status stopped --reason
    budget_reached` or `--reason turn_limit`. The app then shows the open
-   candidate as "stopped before it was decided", with that reason.
+   candidate as "stopped before it was decided", with that reason. Then
+   load the rows: `R push` (`R flush` where your host's setup loads once a
+   turn). You run it, for the repair agent's rows too.
+   If it is refused, say so in your reply with the error: the rows stay in
+   `<out>`, and a person loads them.
 6. **The history app:** "Rebuild the app" in `build-history-app.md`
    says whether this run needs one: with local storage the app is rebuilt
    once and new rows show without it, and with merged tables an unchanged

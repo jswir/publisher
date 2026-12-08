@@ -128,9 +128,8 @@ something to check, not a fact.
    reading or one that passes a wrong answer, a repair while a candidate is
    open, a second repair of one question in a workflow run, and a third
    repair in one workflow run. Do not work around a refusal: hold the
-   question. Load the CSV it printed, as every `R` row is:
-`R push` loads every batch in `<out>` not loaded yet, the conductor's
-included, which is expected.
+   question. Do not load the rows yourself: the conductor's `R push` at
+   the end of the run loads every batch in `<out>`, yours included.
 
    A repair is scored from the next measurement on, and a person approves it
    with the run's pull request, which lists each repair and its reason.
