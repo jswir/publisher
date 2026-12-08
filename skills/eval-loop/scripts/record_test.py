@@ -677,6 +677,16 @@ class KeyAuditTest(Base):
         self.assertEqual(ended["status"], "stopped")
         self.assertNotIn("key_read", [r["event"] for r in self.rows("opt_candidate_event__")])
 
+    def test_a_set_with_no_cases_has_nothing_to_audit(self):
+        # A latency-only set: no cases.jsonl, so no key to read. R end ends
+        # the step as asked, not stopped as key_audit_failed.
+        self.baseline(task="measure-quality")
+        (self.set / "cases.jsonl").unlink()
+        t = self.transcript(mark=False)
+        self.R("end", "--transcript", t)
+        self.assertIn("nothing to audit", self.err)
+        self.assertFalse([r for r in self.rows("opt_step__") if r["reason"] in ("key_audit_failed", "key_read")])
+
     def test_a_key_read_says_to_start_from_a_fresh_session(self):
         self.baseline(task="measure-quality")
         later = (record.utcnow() + datetime.timedelta(minutes=1)).isoformat()

@@ -218,7 +218,7 @@ STEP_REASON_LABEL = {"logs_unreadable": "the logs could not be read",
                      "needs_person": "incomplete: a question needs a person",
                      "key_read": "an agent of the run read an answer key"}
 STEP_REASON = re.compile(r"exit \d+|[a-z][a-z0-9_]{1,39}")
-REJECT_REASONS = ("no_table_serves", "worse_than_predicted", "constraint", "other")
+REJECT_REASONS = ("no_table_serves", "worse_than_predicted", "serving_rule", "constraint", "other")
 # accept.py's rule names, as enums. A rejection stores these and nothing else.
 ACCEPT_RULES = ("twice", "no_regression", "targets_fixed", "both_splits", "one_change", "rows_held",
                 "doubted_golden")
@@ -233,6 +233,7 @@ REASON_LABEL = {"twice": "fewer than two runs of the candidate",
                 "doubted_golden": "the judge thought the answer key of a question it was scored on might be wrong: a person must check that key before the edit can be judged",
                 "no_table_serves": "no table serves the queries",
                 "worse_than_predicted": "the replay was slower than predicted",
+                "serving_rule": "it stores a table where the [performance] serving setting does not allow",
                 "constraint": "it broke a constraint", "other": "another reason (see the pull request or notes)"}
 FLIP_CLASSES = ("model_ambiguous", "question_or_rubric", "key_wrong", "run_failed", "answerer_slip")
 FLIP_OWNER = {"model_ambiguous": "model", "question_or_rubric": "set", "key_wrong": "set",
@@ -1665,6 +1666,11 @@ def key_audit_gate(a, st: State) -> list[dict]:
     run that is not void yet: a `key_read` event naming the agent and call.
     The report goes to <out>/audit/<workflow>.json. Returns the strong hits."""
     if not st.get("workflow"):
+        return []
+    if not (a.set_dir / "cases.jsonl").is_file():
+        # A latency-only set has no cases, so no key exists to read.
+        print(f"# key audit: {a.set_dir} holds no cases.jsonl, so it has no answer key to read; nothing "
+              f"to audit.", file=sys.stderr)
         return []
     paths = audit_transcripts(a)
     if not paths:

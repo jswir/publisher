@@ -67,11 +67,15 @@ effect is measured after a person publishes.
       --what "..."`.
    4. **Edit,** in an editable copy of the target: annotations only, as the
       `malloy-materialization` skill's authoring rule says. A stored copy is
-      `#(materialize)` on the source as it is written, with `storage=` where
-      your host stores tables, and `freshness.window` for the cadence
+      `#(materialize)` on the source as it is written, and `freshness.window` for the cadence
       (`"24h"`, or `"1h"`). `freshness.window` alone is refreshed by the
       host's scheduler; a package-level `materialization.schedule` cannot
-      be combined with sources that declare freshness. Never add, split or restructure a source; if
+      be combined with sources that declare freshness. Write `storage=` only
+      where `../reference/latency-concepts.md` says (one serving value, until
+      extracts are released); a local Publisher refuses it
+      (`extract-destination-unconfigured`). An option that stores a table
+      where `serving` does not allow is rejected: `R reject --reason
+      serving_rule`. Never add, split or restructure a source; if
       only a shape change would help, say so in the reply as a proposal for
       a person.
    5. **Dry run.** `R exec -- EVAL simulate --set <set> --from <baseline
