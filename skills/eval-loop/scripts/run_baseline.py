@@ -1883,7 +1883,7 @@ def summary_lines(*, out: pathlib.Path, set_dir: pathlib.Path, events_n: int,
     # Retrieval first: whether search found everything each answer needed,
     # then how many of those were right (score_retrieval.split_line). It
     # carries right and wrong counts, so it is withheld with the pass rate.
-    found = ([f"  search found  {split_line(split, 'case')}"]
+    found = ([f"  search        {split_line(split, 'case')}"]
              if split and not incomplete else [])
     lines = ["", "=" * 64,
              f"RESULTS  {out.name}  ({attempted} cases)",
@@ -5205,7 +5205,8 @@ def main(argv: list[str] | None = None) -> int:
     funnel = cascade(retr)
     # The retrieval split, over the pass rate's own reading of each verdict
     # (a near match is neither), so its counts add up to the `passed` line.
-    split = split_counts((r["recall"], verdict_passed(r["verdict"])) for r in retr)
+    split = split_counts((r["recall"], verdict_passed(r["verdict"]), r.get("n_found"), r.get("n_required"))
+                         for r in retr)
     skill_uses = {
         "attempts": len(attempts),
         "with_skill": sum(1 for x in attempts.values() if x.get("skills_invoked")),

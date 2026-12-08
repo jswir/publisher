@@ -534,6 +534,9 @@ def score_case(case: dict[str, Any], events: list[dict[str, Any]],
         "precision": precision,
         "retrieval_unmeasured": unmeasured,
         "n_required": len(req_groups),
+        # The needs search delivered, counted as `recall` counts them; None
+        # wherever recall is.
+        "n_found": None if recall is None else len(req_groups) - len(missing),
         "n_returned": len(got_set),
         # Precision reads everything outside `acceptable` as noise, so a set
         # that never authored one scores every legitimate extra as a miss. The
@@ -686,46 +689,69 @@ def split_code(recall: float | None, passed: bool | None) -> str:
     return ("found_" if recall >= 1.0 else "missed_") + ("right" if passed else "wrong")
 
 
-def split_counts(pairs) -> dict[str, Any]:
-    """Each group's count over (recall, passed) pairs, with `checked` (the
+def split_counts(rows) -> dict[str, Any]:
+    """Each group's count over (recall, passed) rows, with `checked` (the
     four together), `found` (the first two) and `mean_recall`: over the
-    checked answers, the share of the needed entities search delivered."""
+    checked answers, the share of the needed entities search delivered. A
+    row may carry two more items, the needs search found and the needs the
+    key names (score_case's n_found, n_required); then `entities_found` and
+    `entities_needed` pool them over the checked answers, the headline share."""
     out: dict[str, Any] = {k: 0 for k in (*SPLIT, NOT_CHECKABLE, NOT_SCORED)}
     recalls = []
-    for recall, passed in pairs:
+    found = needed = 0
+    counted = True
+    for row in rows:
+        recall, passed = row[0], row[1]
         code = split_code(recall, passed)
         out[code] += 1
         if code in SPLIT:
             recalls.append(recall)
+            if len(row) >= 4 and row[3]:
+                found += row[2] or 0
+                needed += row[3]
+            else:
+                counted = False
     out["checked"] = sum(out[k] for k in SPLIT)
     out["found"] = out["found_right"] + out["found_wrong"]
     out["mean_recall"] = round(sum(recalls) / len(recalls), 4) if recalls else None
+    if counted and needed:
+        out["entities_found"], out["entities_needed"] = found, needed
     return out
 
 
 def split_line(c: dict[str, Any], noun: str = "question") -> str:
     """The split in plain words, retrieval first: the sentence a quality
-    report leads with, before its pass rate."""
+    report leads with, before its pass rate. The history app's searchLine
+    (words.js) says the same."""
     def n(k: int) -> str:
         return f"{k} {noun}" + ("" if k == 1 else "s")
 
     def were(k: int) -> str:
         return "was" if k == 1 else "were"
+
+    def pct(x: float) -> str:
+        # Half up, as the history app's pct() rounds, so the two say the same number.
+        return f"{int(100 * x + 0.5)}%"
     unknown = c.get(NOT_CHECKABLE) or 0
     if not c.get("checked"):
         return ("Search was not checked: " + (
             f"for the {n(unknown)} scored, the key names no entity or no search response was recorded."
             if unknown else "no answer was scored."))
     missed = c["missed_right"] + c["missed_wrong"]
-    line = (f"Search found everything the answer needed for {c['found']} of {n(c['checked'])}. "
-            f"Of those, {c['found_right']} {were(c['found_right'])} answered right.")
+    if c.get("entities_needed"):
+        line = (f"Search found {pct(c['entities_found'] / c['entities_needed'])} of the entities the "
+                f"answers needed ({c['entities_found']} of {c['entities_needed']}, over {n(c['checked'])}).")
+    elif c.get("mean_recall") is not None:
+        # A split stored before the counts were: the mean of each answer's share.
+        line = (f"Search found {pct(c['mean_recall'])} of the entities each answer needed, on average "
+                f"over {n(c['checked'])}.")
+    else:
+        line = f"Search was checked for {n(c['checked'])}."
+    line += (f" It found every one for {n(c['found'])}; {c['found_right']} of those "
+             f"{were(c['found_right'])} answered right.")
     if missed:
-        line += (f" On the other {missed}, search missed something the answer needed; "
+        line += (f" For the other {missed} it missed something; "
                  f"{c['missed_right']} of those {were(c['missed_right'])} right anyway.")
-        if c.get("mean_recall") is not None:
-            # Half up, as the history app's pct() rounds, so the two say the same number.
-            line += (f" Overall, search delivered {int(100 * c['mean_recall'] + 0.5)}% of the entities "
-                     f"the answers needed.")
     if unknown:
         line += (f" {n(unknown)} could not be checked: the key names no entity, "
                  f"or a search response was not recorded.")

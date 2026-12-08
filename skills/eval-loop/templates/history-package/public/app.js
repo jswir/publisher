@@ -44,7 +44,7 @@
 import { dataApp, block as kitBlock, dataTable, pageHead, blocks, h as kitH, query as kitQuery, S, C, store } from './kit/kit.js'
 import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, changeLine, stabilityLine, errorText, sourceWords,
   queryLine, histogram, parse, notScored, delta, isTrue, selectionText, recentLine, rangesOverlap, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy,
-  groupTries, tryWords, wasCut, withoutMoney, searchHead, searchRest, SEARCH_GROUPS, SEARCH_WORDS } from './words.js'
+  groupTries, tryWords, wasCut, withoutMoney, searchHead, searchRest, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS } from './words.js'
 
 const MODEL = 'history.malloy'
 // The target this page shows: ?target=<package> in the address, kept as links move between pages (they change only
@@ -354,7 +354,7 @@ function qualityWords(H) {
 const ANSWERS = 'Every answer'
 const NEEDED = 'Dimensions, measures and views the questions need'
 const SEARCH_KICKER = 'Did search find what the answers needed'
-const SEARCH_WHAT = 'For each scored answer: did search (get_context) return to the answerer every model entity its key names, and was the answer right? If search returns the right data, most of the work is done. The groups have different owners. Search missed something and the answer was wrong: a gap in the model’s docs that the model owner can fix. Search found everything and the answer was wrong: the answerer built or read the answer wrong, the last part of the work. Right although search missed something: luck, or a key that names more than the answer needs. A key that names no entity cannot be checked; it is counted apart, never as found. Recall is the share of the needed entities search returned. The pass rate is over the same answers.'
+const SEARCH_WHAT = 'The share of the model entities the answers needed that search (get_context) returned to the answerer: entities found out of entities needed, over every checked answer. Each answer’s key names the entities it needs; where it names two alternatives, one is enough. If search returns the right data, most of the work is done. The table splits the answers into four groups with different owners. Search missed something and the answer was wrong: a gap in the model’s docs that the model owner can fix. Search found everything and the answer was wrong: the answerer built or read the answer wrong, the last part of the work. Right although search missed something: the answerer reached the data another way, or the key names more than the answer needs. A key that names no entity cannot be checked; it is counted apart, never as found. The pass rate is over the same answers.'
 /** One try's split: the four groups with what each means, a way into the two that need work, then the pass rate. */
 function searchFigure(p) {
   const into = { found_wrong: () => h('a', { href: store.linkTo('measurement', p.run_id), text: p.parts > 1 ? 'Open these answers (its first part)' : 'Open these answers', onclick: () => picked.set(ANSWERS, 'found_wrong') }),
@@ -387,13 +387,13 @@ function overview() {
   return [targetPicker(), builtAfter(), blocks(
     block({
       kicker: SEARCH_KICKER, span: 12, period: false, allowEmpty: true, reserve: 420, queries: () => [Q.search],
-      what: `${SEARCH_WHAT} The numbers are from the newest scored try of a model people use (never a candidate’s draft, a rerun, or focus questions). The trend has every such try, oldest first: search finding everything beside answers right, so an edit’s effect on each shows apart.`,
+      what: `${SEARCH_WHAT} The numbers are from the newest scored try of a model people use (never a candidate’s draft, a rerun, or focus questions). The trend has every such try, oldest first: the share of entities found beside answers right, so an edit’s effect on each shows apart.`,
       headline: ([rows]) => { const p = rows.at(-1); return p ? [b(searchHead(p))] : 'Nothing says yet whether search found what the answers needed: no quality measurement of a model people use has been scored.' },
       draw: ([rows], body) => {
         const p = rows.at(-1)
         if (!p) return put(body, state('No quality measurement of a model people use has been recorded yet. A measure-quality run records one, with what search returned for each answer.'))
-        put(body, searchFrom(p), searchFigure(p), h('p', { class: 'kicker', text: 'Over time · search found everything, and answers right' }))
-        trendChart(body, rows.filter((r) => r.checked > 0), { label: (x) => when(x.started_at), value: (x) => x.found_share, name: 'Search found everything', also: { name: 'Answers right', value: (x) => x.pass_rate },
+        put(body, searchFrom(p), searchFigure(p), h('p', { class: 'kicker', text: 'Over time · entities found, and answers right' }))
+        trendChart(body, rows.filter((r) => r.entities_needed > 0), { label: (x) => when(x.started_at), value: (x) => x.entity_share, name: 'Entities found', also: { name: 'Answers right', value: (x) => x.pass_rate },
           format: pct, page: (x) => ['measurement', x.run_id], what: 'scored try' })
       },
     }),
@@ -656,7 +656,7 @@ function runPage(s) {
           if (rows.length > 1) {
             put(body, more(`Every try of this run (${rows.length})`, plainTable(rows, [{ label: 'Try', cell: (r) => measurementName(r.run_id) },
               ...SEARCH_GROUPS.map((g) => ({ label: g.label, cell: (r) => String(r[g.key] ?? 0), num: true })),
-              { label: 'Not checkable', cell: (r) => String(r.not_checkable ?? 0), num: true }, { label: 'Recall', cell: (r) => (r.mean_recall == null ? '' : pct(r.mean_recall)), num: true },
+              { label: 'Not checkable', cell: (r) => String(r.not_checkable ?? 0), num: true }, { label: 'Entities found', cell: (r) => (r.entities_needed ? `${pct(r.entity_share)} (${r.entities_found} of ${r.entities_needed})` : ''), num: true },
               { label: 'Pass rate', cell: (r) => (r.scored ? `${of(r.passed, r.scored)} (${pct(r.pass_rate)})` : 'Not scored') }], { open: (r) => ['measurement', r.run_id] })))
           }
         },
@@ -947,15 +947,16 @@ function measurementPage(s) {
     head({ crumbs: () => { const wf = names.measurement.get(id)?.workflow_run_id; return [['runs', null, 'Runs'], ...(wf ? [['run', wf, runName(wf)]] : [])] }, title: () => measurementName(id) }),
     blocks(
       block({
-        kicker: 'What was measured, and how', period: false, allowEmpty: true, reserve: 200, queries: () => [Q.measurement(id), Q.splits(id)],
+        kicker: 'What was measured, and how', period: false, allowEmpty: true, reserve: 200, queries: () => [Q.measurement(id), Q.splits(id), Q.answers(id)],
         what: `One eval run or one replay: the model it ran on, the answerer and judge, the turn limit, and what it took in time, turns and tokens. For an eval run, the pass rate on each split. For a replay, the typical query and the slowest 5%, each query counted as often as the workload runs it, and the bytes the warehouse read. ${RANGE_NOTE}`,
-        headline: ([[m], sp]) => {
+        headline: ([[m], sp, ans]) => {
           if (!m) return 'This measurement is not in the history.'
           // A replay where most queries failed timed the few that ran: no number (history_model.py USABLE_REPLAY).
           if (m.kind === 'latency' && !usable(m)) return [b(notMeasured(m)), '. Its times, if any, are of the few queries that ran, so no run takes its number. The errors below say why.']
           if (m.kind === 'latency') return m.p50_ms == null ? 'This replay recorded no query time.' : [b(`Typical query ${secs(m.p50_ms)}`), `; the slowest 5% take ${secs(m.p95_ms)} or more. ${plural(m.queries ?? 0, 'query', 'queries')}${m.failed ? `, ${m.failed} failed` : ''}.`]
           const all = sp.find((x) => x.split === 'all')
-          return [b(`${of(m.passed, m.questions) ?? 'None'} right`), all?.low != null ? ` (${range(all.low, all.high)})` : '', m.not_scored ? `; ${m.not_scored} with no verdict` : '', '.']
+          const found = measurementSearch(ans)
+          return [b(`${of(m.passed, m.questions) ?? 'None'} right`), all?.low != null ? ` (${range(all.low, all.high)})` : '', m.not_scored ? `; ${m.not_scored} with no verdict` : '', '.', found ? ` ${found}` : '']
         },
         draw: ([[m], sp], body) => {
           if (!m) return put(body, state('This measurement is not in the history this version of the app reads. It may have been recorded after this version was built.'))
@@ -979,7 +980,8 @@ function measurementPage(s) {
         what: 'Each question answered once in this measurement, with the judge’s verdict, whether search found everything its key names, how long the answerer took, its turns, and the tokens it read (cache included; empty for a run before optimize-agents 0.0.37, which did not store them). Flipped means the other try on the same model got a different verdict. Open a row for the answer itself and the key it was scored against.',
         rows: ([rows]) => rows.map((a) => ({ ...a, tokens: a.input_tokens, result: a.no_golden ? '– Not scored: no usable key' : outcomeText(a.outcome), flip: a.flip_cause ? `Flipped: ${a.flip_cause_label || 'not classified'}` : '', search: searchShort(a) })),
         filter: { label: 'Show', initial: 'all', none: (o) => `No answer in this measurement is ${o.label.toLowerCase()}.`, options: [{ key: 'all', label: 'All', test: () => true }, { key: 'wrong', label: 'Wrong', test: (a) => a.outcome === 'wrong' },
-          { key: 'found_wrong', label: 'Wrong, search found everything', test: (a) => a.retrieval_group === 'found_wrong' }, { key: 'missed_wrong', label: 'Wrong, search missed something', test: (a) => a.retrieval_group === 'missed_wrong' }, { key: 'none', label: 'No verdict', test: (a) => a.outcome === 'no verdict' },
+          { key: 'found_wrong', label: 'Wrong, search found everything', test: (a) => a.retrieval_group === 'found_wrong' }, { key: 'missed_wrong', label: 'Wrong, search missed something', test: (a) => a.retrieval_group === 'missed_wrong' },
+          { key: 'missed', label: 'Search missed something', test: (a) => String(a.retrieval_group).startsWith('missed') }, { key: 'missed_right', label: 'Right, search missed something', test: (a) => a.retrieval_group === 'missed_right' }, { key: 'none', label: 'No verdict', test: (a) => a.outcome === 'no verdict' },
           { key: 'near', label: 'Near match', test: (a) => a.outcome === 'near match' }, { key: 'flipped', label: 'Flipped', test: (a) => Boolean(a.flip_cause) }, { key: 'right', label: 'Right', test: (a) => a.outcome === 'right' }] },
         columns: [{ key: 'key', label: 'Question', format: answerName }, { key: 'split', label: 'Split' }, { key: 'result', label: 'Verdict' }, { key: 'search', label: 'Search' }, { key: 'flip', label: 'Flip' },
           { key: 'seconds', label: 'Took', format: (v) => dur(v) ?? '', align: 'right' }, { key: 'turns', label: 'Turns', format: (v) => v ?? '', align: 'right' }, { key: 'tokens', label: 'Tokens read', format: (v) => count(v) ?? '', align: 'right' }],
@@ -995,9 +997,17 @@ function measurementPage(s) {
   ]
 }
 
-// Whether search found everything an answer's key names, in a word or two, with its recall when it missed.
+// How many of the entities an answer's key names search found: "2 of 3 entities found".
 const searchShort = (a) => (a.retrieval_group === 'not_checkable' ? 'Not checkable' : a.retrieval_group === 'not_scored' || !a.retrieval_group ? ''
-  : a.retrieval_group.startsWith('found') ? 'Found everything' : `Missed something${a.recall == null ? '' : ` (${pct(a.recall)} found)`}`)
+  : entitiesFound(a.entities_found, a.entities_needed) ?? (a.retrieval_group.startsWith('found') ? 'Found everything' : 'Missed something'))
+// The search line of one measurement, pooled over its checked answers: "search found 84% of the entities the
+// answers needed (210 of 250)". Null when no answer was checked.
+function measurementSearch(rows) {
+  const checked = arr(rows).filter((a) => SEARCH_GROUPS.some((g) => g.key === a.retrieval_group) && a.entities_needed)
+  const needed = checked.reduce((t, a) => t + Number(a.entities_needed), 0)
+  const found = checked.reduce((t, a) => t + Number(a.entities_found || 0), 0)
+  return needed ? `Search found ${pct(found / needed)} of the entities the answers needed (${found} of ${needed}).` : null
+}
 
 // ---- A key, shown to the person ----
 const show = (v) => (v === null || v === undefined ? '(empty)' : typeof v === 'object' ? JSON.stringify(v) : String(v))
@@ -1068,7 +1078,7 @@ function answerPage(s) {
             old ? null : part('The answer', a.answer_text ? h('pre', { class: 'text text--prose', text: a.answer_text }) : missing('The answerer gave no answer: it was cut off or it errored.')),
             old ? null : part('The final query', a.final_query ? h('pre', { class: 'text', text: a.final_query }) : missing('The answerer ran no query that succeeded.')),
             part(`The key it was scored against${scoredOn && String(scoredOn.revision) !== String(a.golden_revision ?? scoredOn.revision) ? ' (its newest revision; the one scored is no longer stored)' : ''}`, scoredOn ? keyView(scoredOn) : missing('This question has no key, so the answer could not be scored.')),
-            old ? null : part('What search found', req.length ? [h('p', { class: 'lead2__say', text: `${SEARCH_WORDS[a.retrieval_group] || 'Not scored'}. ${req.filter((e) => got.has(e)).length} of the ${req.length} entities the key depends on were returned to the answerer.${String(a.retrieval_group).startsWith('found') && req.some((e) => !got.has(e)) ? ' The key names alternatives here, and one of each is enough.' : ''}` }),
+            old ? null : part('What search found', req.length ? [h('p', { class: 'lead2__say', text: `${SEARCH_WORDS[a.retrieval_group] || 'Not scored'}. ${a.entities_needed ? `${cap(entitiesFound(a.entities_found, a.entities_needed))}: ${req.filter((e) => got.has(e)).length} of the ${req.length} entities the key lists were returned to the answerer.` : `${req.filter((e) => got.has(e)).length} of the ${req.length} entities the key depends on were returned to the answerer.`}${String(a.retrieval_group).startsWith('found') && req.some((e) => !got.has(e)) ? ' The key names alternatives here, and one of each is enough.' : ''}` }),
               h('ul', { class: 'entities' }, req.map((e) => h('li', {}, tone(got.has(e) ? '✓ ' : '✗ ', got.has(e) ? 'good' : 'bad'), e, got.has(e) ? '' : tone('  not delivered', 'bad'))))] : missing('The key names no entity of the model it depends on, so retrieval was not scored for this question.')))
         },
       }),

@@ -95,8 +95,9 @@ class Kinds(unittest.TestCase):
         _, _, r, _ = self.go("quality", on={"run": lambda: self.answer_run(self.run_dir, retrievalSplit=split)})
         self.assertEqual(r["number"]["retrieval"], split)
         self.assertTrue(r["reason"].startswith(
-            "Search found everything the answer needed for 1 of 2 cases. Of those, 1 was answered right. "
-            "On the other 1, search missed something the answer needed; 0 of those were right anyway."),
+            "Search found 50% of the entities each answer needed, on average over 2 cases. "
+            "It found every one for 1 case; 1 of those was answered right. "
+            "For the other 1 it missed something; 0 of those were right anyway."),
             r["reason"])
         self.assertLess(r["reason"].index("Search found"), r["reason"].index("Pass rate: 1 of 2"))
         # A run that stored no split says only the pass rate.

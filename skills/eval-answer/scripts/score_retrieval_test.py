@@ -908,17 +908,27 @@ class Split(unittest.TestCase):
         self.assertIsNone(score_retrieval.split_counts([(None, True)])["mean_recall"])
 
     def test_the_line_says_what_search_found_first(self):
-        c = score_retrieval.split_counts([(1.0, True)] * 37 + [(1.0, False)] * 4
-                                         + [(0.5, True)] * 2 + [(0.0, False)] * 7)
+        # The same example as the history app's words.test.mjs: the two must say the same sentence.
+        rows = ([(1.0, True, 5, 5)] * 37 + [(1.0, False, 5, 5)] * 4
+                + [(0.4, True, 2, 5)] * 2 + [(0.2, False, 1, 5)] + [(0.0, False, 0, 5)] * 6)
+        c = score_retrieval.split_counts(rows)
+        self.assertEqual((c["entities_found"], c["entities_needed"]), (210, 250))
         self.assertEqual(score_retrieval.split_line(c),
-                         "Search found everything the answer needed for 41 of 50 questions. "
-                         "Of those, 37 were answered right. On the other 9, search missed something "
-                         "the answer needed; 2 of those were right anyway. Overall, search delivered "
-                         "84% of the entities the answers needed.")  # (41 + 2 * 0.5) / 50
-        everything = score_retrieval.split_counts([(1.0, True), (1.0, False)])
+                         "Search found 84% of the entities the answers needed (210 of 250, over 50 questions). "
+                         "It found every one for 41 questions; 37 of those were answered right. "
+                         "For the other 9 it missed something; 2 of those were right anyway.")
+        everything = score_retrieval.split_counts([(1.0, True, 1, 1), (1.0, False, 2, 2)])
         self.assertEqual(score_retrieval.split_line(everything, "case"),
-                         "Search found everything the answer needed for 2 of 2 cases. "
-                         "Of those, 1 was answered right.")
+                         "Search found 100% of the entities the answers needed (3 of 3, over 2 cases). "
+                         "It found every one for 2 cases; 1 of those was answered right.")
+
+    def test_a_split_without_counts_says_the_mean(self):
+        c = score_retrieval.split_counts([(1.0, True), (0.5, False)])
+        self.assertNotIn("entities_needed", c)
+        self.assertTrue(score_retrieval.split_line(c, "case").startswith(
+            "Search found 75% of the entities each answer needed, on average over 2 cases."))
+        # One answer without counts makes the pool unknown, never a partial sum.
+        self.assertNotIn("entities_needed", score_retrieval.split_counts([(1.0, True, 1, 1), (0.5, False)]))
 
     def test_unchecked_answers_are_said_apart(self):
         c = score_retrieval.split_counts([(1.0, True), (None, False)])

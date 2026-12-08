@@ -1,7 +1,7 @@
 // node --test words.test.mjs : the app's number formats and words. Not copied into a package.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, SEARCH_GROUPS, SEARCH_WORDS } from './words.js'
+import { GLOSSARY, when, dur, secs, secsRange, secsChange, count, bytes, tokenWords, pct, of, range, between, plural, effectText, effectWithTokens, tokenChangeText, answerKey, outcomeText, changeLine, stabilityLine, errorText, sourceWords, queryLine, histogram, notScored, delta, selectionText, recentLine, rangesOverlap, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy, groupTries, tryWords, wasCut, withoutMoney, searchLine, searchHead, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS } from './words.js'
 
 test('times are UTC and never a raw timestamp', () => {
   assert.equal(when('2026-12-02T19:08:58.000Z'), 'Dec 2, 19:08')
@@ -238,18 +238,22 @@ test('an edit shows its token change beside its effect, and a large rise is said
 
 test('what search found leads, in the words of score_retrieval.split_line', () => {
   // The same example as score_retrieval_test.py's Split test: the two must say the same sentence.
-  const p = { found_right: 37, found_wrong: 4, missed_right: 2, missed_wrong: 7, not_checkable: 0, checked: 50, found: 41, mean_recall: 0.84 }
-  assert.equal(searchLine(p), 'Search found everything the answer needed for 41 of 50 questions. Of those, 37 were answered right. On the other 9, search missed something the answer needed; 2 of those were right anyway. Overall, search delivered 84% of the entities the answers needed.')
-  assert.equal(searchLine({ found_right: 1, found_wrong: 1, missed_right: 0, missed_wrong: 0, not_checkable: 0, checked: 2, found: 2, mean_recall: 1 }, 'case'),
-    'Search found everything the answer needed for 2 of 2 cases. Of those, 1 was answered right.')
-  assert.ok(searchLine({ found_right: 1, found_wrong: 0, missed_right: 0, missed_wrong: 0, not_checkable: 1, checked: 1, found: 1, mean_recall: 1 })
+  const p = { found_right: 37, found_wrong: 4, missed_right: 2, missed_wrong: 7, not_checkable: 0, checked: 50, found: 41, entities_needed: 250, entities_found: 210 }
+  assert.equal(searchLine(p), 'Search found 84% of the entities the answers needed (210 of 250, over 50 questions). It found every one for 41 questions; 37 of those were answered right. For the other 9 it missed something; 2 of those were right anyway.')
+  assert.equal(searchLine({ found_right: 1, found_wrong: 1, missed_right: 0, missed_wrong: 0, not_checkable: 0, checked: 2, found: 2, entities_needed: 3, entities_found: 3 }, 'case'),
+    'Search found 100% of the entities the answers needed (3 of 3, over 2 cases). It found every one for 2 cases; 1 of those was answered right.')
+  assert.ok(searchLine({ found_right: 1, found_wrong: 0, missed_right: 0, missed_wrong: 0, not_checkable: 1, checked: 1, found: 1, entities_needed: 2, entities_found: 2 })
     .endsWith('1 question could not be checked: the key names no entity, or a search response was not recorded.'))
   assert.equal(searchLine({ checked: 0, not_checkable: 1 }), 'Search was not checked: for the 1 question scored, the key names no entity or no search response was recorded.')
   assert.equal(searchLine({ checked: 0, not_checkable: 0 }), 'Search was not checked: no answer was scored.')
   assert.equal(searchLine(null), null)
-  assert.equal(searchHead(p), 'Search found everything the answer needed for 41 of 50 questions. Of those, 37 were answered right.')
+  assert.equal(searchHead(p), 'Search found 84% of the entities the answers needed (210 of 250, over 50 questions).')
+  assert.equal(entitiesFound(2, 3), '2 of 3 entities found')
+  assert.equal(entitiesFound(1, 1), '1 of 1 entity found')
+  assert.equal(entitiesFound(0, 0), null)
 })
 test('every group of the split has words, and the four are score_retrieval.SPLIT', () => {
+  assert.ok(!SEARCH_GROUPS.some((g) => /luck/i.test(g.who)))
   assert.deepEqual(SEARCH_GROUPS.map((g) => g.key), ['found_right', 'found_wrong', 'missed_right', 'missed_wrong'])
   for (const g of SEARCH_GROUPS) assert.match(g.who, /\.$/, g.key)
   for (const k of ['not_checkable', 'not_scored']) assert.ok(SEARCH_WORDS[k], k)

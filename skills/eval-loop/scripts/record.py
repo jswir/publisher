@@ -421,6 +421,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         # these were recorded; the history model then reads the two lists.
         ("retrieval", "varchar", ("complete", "short", "not_checkable", "")),
         ("retrieval_recall", "double", V),
+        # The same as counts: the needs the key names (a group of
+        # alternatives is one) and how many of them search delivered. The
+        # history app pools them into "k of n entities found".
+        ("retrieval_needed", "integer", V), ("retrieval_found", "integer", V),
         # The content of the key it was scored against (golden.content_sha).
         ("golden_sha", "varchar", V),
         # Terms the answer depended on that the model does not define, or
@@ -2083,7 +2087,7 @@ def answer_detail(run: pathlib.Path, events: list[dict], cases: dict[str, dict])
         calls = e.get("host_tool_uses")
         if calls is None and (e.get("n_get_context") is not None or e.get("n_execute") is not None):
             calls = (e.get("n_get_context") or 0) + (e.get("n_execute") or 0)
-        required = delivered = recall = None
+        required = delivered = recall = needed = found = None
         retrieval = "not_checkable"
         case = cases.get(e.get("qid")) or {}
         if score_retrieval.groups(case.get("expectedEntities") or {}):
@@ -2096,6 +2100,7 @@ def answer_detail(run: pathlib.Path, events: list[dict], cases: dict[str, dict])
                 recall = scored["recall"]
                 if recall is not None:
                     retrieval = "complete" if recall >= 1.0 else "short"
+                    needed, found = scored.get("n_required"), scored.get("n_found")
             except Exception:  # noqa: BLE001 -- a ledger this scorer cannot read: store none
                 retrieval = None
         out[k] = {"final_query": clip("answer", "final_query", e.get("final_query")),
@@ -2109,6 +2114,7 @@ def answer_detail(run: pathlib.Path, events: list[dict], cases: dict[str, dict])
                   "output_tokens": tokens(e.get("output_tokens")),
                   "entities_required": required, "entities_delivered": delivered,
                   "retrieval": retrieval, "retrieval_recall": recall,
+                  "retrieval_needed": needed, "retrieval_found": found,
                   "scorer": s.get("scorer") or ("llm" if s.get("verdict") else ""),
                   "judge_votes": s.get("judge_votes"), "judge_agree": s.get("judge_agree")}
     return out
