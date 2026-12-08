@@ -124,7 +124,7 @@ targets and a case with one otherwise weigh the same:
 | `recall` | required answers that came back for their own target, over required answers; exact ids only. A target with two required groups counts twice |
 | `recall_anywhere` | the same, counting an answer that came back under any target of the call |
 | `precision` | of the entities the labelled targets returned, the share that are required, acceptable or a labelled closest field. One ratio over all targets, and source cards count only for a `source` target |
-| `best_pick` | targets whose highest-relevance entity is a required answer. Entities tied at the top all count |
+| `best_pick` | targets whose first hit is a required answer: the target's first entity in the response's order, which is the engine's ranking. A required answer ranked second is a miss. A run from an older server that sent scores is read by score, with ties at the top counted |
 | `not_found` | `absent` targets that returned nothing, or only fields the label lists as `closest` or `acceptable` |
 
 `latency_p50_s`, `latency_p90_s` and `latency_p95_s` are the request times as the replay saw

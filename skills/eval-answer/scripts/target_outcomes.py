@@ -17,9 +17,12 @@ not need:
                Pooled over targets as one ratio (sum over sum), so a target
                that returned 30 fields weighs 30 times one that returned 1.
                Source cards count only for a `source` target.
-  best pick    the target's highest-relevance entity is a required answer.
-               Entities tied at the top all count, so a tie is right when any
-               of them is required.
+  best pick    the target's first hit is a required answer: its first entity
+               in the response's own order, which is the engine's ranking
+               (sources best first, each card's entities best first). A
+               response sends no score, so the position is the only rank.
+               A run stored by an older server that sent scores is read by
+               score instead, and entities tied at the top all count there.
   not found    a target labelled `absent` (the model holds nothing that
                answers it) returned nothing, or only fields its label lists as
                `closest` or `acceptable`. Anything else is a wrong pick.
@@ -69,7 +72,7 @@ def outcome(index: int, target: dict[str, Any], call: dict[str, Any]) -> dict[st
     own_set = set(own)
     everything = set((call.get("rankedSummary") or {}).get("entityIds") or [])
     labelled = bool(req) or absent
-    top = [e for e, r in got if got and r == got[0][1]] if got else []
+    top = first_hit(got)
     members = {e for g in req for e in g}
     return {
         "index": index,
@@ -99,6 +102,18 @@ def outcome(index: int, target: dict[str, Any], call: dict[str, Any]) -> dict[st
         "recall": (sum(1 for g in req if own_set & set(g)) / len(req)) if req else None,
         "precision": (len(own_set & ok) / len(own)) if (labelled and own) else None,
     }
+
+
+def first_hit(got: list[tuple[str, Any]]) -> list[str]:
+    """The entities that count as a target's top pick. With no scores, only
+    the first, so a required answer ranked second is a wrong pick. With
+    scores (a run from an older server), every entity tied at the top."""
+    if not got:
+        return []
+    r0 = got[0][1]
+    if not isinstance(r0, (int, float)):
+        return [got[0][0]]
+    return [e for e, r in got if r == r0]
 
 
 def outcomes(case: dict[str, Any], call: dict[str, Any]) -> list[dict[str, Any]]:

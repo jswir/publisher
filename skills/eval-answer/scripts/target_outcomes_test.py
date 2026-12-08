@@ -78,6 +78,14 @@ class Outcome(unittest.TestCase):
         self.assertTrue(to.outcome(1, t, tied)["best_pick_ok"])
         self.assertFalse(to.outcome(1, t, below)["best_pick_ok"])
 
+    def test_with_no_scores_the_first_hit_in_response_order_is_the_pick(self):
+        t = target("measure", "revenue", required=["measure:o:sales"])
+        second = call(hit("measure:o:count", ("revenue", None)), hit("measure:o:sales", ("revenue", None)))
+        first = call(hit("measure:o:sales", ("revenue", None)), hit("measure:o:count", ("revenue", None)))
+        row = to.outcome(1, t, second)
+        self.assertEqual((row["best_pick"], row["best_pick_ok"], row["recall"]), ("measure:o:count", False, 1.0))
+        self.assertTrue(to.outcome(1, t, first)["best_pick_ok"])
+
     def test_a_required_target_that_returned_nothing_has_a_wrong_best_pick(self):
         row = to.outcome(1, target("measure", "revenue", required=["measure:o:sales"]), call())
         self.assertEqual((row["best_pick_ok"], row["recall"], row["precision"]), (False, 0.0, None))
