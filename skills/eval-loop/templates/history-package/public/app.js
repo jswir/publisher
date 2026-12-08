@@ -115,6 +115,8 @@ const Q = {
   searchHits: (key) => one('search_hits', 'of_answer', 'answer_key', key),
   needs: (key) => one('retrieval_needs', 'of_answer', 'answer_key', key),
   messages: (key) => one('messages', 'of_answer', 'answer_key', key),
+  hostBuilds: (id) => one('host_builds', 'by_run', 'run_id', id),
+  hostBuildUnits: (id) => one('host_build_units', 'by_build', 'run_id', id),
   queryPairs: (id) => one('query_pairs', 'by_query', 'query_id', id),
   candidatePairs: (id) => one('query_pairs', 'by_query', 'candidate_id', id),
   forecastMeasured: (id) => one('forecast_measured', 'by_query', 'candidate_id', id),
@@ -1013,6 +1015,23 @@ function measurementPage(s) {
           { key: 'seconds', label: 'Took', format: (v) => dur(v) ?? '', align: 'right' }, { key: 'turns', label: 'Turns', format: (v) => v ?? '', align: 'right' }, { key: 'tokens', label: 'Tokens read', format: (v) => count(v) ?? '', align: 'right' }],
       }),
       queryTimes(id, { hideEmpty: true }),
+      tableBlock({
+        kicker: 'Builds on the host', queries: () => [Q.hostBuilds(id), Q.hostBuildUnits(id)], hideEmpty: true,
+        what: 'The builds the hosted package ran: its stored tables and its value indexes, newest first. A build that ran while this replay did may have slowed it. Counts are what each build made, kept from earlier, or could not make; what it could not make, and why, is listed under it. Empty counts mean the host listed the build without its plan.',
+        headline: ([bs]) => { const n = bs.filter((x) => isTrue(x.overlaps_replay)).length; return n ? `${plural(n, 'build')} ran while this replay did.` : null },
+        rows: ([bs, us]) => bs.map((x) => {
+          const not = us.filter((u) => u.build_id === x.build_id && Number(u.settled) === 1)
+          const n = (v) => (v == null ? '–' : v)
+          return { ...x, during: isTrue(x.overlaps_replay) ? 'Yes' : x.overlaps_replay == null ? '' : 'No',
+            took: x.build_ms != null ? dur(x.build_ms / 1000) : x.ended_at ? '' : 'Still running when listed',
+            tables: `${n(x.sources_built)} built, ${n(x.sources_reused)} kept, ${n(x.sources_failed)} failed, ${n(x.sources_refused)} refused`,
+            indexes: `${n(x.indexes_built)} built, ${n(x.indexes_reused)} kept, ${n(x.indexes_failed)} failed, ${n(x.indexes_skipped)} skipped`,
+            notMade: not.map((u) => `${u.unit_kind === 'index' ? 'Index' : 'Table'} ${u.name}: ${u.outcome}${u.reason ? ` (${u.reason})` : ''}`).join('; ') || (x.error ? errorText(x.error) : '') }
+        }),
+        columns: [{ key: 'build_number', label: 'Build', align: 'right' }, { key: 'status', label: 'Status' }, { key: 'version', label: 'Started by version' },
+          { key: 'started_at', label: 'Started', format: when }, { key: 'took', label: 'Took' }, { key: 'during', label: 'During this replay' },
+          { key: 'tables', label: 'Tables' }, { key: 'indexes', label: 'Indexes' }, { key: 'notMade', label: 'Not made, and why' }],
+      }),
       tableBlock({
         kicker: 'Diagnosed issues', queries: () => [Q.issues(id)], hideEmpty: true, open: { entity: 'question', key: 'qid' },
         what: 'What the diagnosis of this measurement’s failures found: each issue, the kind of gap, who owns the fix, and the questions it explains. The diagnosis prose is not stored; the run’s pull request or reply carries it.',

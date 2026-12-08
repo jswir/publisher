@@ -306,6 +306,7 @@ import costmodel  # noqa: E402
 import rules  # noqa: E402
 import search_rows  # noqa: E402
 import message_rows  # noqa: E402
+import host_build_rows  # noqa: E402
 # The tables that hold the eval set rather than a run's results.
 SET_TABLES = ("case", "golden", "review", "case_ask", "set_meta")
 # What one answer's verdict means: it passed, it failed, the judge said
@@ -520,6 +521,23 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("qid", "varchar", V), ("attempt", "integer", V), ("need", "varchar", V), ("kind", "varchar", V),
         ("found", "boolean", V), ("delivery", "varchar", ("exact", "alias", "in_docs", "missing", "")),
         ("miss_reason", "varchar", search_rows.MISS_REASONS), ("unmeasured", "boolean", V)]),
+    # The builds a hosted package ran, from the replay folder's host_builds.json
+    # (host_build_rows.py): one row per build run, and one per source or index
+    # it named. `overlaps_replay`: it ran while the replay did.
+    "host_build": (("run_id", "build_id"), [
+        ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("build_id", "varchar", V), ("build_number", "integer", V), ("trigger", "varchar", V),
+        ("status", "varchar", V), ("version", "varchar", V), ("started_at", "timestamp", V),
+        ("ended_at", "timestamp", V), ("build_ms", "double", V), ("overlaps_replay", "boolean", V),
+        ("partial_failure", "boolean", V), ("error", "varchar", V), ("has_plan", "boolean", V),
+        ("sources_built", "integer", V), ("sources_reused", "integer", V), ("sources_failed", "integer", V),
+        ("sources_refused", "integer", V), ("indexes_built", "integer", V), ("indexes_reused", "integer", V),
+        ("indexes_failed", "integer", V), ("indexes_skipped", "integer", V)]),
+    "host_build_unit": (("run_id", "build_id", "unit_kind", "name"), [
+        ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("build_id", "varchar", V), ("unit_kind", "varchar", host_build_rows.UNIT_KINDS),
+        ("name", "varchar", V), ("outcome", "varchar", host_build_rows.OUTCOMES),
+        ("reason", "varchar", V), ("message", "varchar", V)]),
     # Each answer's transcript, as the answerer saw it (message_rows.py): one
     # row per block, cut into pieces of message_rows.CHUNK characters.
     "message": (("run_id", "qid", "attempt", "seq", "part"), [
@@ -805,7 +823,8 @@ STORED_TEXT = {("answer", "final_query"): 4000, ("answer", "answer_text"): 2000,
                ("answer_override", "reason"): 500, ("timing", "error"): 1000, ("build", "error"): 1000,
                ("timing", "skipped"): 4000, ("timing_call", "error"): 4000,
                ("tool_call", "arguments"): 16000, ("tool_call", "error"): 4000,
-               ("search_target", "search_text"): 1000}
+               ("search_target", "search_text"): 1000, ("host_build_unit", "message"): 2000,
+               ("host_build", "error"): 1000}
 CUT = " […]"
 
 
@@ -2311,11 +2330,28 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
         write(a.out, "timing", rid, timings)
         write(a.out, "timing_call", rid, calls)
         write(a.out, "build", rid, build_rows(st, rid, cid, meta.get("materialization") or {}))
+        write_host_builds(a.out, base_row(st), rid, run, meta)
         write(a.out, "source_size", rid, replay_sizes(st, run, meta))
     if cid and (role in ("candidate", "confirm") or rerun):
         write(a.out, "candidate_run", f"{rid}_{role_code(link_role or role, cand)}", [{
             **base_row(st), "candidate_id": cid, "run_id": rid, "role": link_role or role}])
     return out
+
+
+def write_host_builds(out: pathlib.Path, base: dict, rid: str, run: pathlib.Path, meta: dict,
+                      batch: str | None = None) -> int:
+    """A replay's host_build and host_build_unit rows, from its folder's
+    host_builds.json (host_build_rows.py). None written without the file."""
+    builds, units = host_build_rows.run_rows(run, meta.get("started"),
+                                             meta.get("ended") or file_time(run / "run.json"))
+    if builds:
+        write(out, "host_build", batch or rid, [{**base, "run_id": rid, **b,
+                                                 "error": clip("host_build", "error", b.get("error"), one_line=True)}
+                                                for b in builds])
+        write(out, "host_build_unit", batch or rid,
+              [{**base, "run_id": rid, **u, "message": clip("host_build_unit", "message", u.get("message"))}
+               for u in units])
+    return len(builds)
 
 
 def timing_rows(base: dict, rid: str, run: pathlib.Path, meta: dict) -> tuple[list[dict], list[dict]]:
@@ -4070,7 +4106,7 @@ def cmd_backfill(a) -> int:
     """Store a target's runs again from their run folders, for the columns
     and tables added since they were recorded. A replay: `timing` (same keys,
     so a keyed load replaces each row, and a later file wins locally) and
-    `timing_call`. A quality run: its search tables (tool_call,
+    `timing_call`, and its host builds when its folder has host_builds.json. A quality run: its search tables (tool_call,
     search_target, search_hit, retrieval_need), scored against the set's
     cases as they are now. A run keeps its workflow run; one whose folder is
     not here is listed and left as it was."""
@@ -4090,7 +4126,7 @@ def cmd_backfill(a) -> int:
     for r in read_rows(rows_dir, "timing", target=a.target):
         stored.setdefault(r["run_id"], r)
     n = int(st.get("backfill_n", 0)) + 1
-    done, missing, calls = [], [], 0
+    done, missing, calls, hosted = [], [], 0, 0
     answered: dict[str, dict] = {}
     for r in read_rows(rows_dir, "answer", target=a.target):
         answered.setdefault(r["run_id"], r)
@@ -4122,11 +4158,14 @@ def cmd_backfill(a) -> int:
         # Named after the run's own batch, so it sorts after it and wins.
         write(a.out, "timing", f"{rid}_bf{n}", timings)
         write(a.out, "timing_call", f"{rid}_bf{n}", made)
+        hosted += write_host_builds(a.out, {"workflow_run_id": r.get("workflow_run_id") or None,
+                                            "target": a.target}, rid, run, meta, f"{rid}_bf{n}")
         done.append(rid)
         calls += len(made)
     st["backfill_n"] = n
     st.save()
-    print(f"# backfill: {len(done)} replay(s) stored again, with {calls} call row(s); "
+    print(f"# backfill: {len(done)} replay(s) stored again, with {calls} call row(s) "
+          f"and {hosted} host build row(s); "
           f"{len(searched)} quality run(s), with {tool_rows} tool call row(s)"
           + (f"; not here, left as they were: {', '.join(missing)}" if missing else "")
           + ". Load them to replace the stored rows.", file=sys.stderr)

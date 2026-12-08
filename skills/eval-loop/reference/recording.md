@@ -70,6 +70,14 @@ Storage holds two kinds of rows:
     it ended. What it cost is the sum of its answers' `cost_usd`.
   - Per replayed query: its error as one line (1,000), its text (4,000), its fastest repeat (with the
     slowest, its noise band) and how often the workload says it ran.
+  - Per hosted replay, the builds the host ran (`host_build`,
+    `host_build_unit`, `scripts/host_build_rows.py`): each build run with its
+    status, version, times and counts, `overlaps_replay` when it ran while
+    the replay did, and each table or index it could not make, with why
+    (2,000). A replay cannot see these through the query API: save the
+    package's build runs, as your host's setup lists them, as JSON to
+    `host_builds.json` in the replay's folder, then record or backfill it.
+    No file, no rows: the builds are unknown, not none.
   - Per answer, what it searched for and got back (`scripts/search_rows.py`):
     each MCP call in order with its arguments (16,000) (`tool_call`); each
     search target, kept when nothing came back (`search_target`); each entity
@@ -108,7 +116,7 @@ by itself; with a loader command, pass `--rows` with the rows to blank.
 **Storing older runs again.** `R backfill --target T` stores each of the
 target's replays and quality runs again from its run folder, for the columns
 and tables added since it was recorded (`timing`'s path-report columns,
-`timing_call`; a quality run's search tables, scored against the set's cases
+`timing_call`, and host builds from a `host_builds.json`; a quality run's search tables, scored against the set's cases
 as they are now, and its transcripts). Each keeps its workflow run and its keys, so a load
 replaces the stored rows. A run whose folder is not on this machine is named
 and left as it was. It

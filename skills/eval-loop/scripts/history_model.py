@@ -2250,6 +2250,33 @@ source: builds is {db}.sql(\"\"\"{build}\"\"\") extend {{
   }}
 }}
 
+// The builds a hosted package ran, per replay (host_build_rows.py): each build
+// run, newest first, with what it built, reused, failed or skipped, and
+// `overlaps_replay` when it ran while the replay did. Filtered by run_id.
+source: host_builds is {db}.sql(\"\"\"{host_build}\"\"\") extend {{
+  primary_key: `key`
+  measure: overlapping_count is count() {{ where: overlaps_replay }}
+  view: by_run is {{
+    select: build_id, build_number, `trigger`, status, version, started_at, ended_at, build_ms, overlaps_replay,
+      partial_failure, error, has_plan, sources_built, sources_reused, sources_failed, sources_refused,
+      indexes_built, indexes_reused, indexes_failed, indexes_skipped, run_id
+    order_by: started_at desc
+    limit: 500
+  }}
+}}
+
+// Each source and index a host build named, with what happened to it and why.
+// Filtered by run_id and build_id. A refused, failed or skipped one first.
+source: host_build_units is {db}.sql(\"\"\"{host_build_unit}\"\"\") extend {{
+  primary_key: `key`
+  dimension: settled is pick 0 when outcome = 'built' or outcome = 'reused' else 1
+  view: by_build is {{
+    select: unit_kind, name, outcome, reason, message, settled, build_id, run_id
+    order_by: settled desc, unit_kind, name
+    limit: 2000
+  }}
+}}
+
 // Each target's prices: its newest price card (`basis` price_card), the
 // set's [performance] prices as a run last priced its options, else public
 // list prices (`basis` list_price) for a target with history and no card.
