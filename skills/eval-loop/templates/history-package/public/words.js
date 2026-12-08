@@ -118,6 +118,22 @@ export function passedOver(v) {
   }).join(' ')
 }
 /** What one call of a replay was for (history.malloy's timing_calls `role`). */
+/** Why search did not deliver a need the key names (search_rows.py). */
+export const MISS_REASON = {
+  never_asked: 'Never asked: no search of its kind was sent, so it could not come back. The agent’s search wording (phrase detection) is the place to look.',
+  undecided: 'Asked, not returned: a search of its kind was sent and it did not come back. Either the model’s docs do not say what the question asks, or the search wording was off.',
+}
+/** How a get_context call searched. */
+export const SEARCH_MODE = { ranked: 'searched', enumerated: 'listed a type', listing: 'listed what is there' }
+/** One search target as a line: its type and text, and what came back for it. */
+export function targetLine(t) {
+  const what = `${t.target_type || 'any'}: ${t.search_text ? `“${t.search_text}”` : '(no text: every one of the type)'}`
+  if (t.entities_returned === null || t.entities_returned === undefined) return what
+  const n = Number(t.entities_returned)
+  if (!n) return `${what} · nothing came back`
+  const need = Number(t.required_returned) || 0
+  return `${what} · ${plural(n, 'entity', 'entities')} back${need ? `, ${need} the key needs` : ''}`
+}
 export const CALL_ROLE = { warmup: 'Warm-up, not timed', timed: 'Timed', other: 'Sent again: a cache-buster, or an --as-of form that did not run' }
 /** A count of tokens as "950", "45k" or "1.2M"; null for none. */
 export function count(n) {

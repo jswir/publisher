@@ -72,6 +72,9 @@ views and lays out what they return:
   log_samples -> by_window          each read of the logs, and the asks of stored questions in it
   timings -> by_query, latest_replay, query_history, traffic_by_source, traffic_by_query;
   timing_calls -> of_query          every call a replay sent for one query
+  tool_calls, search_targets, search_hits, retrieval_needs -> of_answer
+                                    what one answer searched for, what came back, and each
+                                    need it missed with why (retrieval_needs -> by_reason)
   query_pairs -> totals, by_query   a latency candidate against its base, per query
   forecast_measured -> totals, by_query
                                     the simulator's forecast per query beside what was measured
@@ -1684,6 +1687,78 @@ source: timing_calls is {db}.sql(\"\"\"{timing_call}\"\"\") extend {{
       run_id, query_id
     order_by: started_at, seq
     limit: 500
+  }}
+}}
+
+// What one answer searched for and got back (search_rows.py), each filtered
+// by run_id, qid and attempt. Ranks are positions, never scores.
+//
+// Every MCP call the answerer made, in order.
+source: tool_calls is {db}.sql(\"\"\"{tool_call}\"\"\") extend {{
+  primary_key: `key`
+  // The answer's own key (answers.key), to open one answer's rows.
+  dimension: answer_key is concat(run_id, '|', qid, '|', attempt::string)
+  measure:
+    call_count is count()
+    search_count is count() {{ where: tool = 'get_context' }}
+    error_count is count() {{ where: error is not null and error != '' }}
+  view: of_answer is {{
+    select: seq, tool, `mode`, arguments, error, retrieval_mode, entities_returned, unmeasured
+    order_by: seq
+    limit: 500
+  }}
+}}
+
+// Each search target of each get_context call, kept when it got nothing.
+source: search_targets is {db}.sql(\"\"\"{search_target}\"\"\") extend {{
+  primary_key: `key`
+  // The answer's own key (answers.key), to open one answer's rows.
+  dimension: answer_key is concat(run_id, '|', qid, '|', attempt::string)
+  view: of_answer is {{
+    select: seq, target_index, target_type, search_text, example_values, entities_returned,
+      required_returned, attribution
+    order_by: seq, target_index
+    limit: 1000
+  }}
+}}
+
+// Each entity a call returned, under the target it came back for (target
+// 0: it matched no target). Sources in the order they arrived; within one,
+// the target's entities best first.
+source: search_hits is {db}.sql(\"\"\"{search_hit}\"\"\") extend {{
+  primary_key: `key`
+  // The answer's own key (answers.key), to open one answer's rows.
+  dimension: answer_key is concat(run_id, '|', qid, '|', attempt::string)
+  view: of_answer is {{
+    select: seq, target_index, source_rank, `source`, entity_rank_in_target, entity_id, entity_kind,
+      is_required, `position`
+    order_by: seq, target_index, source_rank, entity_rank_in_target
+    limit: 5000
+  }}
+}}
+
+// Each need the key names, delivered or not. A miss is `never_asked` (no
+// target of its kind was sent) or `undecided` (one was, and it did not come
+// back: the docs or the wording, for a person to judge). Filter by run_id,
+// qid and attempt for one answer; unfiltered, the reasons across runs.
+source: retrieval_needs is {db}.sql(\"\"\"{retrieval_need}\"\"\") extend {{
+  primary_key: `key`
+  // The answer's own key (answers.key), to open one answer's rows.
+  dimension: answer_key is concat(run_id, '|', qid, '|', attempt::string)
+  measure:
+    need_count is count()
+    found_count is count() {{ where: found }}
+    never_asked_count is count() {{ where: miss_reason = 'never_asked' }}
+    undecided_count is count() {{ where: miss_reason = 'undecided' }}
+  view: of_answer is {{
+    select: need, kind, found, delivery, miss_reason, unmeasured
+    order_by: found, need
+    limit: 500
+  }}
+  view: by_reason is {{
+    group_by: miss_reason
+    aggregate: need_count
+    order_by: need_count desc
   }}
 }}
 

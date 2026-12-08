@@ -42,7 +42,7 @@
 // sentences from them. It shows answer keys: the app is for the people optimizing, and only modelers can open the
 // package. (The scripts an agent runs never print one.) DOM calls only: no model value passes through innerHTML.
 import { dataApp, block as kitBlock, dataTable, pageHead, blocks, h as kitH, query as kitQuery, S, C, store } from './kit/kit.js'
-import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords, CALL_ROLE, passedOver, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, changeLine, stabilityLine, errorText, sourceWords,
+import { GLOSSARY, when, clock, day, dur, secs, secsRange, secsChange, pairWords, CALL_ROLE, passedOver, MISS_REASON, SEARCH_MODE, targetLine, count, bytes, tokenWords, pct, of, range, outcomeText, plural, effectText, effectWithTokens, tokenChangeText, answerKey, changeLine, stabilityLine, errorText, sourceWords,
   queryLine, histogram, parse, notScored, delta, isTrue, selectionText, recentLine, rangesOverlap, METRIC_WORDS, MIN_HEADLINE, qualityHeadline, requestSummary, runOutcome, stoppedEarly, rejectedWhy,
   groupTries, tryWords, wasCut, withoutMoney, searchHead, searchRest, entitiesFound, SEARCH_GROUPS, SEARCH_WORDS } from './words.js'
 
@@ -110,6 +110,10 @@ const Q = {
   changes: (id) => one('candidate_evidence', 'by_change', 'candidate_id', id),
   query: (id) => one('timings', 'query_history', 'query_id', id),
   calls: (id) => one('timing_calls', 'of_query', 'query_id', id),
+  toolCalls: (key) => one('tool_calls', 'of_answer', 'answer_key', key),
+  searchTargets: (key) => one('search_targets', 'of_answer', 'answer_key', key),
+  searchHits: (key) => one('search_hits', 'of_answer', 'answer_key', key),
+  needs: (key) => one('retrieval_needs', 'of_answer', 'answer_key', key),
   queryPairs: (id) => one('query_pairs', 'by_query', 'query_id', id),
   candidatePairs: (id) => one('query_pairs', 'by_query', 'candidate_id', id),
   forecastMeasured: (id) => one('forecast_measured', 'by_query', 'candidate_id', id),
@@ -1101,6 +1105,49 @@ function answerPage(s) {
             part(`The key it was scored against${scoredOn && String(scoredOn.revision) !== String(a.golden_revision ?? scoredOn.revision) ? ' (its newest revision; the one scored is no longer stored)' : ''}`, scoredOn ? keyView(scoredOn) : missing('This question has no key, so the answer could not be scored.')),
             old ? null : part('What search found', req.length ? [h('p', { class: 'lead2__say', text: `${SEARCH_WORDS[a.retrieval_group] || 'Not scored'}. ${a.entities_needed ? `${cap(entitiesFound(a.entities_found, a.entities_needed))}: ${req.filter((e) => got.has(e)).length} of the ${req.length} entities the key lists were returned to the answerer.` : `${req.filter((e) => got.has(e)).length} of the ${req.length} entities the key depends on were returned to the answerer.`}${String(a.retrieval_group).startsWith('found') && req.some((e) => !got.has(e)) ? ' The key names alternatives here, and one of each is enough.' : ''}` }),
               h('ul', { class: 'entities' }, req.map((e) => h('li', {}, tone(got.has(e) ? '✓ ' : '✗ ', got.has(e) ? 'good' : 'bad'), e, got.has(e) ? '' : tone('  not delivered', 'bad'))))] : missing('The key names no entity of the model it depends on, so retrieval was not scored for this question.')))
+        },
+      }),
+      block({
+        kicker: 'What search missed, and why', period: false, allowEmpty: true, reserve: 160, queries: () => [Q.needs(key), Q.searchTargets(key)],
+        what: 'Each entity the key needs (alternatives count once), whether search returned it to the answerer, and for each one it missed, why. Never asked: no search of that kind was sent. Asked, not returned: one was, and the entity did not come back; the model’s docs or the search wording is at fault, and a person decides which. The searches of the same kind that were sent are listed beside it.',
+        headline: ([needs]) => { const miss = needs.filter((n) => n.found === false); return needs.length ? (miss.length ? [b(plural(miss.length, 'need')), ` of ${needs.length} missed: ${miss.filter((n) => n.miss_reason === 'never_asked').length} never asked, ${miss.filter((n) => n.miss_reason === 'undecided').length} asked and not returned.`] : `Search returned every one of the ${plural(needs.length, 'need')} the key names.`) : null },
+        draw: ([needs, targets], body) => {
+          if (!needs.length) return hide(body)
+          const sent = (kind) => targets.filter((t) => kind.split(',').some((k) => t.target_type === k || (k === 'dimension' && t.target_type === 'dimensional_value') || (k === 'query' && t.target_type === 'view'))).map((t) => targetLine(t))
+          put(body,
+            needs.some((n) => n.unmeasured) ? missing('A search response of this answer was not recorded, so what it returned is unknown, and no need is called missed.') : null,
+            plainTable(needs, [{ label: 'Needed', cell: (n) => n.need }, { label: 'Returned', cell: (n) => (n.found === true ? tone('✓ yes', 'good') : n.found === false ? tone('✗ no', 'bad') : 'unknown') },
+              { label: 'Why not', optional: true, cell: (n) => MISS_REASON[n.miss_reason] || '' },
+              { label: 'Searches of its kind that were sent', optional: true, cell: (n) => (n.found === false ? (sent(n.kind).join('; ') || 'none') : '') }]))
+        },
+      }),
+      block({
+        kicker: 'Every call it made', period: false, allowEmpty: true, reserve: 200, queries: () => [Q.toolCalls(key), Q.searchTargets(key), Q.searchHits(key)],
+        what: 'Each tool call the answerer made, in order. Under each search, each search target, then what came back for it: the sources in the order they arrived and, within each, that target’s entities best first. ✓ marks an entity the key needs. The order is the ranking: search sends no score. Sources that matched no target are listed after the targets.',
+        headline: ([calls]) => (calls.length ? [b(plural(calls.length, 'call')), `: ${plural(calls.filter((c) => c.tool === 'get_context').length, 'search', 'searches')}, ${plural(calls.filter((c) => c.tool === 'execute_query').length, 'query', 'queries')}${calls.some((c) => c.error) ? `, ${plural(calls.filter((c) => c.error).length, 'error')}` : ''}.`] : null),
+        draw: ([calls, targets, hits], body) => {
+          if (!calls.length) return put(body, missing('No call of this answer is stored: it was measured before search and tool calls were recorded, and its run folder was not loaded again.'))
+          const ents = (seq, i) => {
+            const mine = hits.filter((x) => Number(x.seq) === Number(seq) && Number(x.target_index) === i)
+            const bySource = new Map()
+            for (const x of mine) { if (!bySource.has(x.source)) bySource.set(x.source, []); bySource.get(x.source).push(x) }
+            return [...bySource.entries()].map(([src, xs]) => h('li', {}, h('b', { text: src }), ': ', ...xs.flatMap((x, k) => [k ? ', ' : '', x.is_required ? tone(`✓ ${x.entity_id.split(':').slice(2).join(':')}`, 'good') : x.entity_id.split(':').slice(2).join(':') || x.entity_kind])))
+          }
+          put(body, h('ol', { class: 'calls' }, calls.map((c) => {
+            let args = {}
+            try { args = JSON.parse(c.arguments || '{}') } catch { args = {} }
+            if (c.tool !== 'get_context') {
+              return h('li', {}, h('b', { text: c.tool }), c.error ? [' · ', tone(`failed: ${c.error}`, 'bad')] : '',
+                args.query ? more('The query', h('pre', { class: 'text', text: args.query })) : null)
+            }
+            const ts = targets.filter((t) => Number(t.seq) === Number(c.seq))
+            const loose = hits.filter((x) => Number(x.seq) === Number(c.seq) && Number(x.target_index) === 0 && x.entity_kind === 'source')
+            return h('li', {}, h('b', { text: 'get_context' }), ` · ${SEARCH_MODE[c.mode] || 'searched'}`, c.entities_returned != null ? ` · ${plural(Number(c.entities_returned), 'entity', 'entities')} back` : '',
+              c.error ? [' · ', tone(`failed: ${c.error}`, 'bad')] : '',
+              c.unmeasured ? missing('Its response was not recorded, so what came back is unknown.') : null,
+              ts.length ? h('ul', {}, ts.map((t) => h('li', {}, targetLine(t), h('ul', {}, ents(c.seq, Number(t.target_index)))))) : null,
+              loose.length ? h('p', { class: 'lead2__say', text: `Sources that came back for no target, in order: ${loose.map((x) => x.source).join(', ')}.` }) : null)
+          })))
         },
       }),
       block({

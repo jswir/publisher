@@ -70,6 +70,15 @@ Storage holds two kinds of rows:
     it ended. What it cost is the sum of its answers' `cost_usd`.
   - Per replayed query: its error as one line (1,000), its text (4,000), its fastest repeat (with the
     slowest, its noise band) and how often the workload says it ran.
+  - Per answer, what it searched for and got back (`scripts/search_rows.py`):
+    each MCP call in order with its arguments (16,000) (`tool_call`); each
+    search target, kept when nothing came back (`search_target`); each entity
+    returned, under the target it came back for, with its source's place in
+    the response and its rank in that source (`search_hit`; target 0 is what
+    matched no target); and each need of the key, whether search delivered
+    it and, if not, why (`retrieval_need`: `never_asked`, no search of its
+    kind was sent; `undecided`, one was and it did not come back). Ranks are
+    positions: search sends no score.
   - Per diagnosed issue: its kind (`code`, one of eval-diagnose's codes, or
     `OTHER`) and `issue_key`, which names the same gap in every run.
   - Per keep-rule round: what it decided, the statistic it decided on, and
@@ -80,7 +89,8 @@ Storage holds two kinds of rows:
   - Per step: a label R writes ("Baseline, run a of check 1"). A command's
     label is its name, never its arguments or output.
 
-  Nothing else an agent wrote is stored: no transcript, no diagnosis prose,
+  Nothing else an agent wrote is stored: no transcript beyond each call's
+  arguments, no diagnosis prose,
   no rejection note. An answer that passed states its golden, and a judge's
   reason can quote one, so these rows are as private as the goldens. You do
   not read them: not the `answer` CSVs in `<out>`, and not the history package's
@@ -92,11 +102,13 @@ answer, the judge's reason and the model gaps) under the same keys, so a load
 replaces the stored rows; verdicts and numbers stay. It reads local storage
 by itself; with a loader command, pass `--rows` with the rows to blank.
 
-**Storing older replays again.** `R backfill --target T` stores each of the
-target's replays again from its run folder, for the columns and tables added
-since it was recorded (`timing`'s path-report columns, `timing_call`). Each
-keeps its workflow run and its keys, so a load replaces the stored rows. A
-replay whose folder is not on this machine is named and left as it was. It
+**Storing older runs again.** `R backfill --target T` stores each of the
+target's replays and quality runs again from its run folder, for the columns
+and tables added since it was recorded (`timing`'s path-report columns,
+`timing_call`; a quality run's search tables, scored against the set's cases
+as they are now). Each keeps its workflow run and its keys, so a load
+replaces the stored rows. A run whose folder is not on this machine is named
+and left as it was. It
 reads local storage and the set's `runs/` by itself; otherwise pass `--rows`
 and `--runs`.
 

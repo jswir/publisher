@@ -304,6 +304,7 @@ SERVING_STATES = ("serves", "awaiting_build", "live")
 from set_store import CASE_STATES, GOLDEN_STATUSES, REVIEW_DECISIONS  # noqa: E402
 import costmodel  # noqa: E402
 import rules  # noqa: E402
+import search_rows  # noqa: E402
 # The tables that hold the eval set rather than a run's results.
 SET_TABLES = ("case", "golden", "review", "case_ask", "set_meta")
 # What one answer's verdict means: it passed, it failed, the judge said
@@ -487,6 +488,37 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("started_at", "timestamp", V), ("ended_at", "timestamp", V), ("ms", "double", V),
         ("round_trip_ms", "double", V), ("correlation_id", "varchar", V), ("bytes", "bigint", V),
         ("error", "varchar", V), ("table_id", "varchar", V), ("tier", "varchar", V)]),
+    # What each answer searched for and got back (search_rows.py has the
+    # rules). One row per MCP call the answerer made, in order.
+    "tool_call": (("run_id", "qid", "attempt", "seq"), [
+        ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("qid", "varchar", V), ("attempt", "integer", V), ("seq", "integer", V),
+        ("tool", "varchar", V), ("mode", "varchar", search_rows.MODES), ("arguments", "varchar", V),
+        ("error", "varchar", V), ("retrieval_mode", "varchar", V), ("entities_returned", "integer", V),
+        # A get_context response that was not recorded: what it returned is unknown.
+        ("unmeasured", "boolean", V)]),
+    # One row per search target of a get_context call, kept when it got nothing.
+    "search_target": (("run_id", "qid", "attempt", "seq", "target_index"), [
+        ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("qid", "varchar", V), ("attempt", "integer", V), ("seq", "integer", V),
+        ("target_index", "integer", V), ("target_type", "varchar", V), ("search_text", "varchar", V),
+        ("example_values", "varchar", V), ("entities_returned", "integer", V),
+        ("required_returned", "integer", V), ("attribution", "varchar", ("server", "kind", ""))]),
+    # One row per entity a call returned, under the target it was returned
+    # for (target 0: matched no target). Ranks are positions, never scores.
+    "search_hit": (("run_id", "qid", "attempt", "seq", "target_index", "entity_id"), [
+        ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("qid", "varchar", V), ("attempt", "integer", V), ("seq", "integer", V),
+        ("target_index", "integer", V), ("entity_id", "varchar", V), ("entity_kind", "varchar", V),
+        ("source", "varchar", V), ("source_rank", "integer", V), ("entity_rank_in_target", "integer", V),
+        ("position", "integer", V), ("is_required", "boolean", V), ("relevance", "double", V)]),
+    # One row per need the key names (a group of alternatives is one):
+    # delivered or not, and why not.
+    "retrieval_need": (("run_id", "qid", "attempt", "need"), [
+        ("run_id", "varchar", V), ("workflow_run_id", "varchar", V), ("target", "varchar", V),
+        ("qid", "varchar", V), ("attempt", "integer", V), ("need", "varchar", V), ("kind", "varchar", V),
+        ("found", "boolean", V), ("delivery", "varchar", ("exact", "alias", "in_docs", "missing", "")),
+        ("miss_reason", "varchar", search_rows.MISS_REASONS), ("unmeasured", "boolean", V)]),
     # `issue_id` is the diagnosis's own id, new each run. `issue_key` names
     # the same gap from run to run: a hash of its target, code and component.
     "issue": (("run_id", "issue_id", "qid"), [
@@ -763,7 +795,9 @@ STORED_TEXT = {("answer", "final_query"): 4000, ("answer", "answer_text"): 2000,
                ("answer", "judge_reason"): 4000, ("timing", "query_text"): 4000,
                ("candidate", "title"): 200, ("candidate", "summary"): 2000, ("step", "label"): 120,
                ("answer_override", "reason"): 500, ("timing", "error"): 1000, ("build", "error"): 1000,
-               ("timing", "skipped"): 4000, ("timing_call", "error"): 4000}
+               ("timing", "skipped"): 4000, ("timing_call", "error"): 4000,
+               ("tool_call", "arguments"): 16000, ("tool_call", "error"): 4000,
+               ("search_target", "search_text"): 1000}
 CUT = " […]"
 
 
@@ -2147,6 +2181,28 @@ def answer_detail(run: pathlib.Path, events: list[dict], cases: dict[str, dict])
     return out
 
 
+def search_tables(base: dict, rid: str, run: pathlib.Path, cases: dict[str, dict]) -> dict[str, list[dict]]:
+    """A quality run's tool_call, search_target, search_hit and
+    retrieval_need rows (search_rows.py), text cut to STORED_TEXT."""
+    from ledger import read_jsonl
+    got = search_rows.rows(read_jsonl(run / "events.jsonl"), cases)
+    for r in got["tool_call"]:
+        r["arguments"] = clip("tool_call", "arguments", r["arguments"])
+        r["error"] = clip("tool_call", "error", r["error"])
+    for r in got["search_target"]:
+        r["search_text"] = clip("search_target", "search_text", r["search_text"])
+    return {t: [{**base, "run_id": rid, **r} for r in rows] for t, rows in got.items()}
+
+
+def write_searches(out: pathlib.Path, base: dict, rid: str, run: pathlib.Path, cases: dict[str, dict],
+                   batch: str | None = None) -> int:
+    """Write a quality run's search tables; returns the tool_call rows written."""
+    tables = search_tables(base, rid, run, cases)
+    for t, rows in tables.items():
+        write(out, t, batch or rid, rows)
+    return len(tables["tool_call"])
+
+
 def write_issues(a, st: State, run: pathlib.Path, batch: str) -> None:
     from ledger import read_jsonl
     events = read_jsonl(run / "events.jsonl")
@@ -2237,6 +2293,7 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
             **q["detail"].get((r["qid"], r.get("sample")), {})} for r in rows])
         if (run / "events.jsonl").is_file():
             write_issues(a, st, run, rid)
+            write_searches(a.out, base_row(st), rid, run, sc)
         out.update({k: v for k, v in q.items() if k not in ("rows", "detail")})
     else:
         timings, calls = timing_rows(base_row(st), rid, run, meta)
@@ -3960,7 +4017,8 @@ def cmd_override(a) -> int:
 
 
 REDACTED = (("answer", ("final_query", "answer_text", "judge_reason", "model_gap")),
-            ("answer_override", ("reason",)))
+            ("answer_override", ("reason",)), ("tool_call", ("arguments", "error")),
+            ("search_target", ("search_text", "example_values")))
 
 
 def cmd_redact(a) -> int:
@@ -3998,11 +4056,13 @@ def cmd_redact(a) -> int:
 
 
 def cmd_backfill(a) -> int:
-    """Store a target's replays again from their run folders, for the
-    columns and tables added since they were recorded: `timing` (same keys,
+    """Store a target's runs again from their run folders, for the columns
+    and tables added since they were recorded. A replay: `timing` (same keys,
     so a keyed load replaces each row, and a later file wins locally) and
-    `timing_call`. A replay keeps its workflow run; one whose folder is not
-    here is listed and left as it was."""
+    `timing_call`. A quality run: its search tables (tool_call,
+    search_target, search_hit, retrieval_need), scored against the set's
+    cases as they are now. A run keeps its workflow run; one whose folder is
+    not here is listed and left as it was."""
     st = State.load(a.out)
     rows_dir = a.rows
     if rows_dir is None:
@@ -4020,6 +4080,22 @@ def cmd_backfill(a) -> int:
         stored.setdefault(r["run_id"], r)
     n = int(st.get("backfill_n", 0)) + 1
     done, missing, calls = [], [], 0
+    answered: dict[str, dict] = {}
+    for r in read_rows(rows_dir, "answer", target=a.target):
+        answered.setdefault(r["run_id"], r)
+    import set_store
+    cases_file = a.set_dir / "cases.jsonl" if a.set_dir else None
+    cases = {c["qid"]: c for c in set_store.read_jsonl(cases_file)} \
+        if cases_file and cases_file.is_file() else {}
+    searched, tool_rows = [], 0
+    for rid, r in sorted(answered.items()):
+        run = runs / rid
+        if not (run / "events.jsonl").is_file():
+            missing.append(rid)
+            continue
+        tool_rows += write_searches(a.out, {"workflow_run_id": r.get("workflow_run_id") or None,
+                                            "target": a.target}, rid, run, cases, f"{rid}_bf{n}")
+        searched.append(rid)
     for rid, r in sorted(stored.items()):
         run = runs / rid
         try:
@@ -4039,7 +4115,8 @@ def cmd_backfill(a) -> int:
         calls += len(made)
     st["backfill_n"] = n
     st.save()
-    print(f"# backfill: {len(done)} replay(s) stored again, with {calls} call row(s)"
+    print(f"# backfill: {len(done)} replay(s) stored again, with {calls} call row(s); "
+          f"{len(searched)} quality run(s), with {tool_rows} tool call row(s)"
           + (f"; not here, left as they were: {', '.join(missing)}" if missing else "")
           + ". Load them to replace the stored rows.", file=sys.stderr)
     return 0
@@ -5059,7 +5136,7 @@ def parser() -> argparse.ArgumentParser:
     rd.add_argument("--rows", type=pathlib.Path, default=None,
                     help="the stored rows to blank; default: local storage's folder")
 
-    bf = P("backfill", "store a target's replays again from their run folders, for columns and tables added since")
+    bf = P("backfill", "store a target's replays and quality runs again from their run folders, for columns and tables added since")
     bf.add_argument("--target", required=True)
     bf.add_argument("--runs", type=pathlib.Path, default=None,
                     help="the folder of run folders; default: the set's workdir runs/")
