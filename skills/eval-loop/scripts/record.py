@@ -114,9 +114,10 @@ What is stored, and what is not:
   stopped early, why as one code (`R end --reason`). An answer that
   passed states its golden, so these rows are as private as the goldens:
   only the history package's model reads them. The history app shows goldens to
-  the person; nothing R prints holds one. Nothing else an agent wrote is
-  stored: no transcript, diagnosis prose or rejection note. Those stay in
-  the run folder and <out>/notes/<candidate>.md.
+  the person; nothing R prints holds one. Each answer's transcript is
+  stored too (`message`, message_rows.py), as private as the goldens.
+  Nothing else an agent wrote is stored: no diagnosis prose or rejection
+  note. Those stay in the run folder and <out>/notes/<candidate>.md.
 
 Every measurement first checks what the model server serves (`served_guards`):
 no package with models but the target, no stored table named in the target's
