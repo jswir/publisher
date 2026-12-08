@@ -234,6 +234,34 @@ run fewer, replay a smaller written workload (`R measure --workload <file>`),
 or pass `query-replay`'s own `--only <qid>` after `--`. Keep the 3
 repeats: a replay is compared only with one replayed the same way.
 
+## An extract, dry-run locally
+
+A local server with no managed DuckLake destination cannot load a package
+that declares `#(extract)`. The dry run fails with `extract-into-invalid` (no
+managed DuckLake connection by the `into=` name) or
+`extract-destination-unconfigured` (one, but no storage destination over its
+catalog). Both are declaration findings: they fail the whole load, before
+any origin is described. `simulate` says so on its "dry run:" line.
+
+To check an extract locally, give the environment both halves over one
+DuckLake catalog. The catalog must be a Postgres database: Publisher matches
+a destination to its connection by the catalog's host, port, database and
+`metadataSchema` (docs/ducklake.md).
+
+- A `connections` entry named as `into=` names it (`credible`), with
+  `"type": "ducklake"`, `"managed": true`, and `ducklakeConnection.catalog`
+  and `storage.bucketUrl` (a local directory works).
+- A `storageDestinations` entry with the same catalog and data path, and a
+  `destinationSchema` that is not `main` and not one the connection reads.
+  No build creates that schema: create it in the catalog first.
+
+A dry run builds nothing. A real build needs a server started without
+`--materialize-simulate`, which refuses every build, and a person's yes:
+it runs the extract's query on the origin. Over a `publisher` proxy, a dry run asks the host to
+describe the extract's origin; when the host cannot, the extract is refused
+alone as `extract-origin-unreachable`, and simulate reports the dry run as
+not checkable here.
+
 ## What a local run cannot do
 
 - Read a host's question logs, so `sample-logs` does not run here.

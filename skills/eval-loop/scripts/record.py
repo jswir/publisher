@@ -285,11 +285,14 @@ ROLES = ("baseline", "candidate", "confirm")
 # latency, so `p95_ms` (or `p50_ms`); the others are for a cost goal.
 METRICS = ("p95_ms", "p50_ms", "total_ms", "usd_per_day")
 BASES = ("exact", "predicted", "not_knowable")
-# What the candidate's dry run (simulate --candidate) said: its tables serve;
-# no table would serve; it could not be checked here (over a proxy to a host
-# every storage= table is refused as storage_source_unsupported, which says
-# nothing about the host); or no dry run ran.
-DRY_RUNS = ("serves", "no_table_serves", "not_checkable", "not_run")
+# What the candidate's dry run (simulate --candidate) said: its tables serve
+# or its extracts are planned; no table would serve; it could not be checked
+# here (every extract's origin was unreachable from this server, over a
+# publisher proxy most often; before extracts, every storage= table refused
+# as storage_source_unsupported); the package would not load (load_fails:
+# kept only when the one finding is that this server has no managed DuckLake
+# destination); or no dry run ran.
+DRY_RUNS = ("serves", "no_table_serves", "not_checkable", "load_fails", "not_run")
 
 V = None  # any value
 BUILD_FROM = ("replay", "production", "forecast")
@@ -5117,8 +5120,10 @@ def parser() -> argparse.ArgumentParser:
     pr.add_argument("--after", required=True, type=float)
     pr.add_argument("--basis", required=True, choices=BASES)
     pr.add_argument("--dry-run", default=None, choices=DRY_RUNS,
-                    help="what the candidate's dry run said; not_checkable when it could not check the "
-                         "tables here (storage_source_unsupported over a proxy), not_run when none ran")
+                    help="what the candidate's dry run said (simulate's \"dry run:\" line): "
+                         "not_checkable when no origin could be described here, load_fails when this "
+                         "server has no managed DuckLake destination for an extract, not_run when "
+                         "none ran")
 
     rj = P("reject", "reject the open candidate")
     rj.add_argument("--reason", required=True, choices=REJECT_REASONS)

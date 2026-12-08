@@ -67,32 +67,51 @@ effect is measured after a person publishes.
       --what "..."`.
    4. **Edit,** in an editable copy of the target: annotations only, as the
       `malloy-materialization` skill's authoring rule says. A stored copy is
-      `#(materialize)` on the source as it is written, and `freshness.window` for the cadence
-      (`"24h"`, or `"1h"`). `freshness.window` alone is refreshed by the
-      host's scheduler; a package-level `materialization.schedule` cannot
-      be combined with sources that declare freshness. Write `storage=` only
-      where `../reference/latency-concepts.md` says (one serving value, until
-      extracts are released); a local Publisher refuses it
-      (`extract-destination-unconfigured`). An option that stores a table
-      where `serving` does not allow is rejected: `R reject --reason
-      serving_rule`. Never add, split or restructure a source; if
-      only a shape change would help, say so in the reply as a proposal for
-      a person.
+      `#(materialize)` on the source as it is written. An extract is
+      `#(extract) into="<managed connection>.<name>"` on a source written as a
+      query: how to write one is that skill's `reference/extract.md`, and
+      simulate prints the line for each extract it proposes. Set
+      `freshness.window` for the cadence (`"24h"`, or `"1h"`). `freshness.window`
+      alone is refreshed by the host's scheduler; a package-level
+      `materialization.schedule` cannot be combined with sources that declare
+      freshness. Never write `storage=`: it is retired, and a host refuses
+      a version that adds it. An option that stores a table where `serving`
+      does not allow is rejected: `R reject --reason serving_rule`. Never add,
+      split or restructure a source; if only a shape change would help (an
+      extract of a source written on a table), say so in the reply as a
+      proposal for a person.
    5. **Dry run.** `R exec -- EVAL simulate --set <set> --from <baseline
-      replay> --candidate <copy dir> --count-rows`. It plans each table
-      without building it and says whether it would serve.
-   6. **Decide.** The report's "dry run:" line says one of three things.
-      Its tables would serve: `R predict --metric p95_ms --before <x>
-      --after <y> --basis predicted --dry-run serves`, and go to 4. No table
-      would serve, or it serves far less: `R reject --reason
-      no_table_serves|worse_than_predicted`, and back to 1. **Not checkable
-      here** (over a proxy to a host, every `storage=` table is refused as
-      `storage_source_unsupported`, which says nothing about the host):
-      `R predict ... --dry-run not_checkable`, and go to 4. Never reject it
-      as `no_table_serves`: nothing showed that. Its check is a test package
-      on a host (the next step, below). `constraint` is
-      for a limit the dry run showed broken (the build budget), never for
-      "the build takes longer than it saves".
+      replay> --candidate <copy dir> --count-rows`. It loads the copy on the
+      local server without building anything, and says whether each table
+      would serve and whether each extract is planned.
+   6. **Decide.** The report's "dry run:" line says one of four things.
+      - **Its tables would serve, or its extracts are planned:** `R predict
+        --metric p95_ms --before <x> --after <y> --basis predicted --dry-run
+        serves`, and go to 4. A planned extract is never built here: its
+        time is a forecast until a host builds it.
+      - **No table would serve,** or it serves far less: `R reject --reason
+        no_table_serves|worse_than_predicted`, and back to 1.
+      - **Not checkable here:** every extract was refused as
+        `extract-origin-unreachable`. This server could not describe the
+        origin (over a `publisher` proxy, the remote did not answer the
+        describe). That says nothing about the host. `R predict ...
+        --dry-run not_checkable`, and go to 4. Never reject it as
+        `no_table_serves`.
+      - **The package does not load.** The line lists each
+        `<file>:<line>: [<code>]` finding. This is not "no table serves".
+        When every finding is `extract-into-invalid` or
+        `extract-destination-unconfigured`, this server has no managed
+        DuckLake connection and storage destination to build the extract
+        into, so the origin was never described. Configure one locally
+        (`../reference/optimizing-locally.md`) and dry-run again. If you
+        cannot, `R predict ... --dry-run load_fails` and say in the
+        write-up that no dry run checked the extract. Any other finding is
+        a mistake in the edit: fix what the line names and go back to 5.
+        Never predict a candidate that fails to load for its own text.
+
+      Its real check is a test package on a host (the next step, below).
+      `constraint` is for a limit the dry run showed broken (the build
+      budget), never for "the build takes longer than it saves".
       **A string comparison the table cannot prove.** When a replay's path
       report passes over the candidate's table with `ROW_LEVEL_GATE` (or
       `COMPARISON_SEMANTICS`), the source's `where:`, or the query's filter,

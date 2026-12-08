@@ -969,11 +969,48 @@ def with_version(location: pathlib.Path) -> pathlib.Path:
 OLD_FORM_WARNINGS = ("storage-rewritten", "deprecated-preaggregate-annotation")
 
 
+# The line a failed load starts its `#(extract)` findings with, each after it
+# as `<file>:<line>: [<code>] <message>` (Publisher's extract_scan.ts,
+# EXTRACT_DECLARATIONS_HEADER and formatExtractFindings).
+EXTRACT_LOAD_HEADER = "The package's #(extract) declarations cannot be bound:"
+LOAD_LINE = re.compile(r"^(?P<at>\S+?:\d+): \[(?P<code>[a-z][a-z0-9-]*)\] ", re.M)
+# The findings that say this server has nowhere to build an extract: no
+# managed DuckLake connection by the `into=` name (`extract-into-invalid`,
+# which a miswritten `into=` also gives), or no storage destination over its
+# catalog. Each fails the load before any origin is described, so the rest of
+# the declaration's checks did not run here.
+DESTINATION_CODES = ("extract-into-invalid", "extract-destination-unconfigured")
+
+
+def load_failure(code: int, body: str) -> dict[str, Any]:
+    """The table a dry run that would not load stands for: verdict
+    `load_fails`, with the load error's `<file>:<line>: [<code>]` lines and
+    their codes. A load failure is not a table that does not serve, and not a
+    check that could not run: the package as written would not publish."""
+    try:
+        message = json.loads(body).get("message") or body
+    except (ValueError, AttributeError):
+        message = body
+    message = str(message)
+    lines = [l for l in message.splitlines() if LOAD_LINE.match(l)]
+    codes = sorted({LOAD_LINE.match(l).group("code") for l in lines})
+    return {"name": "(package)", "kind": "refused", "source": "(package)", "grain": [], "measures": [],
+            "tier": "dry-run", "verdict": "load_fails", "load_codes": codes, "load_lines": lines,
+            "verdict_message": f"the package does not load (HTTP {code}): {message[:600]}"}
+
+
 def dry_run_tables(base: str, environment: str, name: str, location: pathlib.Path
                    ) -> tuple[list[dict[str, Any]], list[str], list[str]]:
     """The tables an edited package would build, from a dry-run publish: each
     with its grain, measures and serve verdict. Nothing is built. Returns
-    (tables, the package's error warnings, its OLD_FORM_WARNINGS)."""
+    (tables, the package's error warnings, its OLD_FORM_WARNINGS).
+
+    An extract is `planned` when its declaration binds: it serves on a host
+    once built, and is never built here. One refused alone is `refused` with
+    its finding's code, except `extract-origin-unreachable`, which says only
+    that its origin could not be described from this server: `not_checkable`.
+    A package that would not load (a declaration finding, among others) is
+    one `load_fails` table (load_failure)."""
     location = with_version(location)
     url = f"{base.rstrip('/')}/api/v0/environments/{environment}/packages?dryRun=true"
     req = urllib.request.Request(url, data=json.dumps({"name": name, "location": str(location)}).encode(),
@@ -983,11 +1020,9 @@ def dry_run_tables(base: str, environment: str, name: str, location: pathlib.Pat
             d = json.loads(r.read())
     except urllib.error.HTTPError as e:
         # The package would not load: an annotation that cannot be honoured,
-        # such as a rollup on a measure it cannot merge. Nothing would serve.
-        body = e.read().decode()[:600]
-        return [{"name": str(location.name), "kind": "refused", "source": "(package)",
-                 "grain": [], "measures": [], "tier": "dry-run", "verdict": "refused",
-                 "verdict_message": f"the package does not load (HTTP {e.code}): {body}"}], [], []
+        # such as a rollup on a measure it cannot merge, or an #(extract)
+        # this server has no destination for. Nothing would serve.
+        return [load_failure(e.code, e.read().decode(errors="replace"))], [], []
     verdicts = {v.get("sourceName"): v for v in d.get("serveVerdicts") or []}
     tables = []
     plan = d.get("buildPlan") or {}
@@ -996,7 +1031,14 @@ def dry_run_tables(base: str, environment: str, name: str, location: pathlib.Pat
         t = {"name": s.get("name"), "tier": "dry-run", "verdict": v.get("verdict"),
              "verdict_message": v.get("message")}
         pre = s.get("preaggregate")
-        if pre:
+        ex = s.get("extract")
+        if isinstance(ex, dict):
+            # Planned: a host builds it. It is never live, and nothing here
+            # builds it, so no serve verdict applies.
+            t.update(kind=extracts.KIND, source=ex.get("sourceName") or ex.get("queryName") or s.get("name"),
+                     grain=[], measures=[], target=ex.get("target"), verdict="planned",
+                     verdict_message=f"planned into {ex.get('target')}: built on a host, never here")
+        elif pre:
             t.update(kind="rollup", source=pre.get("baseSourceName"),
                      grain=list(pre.get("grainDimensions") or []),
                      measures=list(pre.get("measures") or []))
@@ -1007,19 +1049,18 @@ def dry_run_tables(base: str, environment: str, name: str, location: pathlib.Pat
         said = (why.get("message") or why.get("reason") or json.dumps(why)) \
             if isinstance(why, dict) else str(why)
         reason = why.get("reason") if isinstance(why, dict) else None
-        if reason == NOT_CHECKABLE_REASON:
-            # Over a proxy to a host, every storage= table is refused this
-            # way: the dry run says nothing about whether it would serve on
-            # the host, so the table stays a candidate, forecast by the
-            # grain rule, and is marked not checkable here.
-            tables.append({"name": name, "kind": "materialized", "source": str(name).split("@")[0],
-                           "grain": [], "measures": [], "tier": "dry-run", "verdict": "not_checkable",
-                           "verdict_message": f"not checkable here ({reason}): {said}"})
+        finding = (why.get("extractFinding") or {}) if isinstance(why, dict) else {}
+        src = (why.get("name") if isinstance(why, dict) else None) or str(name).split("@")[0]
+        if finding.get("code") == "extract-origin-unreachable":
+            tables.append({"name": name, "kind": extracts.KIND, "source": src, "grain": [], "measures": [],
+                           "tier": "dry-run", "verdict": "not_checkable",
+                           "verdict_message": f"not checkable here (extract-origin-unreachable): {said}"})
             continue
-        tables.append({"name": name, "kind": "refused", "source": str(name).split("@")[0],
+        tables.append({"name": name, "kind": "refused", "source": src,
                        "grain": [], "measures": [], "tier": "dry-run", "verdict": "refused",
-                       "verdict_message": f"{str(name).split('@')[0]} is refused"
-                                          + (f" ({reason})" if reason else "") + f": {said}"})
+                       "verdict_message": f"{src} is refused"
+                                          + (f" ({finding.get('code') or reason})" if finding.get("code") or reason
+                                             else "") + f": {said}"})
     apply_summary(tables, d.get("materializationSummary"))
     warnings = d.get("warnings") or []
     errors = [w.get("message") for w in warnings if w.get("severity") == "error"]
@@ -1038,15 +1079,14 @@ def fact_number(v: Any) -> float | None:
     return float(m.group(0).replace(",", "")) if m else None
 
 
-# A dry run over a proxy to a host refuses every storage= table this way. It
-# is not "no table would serve": the check could not run here.
-NOT_CHECKABLE_REASON = "storage_source_unsupported"
-
-
 def dry_run_outcome(tables: list[dict[str, Any]]) -> str:
-    """What a candidate's dry run said, for `R predict --dry-run`: `serves`
-    when a table would serve, `not_checkable` when every table it named
-    could not be checked here, else `no_table_serves`."""
+    """What a candidate's dry run said, for `R predict --dry-run`:
+    `load_fails` when the package would not load; `serves` when a table
+    would serve or an extract is planned; `not_checkable` when every table it
+    named could not be checked here (an extract whose origin this server
+    could not describe); else `no_table_serves`."""
+    if any(t.get("verdict") == "load_fails" for t in tables):
+        return "load_fails"
     if any(t.get("verdict") not in ("live", "refused", "not_checkable") for t in tables):
         return "serves"
     if any(t.get("verdict") == "not_checkable" for t in tables):
@@ -1071,11 +1111,9 @@ def apply_summary(tables: list[dict[str, Any]], summary: Any) -> None:
         if t is None:
             continue
         t["state"] = it.get("state")
-        if it.get("reason") == NOT_CHECKABLE_REASON:
-            t["verdict"] = "not_checkable"
-            t["verdict_message"] = f"not checkable here ({NOT_CHECKABLE_REASON}): {it.get('message') or ''}".rstrip(": ")
-            continue
-        if it.get("state") in ("refused", "not_buildable") or it.get("serves") == "live":
+        # An extract is never live and never built here: its verdict is the plan's.
+        if t.get("kind") != extracts.KIND and (it.get("state") in ("refused", "not_buildable")
+                                               or it.get("serves") == "live"):
             t["verdict"] = "refused" if it.get("state") != "awaiting_build" else "live"
             t["verdict_message"] = it.get("message") or it.get("reason") or t.get("verdict_message")
         for f in it.get("facts") or []:
@@ -1217,7 +1255,7 @@ def score(rows: list[dict[str, Any]], tables: list[dict[str, Any]],
     query the predicted time with its band and how it was forecast. Each
     table is priced where it lives (table_location)."""
     cache_ms = obj.get("cache_ms") or 250.0
-    serving = [t for t in tables if t.get("verdict") not in ("live", "refused")]
+    serving = [t for t in tables if t.get("verdict") not in ("live", "refused", "load_fails")]
     # An extract replaces its source: a warehouse table that would read it
     # is refused, and a query it cannot answer fails (extracts.py, rules 3
     # to 5).
@@ -2239,6 +2277,34 @@ def to_history(cfg: Any, sim: dict[str, Any], at: str,
     return counts[0], counts[1]
 
 
+def candidate_dry_run_lines(outcome: str, failure: dict[str, Any] | None = None) -> list[str]:
+    """The report's lines for a candidate's dry run, each naming the R step
+    it leads to (workflows/improve-latency.md, steps 5 and 6)."""
+    if outcome == "load_fails":
+        found = (failure or {}).get("load_lines") or []
+        codes = (failure or {}).get("load_codes") or []
+        head = ("dry run: the package does not load. That is not \"no table serves\": the package as "
+                "written would not publish")
+        if codes and set(codes) <= set(DESTINATION_CODES):
+            head += (". Every finding says this server has no managed DuckLake connection and storage "
+                     "destination to build the extract into, so the declaration's other checks (its "
+                     "origin's types and collations) did not run. Configure one and dry-run again; with "
+                     "none, record R predict --dry-run load_fails and say so in the write-up")
+        elif found:
+            head += ". Fix each line's finding in the edit and dry-run again; never predict it"
+        else:
+            head += (": " + str((failure or {}).get("verdict_message") or "")
+                     + ". Fix what it names and dry-run again; never predict it")
+        return [head] + [f"  {l}" for l in found]
+    return [{"serves": "dry run: its tables would serve, or its extracts are planned (R predict --dry-run serves)",
+             "no_table_serves": "dry run: no table would serve (R reject --reason no_table_serves)",
+             "not_checkable": "dry run: not checkable here. Every extract it plans was refused as "
+                              "extract-origin-unreachable: this server could not describe its origin (over "
+                              "a publisher proxy, the remote did not answer the describe), which says "
+                              "nothing about the host. Record it with R predict --dry-run not_checkable and "
+                              "measure it on a host; never reject it as no_table_serves"}[outcome]]
+
+
 def report(sim: dict[str, Any]) -> str:
     o = sim["objective"]
     budget = []
@@ -2290,12 +2356,7 @@ def report(sim: dict[str, Any]) -> str:
         lines.append(f"declared: a rollup of {src} at [{', '.join(grain)}]; its effect is measured only on a "
                      f"host, so it is not proposed again")
     if sim.get("dry_run"):
-        lines.append({"serves": "dry run: its tables would serve (R predict --dry-run serves)",
-                      "no_table_serves": "dry run: no table would serve (R reject --reason no_table_serves)",
-                      "not_checkable": "dry run: not checkable here. Every storage= table was refused as "
-                                       f"{NOT_CHECKABLE_REASON} over a proxy to a host, which says nothing "
-                                       "about the host. Record it with R predict --dry-run not_checkable and "
-                                       "measure it on a host; never reject it as no_table_serves"}[sim["dry_run"]])
+        lines += candidate_dry_run_lines(sim["dry_run"], sim.get("load_failure"))
     for src in sim.get("unsized_sources") or []:
         lines.append(f"build of a stored copy of {src}: its bytes and time are a guess (the largest query "
                      f"on {src}), because [performance] source_bytes does not size {src}. Fix: read the "
@@ -2936,8 +2997,9 @@ def main(argv: list[str] | None = None) -> int:
            "options": opts, "predictions": preds,
            "gate_blocked": blocked,
            "collation": collation_summary(preds),
-           # Why --extracts left a source or a query out (none when not asked).
-           "extract_skips": obj.get("extract_skips") if a.extracts else None,
+           # Why a source or a query was left out of the extracts (none when
+           # serving proposes no extract).
+           "extract_skips": obj.get("extract_skips"),
            # What BigQuery's dry runs said, or why none ran (--dry-run-bytes).
            "dry_run_bytes": dry,
            "predicted_refusals": [p_ for t in tables for p_ in t.get("predicted_refusals") or []],
@@ -2946,6 +3008,9 @@ def main(argv: list[str] | None = None) -> int:
            # Stored copies whose build bytes are a guess: [performance]
            # source_bytes does not size their source.
            "dry_run": dry_run_outcome(tables) if a.candidate else None,
+           # The load error's lines, when the candidate would not load.
+           "load_failure": next(({k: t[k] for k in ("load_codes", "load_lines", "verdict_message")}
+                                 for t in tables if t.get("verdict") == "load_fails"), None),
            "unsized_sources": sorted({t["source"] for t in tables if t.get("kind") == "materialized"
                                       and t.get("build_bytes") is None
                                       and (obj.get("source_bytes") or {}).get(t["source"]) is None}),

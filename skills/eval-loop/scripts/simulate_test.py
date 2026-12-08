@@ -1007,15 +1007,11 @@ class UnsizedSources(unittest.TestCase):
 
 
 
-class NotCheckableDryRun(unittest.TestCase):
-    """Over a proxy to a host, a dry run refuses every storage= table as
-    storage_source_unsupported. That is not "no table would serve"."""
+class ExtractDryRun(unittest.TestCase):
+    """What a dry run says of an #(extract), from the shapes Publisher's
+    dry-run route answers with (package.controller.ts dryRunPackage)."""
 
-    def test_storage_source_unsupported_is_not_checkable_not_refused(self):
-        body = {"buildPlan": {"sources": {}, "refusedSources": {
-            "events@1": {"reason": "storage_source_unsupported", "message": "a proxy source"}}},
-            "serveVerdicts": [], "warnings": []}
-
+    def dry_run(self, body=None, error=None):
         class R:
             def __enter__(self):
                 return self
@@ -1025,21 +1021,84 @@ class NotCheckableDryRun(unittest.TestCase):
 
             def read(self):
                 return json.dumps(body).encode()
-        import tempfile
+
+        def urlopen(*a, **k):
+            if error:
+                raise sim.urllib.error.HTTPError("u", error[0], "Bad Request", {},
+                                                 io.BytesIO(json.dumps(error[1]).encode()))
+            return R()
         d = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
         (d / "publisher.json").write_text('{"name": "p", "version": "1.0.0"}')
-        with unittest.mock.patch.object(sim.urllib.request, "urlopen", lambda *a, **k: R()):
+        with unittest.mock.patch.object(sim.urllib.request, "urlopen", urlopen):
             tables, _, _ = sim.dry_run_tables("http://h", "e", "p-sim", d)
-        (t,) = tables
-        self.assertEqual((t["verdict"], t["kind"], t["source"]), ("not_checkable", "materialized", "events"))
-        self.assertEqual(sim.dry_run_outcome(tables), "not_checkable")
-        self.assertEqual(sim.dry_run_outcome([{"verdict": "refused"}]), "no_table_serves")
-        self.assertEqual(sim.dry_run_outcome([{"verdict": "serves"}, {"verdict": "not_checkable"}]), "serves")
-        text = sim.report({"options": [], "predictions": [], "objective": OBJ, "assumptions": [],
+        return tables
+
+    def report(self, tables):
+        return sim.report({"options": [], "predictions": [], "objective": OBJ, "assumptions": [],
                            "unmergeable": [], "label": "x", "tier": "dry-run", "from": "r",
-                           "packageErrors": [], "dry_run": "not_checkable"})
-        self.assertIn("dry run: not checkable here", text)
-        self.assertIn("never reject it as no_table_serves", text)
+                           "packageErrors": [], "dry_run": sim.dry_run_outcome(tables),
+                           "load_failure": next((t for t in tables if t["verdict"] == "load_fails"), None)})
+
+    def test_no_managed_destination_fails_the_load_and_says_configure_one(self):
+        # A local server with no managed DuckLake connection named `credible`
+        # (extract_binding.ts, placement): a declaration finding, a 400.
+        message = ("The package's #(extract) declarations cannot be bound:\n"
+                   "orders.malloy:3: [extract-into-invalid] #(extract) on orders: into= must name a "
+                   "managed database's connection and a table on it")
+        tables = self.dry_run(error=(400, {"code": 400, "message": message}))
+        self.assertEqual([(t["verdict"], t["load_codes"]) for t in tables],
+                         [("load_fails", ["extract-into-invalid"])])
+        self.assertEqual(sim.dry_run_outcome(tables), "load_fails")
+        text = self.report(tables)
+        self.assertIn("dry run: the package does not load. That is not \"no table serves\"", text)
+        self.assertIn("Configure one and dry-run again", text)
+        self.assertIn("  orders.malloy:3: [extract-into-invalid]", text)
+        # A load error is not scored as a table that serves.
+        opt, _ = sim.score(ROWS, tables, OBJ, "x")
+        self.assertEqual(opt["queries_served_live"], len(ROWS))
+
+    def test_any_other_finding_is_a_fix_to_the_edit(self):
+        message = ("The package's #(extract) declarations cannot be bound:\n"
+                   "orders.malloy:3: [extract-not-query] #(extract) on source orders: an extract annotates "
+                   "a query-shaped target\n"
+                   "orders.malloy:3: [extract-destination-unconfigured] credible.orders: no storage "
+                   "destination builds extracts for credible")
+        tables = self.dry_run(error=(400, {"code": 400, "message": message}))
+        self.assertEqual(tables[0]["load_codes"], ["extract-destination-unconfigured", "extract-not-query"])
+        text = self.report(tables)
+        self.assertIn("Fix each line's finding in the edit and dry-run again; never predict it", text)
+        self.assertNotIn("Configure one", text)
+
+    def test_a_planned_extract_serves_and_an_unreachable_origin_is_not_checkable(self):
+        planned = {"buildPlan": {"sources": {"orders@1": {
+            "name": "orders", "neverLive": True,
+            "extract": {"target": "credible.orders", "sourceName": "orders"}}}, "refusedSources": {}},
+            "serveVerdicts": [], "warnings": [],
+            # A summary row never makes an extract live: it is never built here.
+            "materializationSummary": {"items": [{"name": "orders", "state": "awaiting_build",
+                                                  "serves": "live"}]}}
+        (t,) = self.dry_run(planned)
+        self.assertEqual((t["kind"], t["source"], t["verdict"]), ("extract", "orders", "planned"))
+        self.assertEqual(sim.dry_run_outcome([t]), "serves")
+        unreachable = {"buildPlan": {"sources": {}, "refusedSources": {"orders@1": {
+            "name": "orders", "tier": "extract", "reason": "extract_finding", "neverLive": True,
+            "message": "extract-origin-unreachable: bq could not describe orders: the remote does not "
+                       "describe extracts (404): it predates extracts",
+            "extractFinding": {"code": "extract-origin-unreachable"}}}},
+            "serveVerdicts": [], "warnings": []}
+        (t,) = self.dry_run(unreachable)
+        self.assertEqual((t["kind"], t["verdict"]), ("extract", "not_checkable"))
+        self.assertEqual(sim.dry_run_outcome([t]), "not_checkable")
+        self.assertIn("never reject it as no_table_serves", self.report([t]))
+        # Any other refusal of one extract is the server's word: it does not serve.
+        refused = json.loads(json.dumps(unreachable))
+        refused["buildPlan"]["refusedSources"]["orders@1"]["extractFinding"]["code"] = "extract-caller-dependent"
+        (t,) = self.dry_run(refused)
+        self.assertEqual(t["verdict"], "refused")
+        self.assertIn("(extract-caller-dependent)", t["verdict_message"])
+        self.assertEqual(sim.dry_run_outcome([t]), "no_table_serves")
+
 
 if __name__ == "__main__":
     unittest.main()
