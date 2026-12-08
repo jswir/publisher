@@ -327,9 +327,7 @@ def warm_retrieval(port: int, mcp_port: int, environment: str, package: str,
     if status == "ready":
         return status, "retrieval index ready: rankings are semantic"
     if status == "lexical":
-        return status, ("retrieval index lexical: no embedding provider is "
-                        "configured, so a run measures the lexical matcher "
-                        "-- do not report discoverability findings")
+        return status, lexical_line(index)
     if status == "error":
         last = index.get("lastError")
         message = last.get("message") if isinstance(last, dict) else None
@@ -357,6 +355,34 @@ def old_node(log: str) -> str | None:
         return None
     return (f"the server needs Node {m[1]}, and the `node` it ran is {m[2]}. Fix: put a newer "
             f"Node first on PATH (nvm use 24), then start it again as a separate command")
+
+
+def lexical_line(index: dict | None) -> str:
+    """What a `lexical` index means, by its `reason`.
+
+    Only a `lexical` with no reason means the server has no embedding
+    provider. With a reason the server has one, and the key is the problem.
+    """
+    index = index or {}
+    reason = index.get("reason")
+    last = index.get("lastError")
+    last = last if isinstance(last, dict) else {}
+    if reason == "credential-withheld":
+        return ("retrieval index lexical: the embedding credential file holds "
+                "no key for now, so get_context ranks lexically until the key "
+                "is back -- re-run then, and do not report discoverability "
+                "findings from this run")
+    if reason == "cooldown":
+        when = last.get("retryAt")
+        return ("retrieval index lexical: building the vectors with the new "
+                f"embedding key failed ({last.get('message') or 'no message given'}), "
+                "so get_context ranks lexically until the build is tried again"
+                + (f" at {when}" if when else "")
+                + " -- re-run after that, and do not report discoverability "
+                "findings from this run")
+    return ("retrieval index lexical: no embedding provider is configured, so "
+            "a run measures the lexical matcher -- do not report "
+            "discoverability findings")
 
 
 def server_cmd(server: pathlib.Path | list[str], root: pathlib.Path, port: int,

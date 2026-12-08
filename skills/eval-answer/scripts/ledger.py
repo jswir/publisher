@@ -305,6 +305,8 @@ RUN_OPTIONAL = {"label", "effort", "environment", "package", "modelPath",
                 "workloadSha",
                 "staleEntityNames",
                 "retrievalMode", "retrievalCalls", "retrievalGate", "retrievalSplit",
+                # The models get_context reported making its answers.
+                "retrievalModel", "retrievalJudgeModel",
                 "reExecution", "coverageReport",
                 "modelRepo",
                 # How the package's own skills reached the answerer, and a hash

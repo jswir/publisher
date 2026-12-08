@@ -75,7 +75,7 @@ Test it, do not reason about it: for each narrow candidate, run one aggregate th
 
 - `#(materialize)` on an existing source, with its options: `inline=` for a join it should store with it, or reference joins (the default);
 - `#(rollup) grain=[…]` on an existing measure;
-- `#@ persist` on an existing view or named query;
+- `#(materialize)` on an existing view or named query;
 - `#(extract)` on an existing view, named query, or a source already written as a query (`reference/serving.md`);
 - refresh settings: `freshness.*`, `refresh="incremental"` with `watermark=`, `merge_key=`, `lookback=`.
 

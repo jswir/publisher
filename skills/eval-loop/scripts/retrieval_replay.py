@@ -615,7 +615,7 @@ def replay(a: argparse.Namespace, cfg: config.Config) -> int:
         gate = "not checked (--get-context-url)"
     else:
         try:
-            ready, gate = rb.wait_retrieval_ready(a, tries=a.ready_tries, pause=a.ready_pause)
+            ready, gate = rb.wait_retrieval_ready(a, stall_window=a.ready_stall, pause=a.ready_pause)
         except rb.AuthRequired as e:
             raise SystemExit(f"{e}: the MCP server wants credentials. Fix: pass them with "
                              "--mcp-header 'Authorization: Bearer <token>'.")
@@ -729,7 +729,8 @@ def main(argv: list[str] | None = None) -> int:
     slices.add_arguments(ap)
     ap.add_argument("--limit", type=int, default=0, help="the first N cases only (smoke test)")
     ap.add_argument("--timeout", type=int, default=120, help="seconds per get_context call")
-    ap.add_argument("--ready-tries", type=int, default=12)
+    ap.add_argument("--ready-stall", type=float, default=rb.STALL_WINDOW_SECONDS,
+                    help="seconds the index may stop embedding before the gate gives up")
     ap.add_argument("--ready-pause", type=float, default=10.0)
     a = ap.parse_args(argv)
     a.mcp_headers = dict(parse_header(h) for h in a.mcp_header)
