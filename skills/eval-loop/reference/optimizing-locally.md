@@ -26,6 +26,9 @@ command it runs has them:
     export R_SET=<set> R_OUT=<work>/opt
     claude
 
+Calling `python3 skills/eval-loop/scripts/record.py <verb> --set <set> --out
+<work>/opt` yourself does the same.
+
 Do not keep a command or several flags in one shell variable (`R="python3
 …"`, then `$R measure`). zsh does not split an unquoted variable into words,
 so the command reaches the shell as one word and fails. Type flags out, or

@@ -37,8 +37,8 @@ Two things about a target can be optimized:
   it, it is never a target, and it is never served to an answerer. A run
   never publishes it: a run only adds rows to the stored tables. A person
   publishes it when the harness changes or a quality target is added. An
-  older set may still use a package of its own per target (`<target>-opt`);
-  `pull_set.py --package` names it.
+  older set may use its own (`<target>-opt`): read the name from set.json's
+  `truthPackage`, never assume it.
 - **target list**: the packages the loops optimize in an environment, and
   which loops are on for each (`R target`, the `target` table). A run that is
   told no target takes the listed one whose loop ran longest ago
@@ -531,7 +531,7 @@ Read it whole before your first `R` command.
 
 At the end of a workflow, reply with only what the history cannot show: the
 headline number, each decision you made and why, and what blocked you. The
-history app shows the rest; do not restate it. Every workflow ends by
-rebuilding that app (`build-history-app.md`, "Rebuild the app"), and every
+history app shows the rest; do not restate it. Every workflow ends with
+"Rebuild the app" (`build-history-app.md`), which says if it needs one. Every
 reply starts with the link to the app, whose Overview opens with a link to
 this run's page.

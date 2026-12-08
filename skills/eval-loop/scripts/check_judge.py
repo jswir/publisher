@@ -233,7 +233,8 @@ def main(argv: list[str] | None = None) -> int:
                          "often a verdict the judge was sure of came out "
                          "differently. A measure of the judge's noise, not a gate")
     ap.add_argument("--sample", type=int, default=10,
-                    help="with --from-run: how many answers to judge again")
+                    help="with --from-run: how many answers to judge again (R judge-check "
+                         "passes every answer)")
     ap.add_argument("--out", type=pathlib.Path, default=None)
     a = ap.parse_args(argv)
     # The default depends on the mode, so it is applied only when --repeat was
