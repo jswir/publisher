@@ -1444,7 +1444,9 @@ class LatencyTest(Base):
         self.assertEqual(len({r["build_id"] for r in rows.values()}), 3)
 
     def test_source_sizes_come_from_the_replay_the_simulation_and_the_set(self):
-        self.fake.replay_summary = {"source_rows": {"orders": 1200, "users": None}}
+        self.fake.replay_summary = {"source_rows": {"orders": 1200, "users": None},
+                                    "source_rows_calls": {"orders": {"start": "2026-12-08T03:57:47Z",
+                                                                     "as_of": "2026-12-08T03:48:00Z"}}}
         self.R("begin", "--task", "improve-latency", "--target", TARGET)
         self.assertEqual(self.R("measure")[0], 0)
         (self.set / "eval.toml").write_text('[performance]\nsource_bytes = { orders = 640000 }\n')
@@ -1458,6 +1460,11 @@ class LatencyTest(Base):
         got = {(r["method"], r["source"], r["kind"], r["grain"]): (r["rows"], r["bytes"], r["error"])
                for r in self.rows("opt_source_size__")}
         self.assertEqual(got[("replay_count", "orders", "source", "all")], ("1200", "", ""))
+        # When the count ran, and the cutoff it counted to; none for a count with no record of its call.
+        when = {r["source"]: (r["counted_at"], r["as_of"]) for r in self.rows("opt_source_size__")
+                if r["method"] == "replay_count"}
+        self.assertEqual([v[:10] for v in when["orders"]], ["2026-12-08", "2026-12-08"])
+        self.assertEqual(when["users"], ("", ""))
         self.assertEqual(got[("replay_count", "users", "source", "all")][:2], ("", ""))
         self.assertIn("failed", got[("replay_count", "users", "source", "all")][2])
         self.assertEqual(got[("simulate_count", "orders", "rollup", "region,day")], ("40", "", ""))

@@ -844,7 +844,19 @@ def source_rows(a: argparse.Namespace, rows: list[dict[str, Any]],
     answers it from its table, so the count is the data as of its build; a
     live source answers from the data now. Two replays whose counts differ
     read different data (`data_moved`). None for a source that could not be
-    counted (a given it requires, a refusal): nothing is assumed about it."""
+    counted (a given it requires, a refusal): nothing is assumed about it.
+
+    Under --as-of, a source with a --time-field is counted with the same
+    cutoff its queries read (`as_of` in its call), so a stored copy built
+    after the cutoff and the live source count the same rows. Uncut, the
+    live count also held rows written after the copy's build, and read as
+    rows the copy had lost."""
+    ts = getattr(a, "as_of", None)
+    fields: dict[str, str] = {}
+    for f in getattr(a, "time_field", None) or []:
+        src_, _, field_ = f.partition("=")
+        if src_.strip() and field_.strip():
+            fields[src_.strip()] = quote_path(field_.strip())
     model_of: dict[str, str] = {}
     for r in rows:
         src = r.get("source")
@@ -853,21 +865,26 @@ def source_rows(a: argparse.Namespace, rows: list[dict[str, Any]],
     out: dict[str, int | None] = {}
     for src, model in sorted(model_of.items()):
         start = utc_now()
+        cut = ts if ts and src in fields else None
         got = publisher_rest.timed_query(a.publisher, a.environment, a.package, model,
-                                         count_query(src), timeout=a.timeout, version=version)
+                                         count_query(src, fields.get(src), cut), timeout=a.timeout,
+                                         version=version)
         if calls is not None:
             # Each count is a warehouse job too: when it ran, so a reconcile
             # can tell it from the replay's own queries.
             calls[src] = {"start": start, "end": utc_now(), "modelPath": model,
-                          "error": bool(got.get("error"))}
+                          "error": bool(got.get("error")), "as_of": cut}
         first = (got.get("rows") or [None])[0]
         n = first.get("rows__") if isinstance(first, dict) and not got.get("error") else None
         out[src] = int(n) if isinstance(n, (int, float)) else None
     return out
 
 
-def count_query(src: str) -> str:
-    """The query source_rows counts a source with."""
+def count_query(src: str, field: str | None = None, ts: str | None = None) -> str:
+    """The query source_rows counts a source with: with a time field and an
+    --as-of time, only the rows at or before it, as apply_as_of cuts a query."""
+    if field and ts:
+        return f"run: {src} -> {{ where: {field} <= {as_of_literal(ts)}\n  aggregate: rows__ is count() }}"
     return f"run: {src} -> {{ aggregate: rows__ is count() }}"
 
 

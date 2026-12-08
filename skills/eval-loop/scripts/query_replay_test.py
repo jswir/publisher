@@ -450,7 +450,8 @@ class SameData(unittest.TestCase):
         self.assertEqual(qr.data_moved(None, {"orders": 520}), {})
 
     def test_each_source_is_counted_once_as_the_replay_read_it(self):
-        a = unittest.mock.Mock(publisher="http://h", environment="e", package="p", timeout=5)
+        a = unittest.mock.Mock(publisher="http://h", environment="e", package="p", timeout=5,
+                               as_of=None, time_field=None)
         rows = [{"qid": "q1", "source": "orders", "modelPath": "m.malloy", "error": None},
                 {"qid": "q2", "source": "orders", "modelPath": "m.malloy", "error": None},
                 {"qid": "q3", "source": "users", "modelPath": "u.malloy", "error": "HTTP 500"}]
@@ -467,6 +468,24 @@ class SameData(unittest.TestCase):
         with unittest.mock.patch.object(qr.publisher_rest, "timed_query",
                                         return_value={"rows": [], "error": "HTTP 403"}):
             self.assertEqual(qr.source_rows(a, rows, None), {"orders": None})
+
+    def test_under_as_of_a_source_is_counted_with_the_same_cutoff(self):
+        # A stored copy built after the cutoff and the live source then count
+        # the same rows: uncut, the live count held rows written since.
+        a = unittest.mock.Mock(publisher="http://h", environment="e", package="p", timeout=5,
+                               as_of="2026-12-08T03:48:00Z", time_field=["orders=created_at"])
+        rows = [{"qid": "q1", "source": "orders", "modelPath": "m.malloy", "error": None},
+                {"qid": "q2", "source": "users", "modelPath": "u.malloy", "error": None}]
+        with unittest.mock.patch.object(qr.publisher_rest, "timed_query",
+                                        return_value={"rows": [{"rows__": 7}], "error": None}) as tq:
+            calls: dict = {}
+            qr.source_rows(a, rows, None, calls)
+        sent = {c.args[3]: c.args[4] for c in tq.call_args_list}
+        self.assertEqual(sent["m.malloy"], "run: orders -> { where: `created_at` <= "
+                         + qr.as_of_literal("2026-12-08T03:48:00Z") + "\n  aggregate: rows__ is count() }")
+        # A source with no time field is counted whole, and says so.
+        self.assertEqual(sent["u.malloy"], "run: users -> { aggregate: rows__ is count() }")
+        self.assertEqual((calls["orders"]["as_of"], calls["users"]["as_of"]), ("2026-12-08T03:48:00Z", None))
 
 
 class StubPublisher(http.server.BaseHTTPRequestHandler):

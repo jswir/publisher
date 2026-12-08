@@ -110,6 +110,12 @@ row per source, kind and grain.
 | `rows` | rows | the count failed (`error` says why) |
 | `bytes` | bytes | not measured |
 | `method` | `replay_count` (a replay's `count()` per source), `simulate_count` (`simulate --count-rows`), `eval_toml` (`[performance] source_bytes`) | |
+| `counted_at` | when a replay's count ran | not a replay count, or one recorded before this was kept |
+| `as_of` | the `--as-of` cutoff a replay counted to: rows at or before it, as the replay's queries read them | the count took every row the source held when it ran |
+
+Compare two counts of one source only at the same `as_of`. A stored copy
+counts the data as of its build, and a live source counts it now, so
+without a cutoff the live count also holds rows written since the build.
 
 Writers: `R measure` on a latency task, from the replay's `source_rows`;
 `R options`, from the simulation's `row-counts.json` and the set's

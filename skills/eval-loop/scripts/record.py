@@ -649,7 +649,10 @@ SCHEMA: dict[str, tuple[tuple[str, ...], list[tuple[str, str, tuple[str, ...] | 
         ("workflow_run_id", "varchar", V), ("target", "varchar", V), ("run_id", "varchar", V),
         ("simulation_id", "varchar", V), ("source", "varchar", V), ("kind", "varchar", V),
         ("grain", "varchar", V), ("measured_at", "timestamp", V), ("rows", "bigint", V),
-        ("bytes", "bigint", V), ("method", "varchar", SIZE_METHODS), ("error", "varchar", V)]),
+        ("bytes", "bigint", V), ("method", "varchar", SIZE_METHODS), ("error", "varchar", V),
+        # A replay's count: when it ran, and the --as-of cutoff it counted
+        # to (null: every row the source held when it ran).
+        ("counted_at", "timestamp", V), ("as_of", "timestamp", V)]),
     # The set's `[performance]` price card as a workflow run priced its
     # options with it (`R options`): costmodel.PRICE_CARD's columns. Readers
     # take each target's newest card; the history package's cost.malloy
@@ -2245,15 +2248,20 @@ def record_measurement(a, st: State, run: pathlib.Path, seq: int, kind: str, rol
 
 def replay_sizes(st: State, run: pathlib.Path, meta: dict) -> list[dict]:
     """A `source_size` row per source the replay counted (its summary's
-    `source_rows`). A count that failed is null rows, and says so."""
+    `source_rows`). A count that failed is null rows, and says so. Each row
+    carries when its count ran and the --as-of cutoff it counted to, so a
+    stored copy and a live source are compared at the same cutoff."""
     try:
-        counted = json.loads((run / "summary.json").read_text()).get("source_rows") or {}
+        summary = json.loads((run / "summary.json").read_text())
+        counted = summary.get("source_rows") or {}
+        calls = summary.get("source_rows_calls") or {}
     except (OSError, ValueError, AttributeError):
         return []
     at = meta.get("started") or file_time(run / "run.json") or now()
     return [{**base_row(st), "run_id": run.name, "source": src, "kind": "source", "grain": ALL_ROWS,
              "measured_at": at, "rows": n, "method": "replay_count",
-             "error": None if n is not None else "the replay's count() of this source failed"}
+             "error": None if n is not None else "the replay's count() of this source failed",
+             "counted_at": (calls.get(src) or {}).get("start"), "as_of": (calls.get(src) or {}).get("as_of")}
             for src, n in sorted(counted.items())]
 
 

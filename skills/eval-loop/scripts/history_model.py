@@ -2029,7 +2029,8 @@ source: source_sizes is {db}.sql(\"\"\"{source_size}\"\"\") extend {{
   primary_key: `key`
   // Every measurement, the newest first; filter by `source`.
   view: by_source is {{
-    select: `source`, kind, grain, measured_at, `rows`, `bytes`, method, error, run_id, simulation_id
+    select: `source`, kind, grain, measured_at, `rows`, `bytes`, method, error, run_id, simulation_id,
+      counted_at, as_of
     order_by: measured_at desc, `source`
     limit: 2000
   }}
